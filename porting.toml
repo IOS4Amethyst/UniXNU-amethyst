@@ -395,6 +395,7 @@ findings = [
   "The A810 soft reset now stops if a required register operation fails; the existing successful operation order is unchanged. The checked source passed ARM Mac object qualification in run 45692009139; hardware behavior remains unverified.",
   "Per-client pacing counters distinguish accepted jobs, observed fences and recovery skips; ARM Mac object qualification passed in run 45740068404. They do not change GPU scheduling or measure panel FPS.",
   "The D94 Metal addon workflow builds from core 9d1f788 (e6795bfe plus UniXNU 3f3f711): Turnip takes GMEM blit events for imported linear attachments whose rows hold the 16-texel block reach (the 1220x2712 swap surfaces). Previously every pass used shaded loads and 2D stores. Host-tested predicate only.",
+  "The isolated IR3 addon candidate starts at the b33 core and adds only UniXNU 9e8b357's fragment constant budget patch. The recipe checks b33 Metal source identity and a distinct Turnip cache identity before packaging; target and hardware qualification are pending.",
   "A mode-1 table switch in a submission waits at most 50 ms under the lock and then answers kIOReturnBusy, which Turnip retries. b59/b60 lost SpringBoard's device when a 2 s wait ran out during a GPU hang: Turnip treats every other submit error as DeviceLost, and the wait also held off hangcheck. Host-tested.",
   "Host-tested slow-job telemetry records ring fences that stay 16 ms or more at the head (client, IB count and dwords, head and submit-to-wait lower bounds, stall stage) for [gpu slow] and [gpu slow job]; ARM Mac object qualification passed in run 45880386281. It does not change waits, stall stages, retirement or scheduling.",
   "CX GDSC, SMMU vote and the GMU pool round trip pass once firmware reserves GMU_Pool.",
@@ -627,6 +628,7 @@ findings = [
   "The qualification recipe applies the no-replay-on-context-fault patch after the original recovery-isolation patch.",
   "The GPU qualification archive also captures the stalled job's queue, ASID and mapping handles before the reset rewrites the ring.",
   "The qualification recipe includes an opt-in A810 recovery control that skips the stalled job on the first reset.",
+  "The isolated IR3 addon recipe applies its compiler overlay to the pinned b33 core before Mesa staging. It does not include the GMEM pitch experiment.",
   "GPU archive staging applies the client pacing patch after the pinned A810 recovery patches; target qualification is pending.",
   "Object qualification patches only its pinned A810 board-source copy so required reset MMIO failures stop recovery at the failing step; the checked sequence passed host fixtures but has not been built for the target.",
   "Test kernels use the unchanged original pe_init.o object; hand-assembled pe_init flags caused an earlier regression.",
@@ -693,6 +695,7 @@ procedure = [
 findings = [
   "D94 adds current-boot GPU and display logs, prelink checks and host fixtures for the D94 ABI and timing. Swap logs distinguish missing offer timestamps from observed retirements.",
   "The D94 GPU log places per-client pacing counters alongside global display-copy totals without treating the copies as app-specific.",
+  "The isolated IR3 addon workflow verifies compiler provenance and the unchanged b33 Metal source hash.",
   "scripts/log/analyze-swap-stages.py joins swap timelines across slots by swap number and compares head-of-ring fence durations in slow and fast slot intervals.",
   "WPSS stage 4 row 40 retains the last OPEN header, bounded name prefix and ignored-OPEN count alongside the row 42 result.",
   "WPSS stage 5 row 41 reports whether the first queued peer frame advertises receive buffers, without advancing the FIFO.",

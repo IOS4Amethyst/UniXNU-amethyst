@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: IOS4Amethyst/UniXNU
-          ref: 9d1f78892d2595b8d015bd428948f85b050e2e70
+          ref: e6795bfe7ae4ef1825cd0be7201a4cc572c6b2cb
           path: unixnu-core
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -63,7 +63,9 @@ jobs:
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           rustc +1.98.0 -Vv
           cd unixnu-core
-          test "$(git rev-parse HEAD)" = 9d1f78892d2595b8d015bd428948f85b050e2e70
+          test "$(git rev-parse HEAD)" = e6795bfe7ae4ef1825cd0be7201a4cc572c6b2cb
+          git apply --check --whitespace=nowarn ../patches/gpu-renderer/b33-ir3-fragment-budget.patch
+          git apply --whitespace=nowarn ../patches/gpu-renderer/b33-ir3-fragment-budget.patch
           test "$(git -C ../gpu-helper rev-parse HEAD)" = d468023cd3f79ebd6093c644dc38356f232667f4
           git submodule update --init drivers/AdrenoMetal kits/AdrenoPM4 drivers/GopFramebuffer
           test "$(git -C drivers/AdrenoMetal rev-parse HEAD)" = 243d63cf43305a85c8119b66b49cb7df4b30b019
@@ -98,6 +100,15 @@ jobs:
           done | tee "$RUNNER_TEMP/d94-metal/pins.txt"
           python3 scripts/build-turnip-darwin.py --target ios27
           python3 scripts/build-adreno-metal-plugin.py --target ios27 --no-replay 2>&1 | tee "$RUNNER_TEMP/d94-metal/plugin.log"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          build = json.loads(Path('build/adreno-metal-plugin27/NativeAdrenoMetal.bundle/gpu-build.json').read_text())
+          assert build['metal_source_sha256'] == '65a940d1e3798c8b62fa90de0ab4b80742541592fdf1971bbd0a1a1705572329', 'b33 Metal source drift'
+          turnip = build['turnip']
+          assert turnip['profile']['mesa_revision'] == '85fda3b36405bcaea8bffc64aa4f2651dc90770d', 'b33 Mesa pin drift'
+          assert turnip['profile']['source_diff_sha256'] != 'e5a97c5749441e4cee717cb54d9a4b6f7e3ac32b13a1952752cffc735b314c07', 'Turnip compiler inputs did not change'
+          PY
           python3 ../scripts/d94-metal-evidence.py verify "$PWD" "$RUNNER_TEMP/d94-metal"
           ADRENO_PLUGIN_DIR="$PWD/build/adreno-metal-plugin27" python3 scripts/make-gpu-addon.py --publish --no-daemon "$RUNNER_TEMP/d94-metal/d94-metal.addon"
       - name: Preserve build evidence and encrypt even on failure

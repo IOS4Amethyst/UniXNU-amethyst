@@ -27,13 +27,60 @@ def addimm(rd,rn,imm): return 0x91000000|((imm&0xfff)<<10)|(rn<<5)|rd
 def enc(s):
     o=subprocess.run(['llvm-mc','-triple=aarch64','-mattr=+v8.5a,+pauth','-show-encoding'],input=s,capture_output=True,text=True).stdout
     import re; return [int(''.join(reversed(re.findall(r'0x([0-9a-f]{2})',l.split('encoding:')[1]))),16) for l in o.splitlines() if 'encoding:' in l]
-pre=enc("sub sp,sp,#48\nstp x29,x30,[sp,#32]\nadd x29,sp,#32\nmov x8,x30\nxpaci x8\nmovz x9,#0x4000\nmovk x9,#0x0700,lsl #16\nmovk x9,#0xfff0,lsl #32\nmovk x9,#0xffff,lsl #48\nsub x8,x8,x9\nmov w10,w0\nmov w11,w1\nstp x10,x11,[sp,#8]\nstr x8,[sp]\n")
+def encobj(s):
+    # assemble to an object so branch labels are resolved (-show-encoding leaves fixup placeholders)
+    import tempfile,os
+    with tempfile.TemporaryDirectory() as t:
+        subprocess.run(['llvm-mc','-triple=aarch64','-mattr=+v8.5a,+pauth','-filetype=obj','-o',t+'/a.o'],input=s,text=True,check=True)
+        subprocess.run(['llvm-objcopy','-O','binary','-j','.text',t+'/a.o',t+'/a.bin'],check=True)
+        b=open(t+'/a.bin','rb').read()
+    assert len(b)%4==0 and b, 'bad assembler output'
+    return list(struct.unpack('<%dI'%(len(b)//4),b))
+pre=encobj("""sub sp,sp,#0x60
+stp x29,x30,[sp,#0x50]
+mov x12,x29
+add x29,sp,#0x50
+movz x9,#0x4000
+movk x9,#0x0700,lsl #16
+movk x9,#0xfff0,lsl #32
+movk x9,#0xffff,lsl #48
+mov x8,x30
+xpaci x8
+sub x8,x8,x9
+mov w10,w0
+mov w11,w1
+sub x14,x17,x9
+str x8,[sp,#0]
+stp x10,x11,[sp,#8]
+str x14,[sp,#0x30]
+stp xzr,xzr,[sp,#0x18]
+str xzr,[sp,#0x28]
+tbz x12,#63,1f
+ldr x13,[x12,#8]
+xpaci x13
+sub x13,x13,x9
+str x13,[sp,#0x18]
+ldr x12,[x12]
+tbz x12,#63,1f
+ldr x13,[x12,#8]
+xpaci x13
+sub x13,x13,x9
+str x13,[sp,#0x20]
+ldr x12,[x12]
+tbz x12,#63,1f
+ldr x13,[x12,#8]
+xpaci x13
+sub x13,x13,x9
+str x13,[sp,#0x28]
+1:
+""")
 code=pre[:]
 va=CAVE+4*len(code); code.append(adrp(0,va,FMT)); code.append(addimm(0,0,FMT&0xfff))
 va=CAVE+4*len(code); code.append(b(va,PRINTF,True))
-code+=enc("mov x0,#0\nldp x29,x30,[sp,#32]\nadd sp,sp,#48\nretab\n")
+code+=enc("mov x0,#0\nldp x29,x30,[sp,#0x50]\nadd sp,sp,#0x60\nretab\n")
 for i,x in enumerate(code): struct.pack_into('<I',d,off(CAVE)+4*i,x)
-fmt=b'UNMAPPED +%llx x0 %llx x1 %llx\n\0'
+fmt=b'UNMAPPED +%llx x0 %llx x1 %llx f %llx %llx %llx s %llx\n\0'
+assert 4*len(code)<=0x100, 'logstub code overruns its format string'
 d[off(FMT):off(FMT)+len(fmt)]=fmt
 struct.pack_into('<I',d,off(STUB+4),b(STUB+4,CAVE))
 open(k,'wb').write(d)

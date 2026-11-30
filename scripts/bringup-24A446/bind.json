@@ -454,5 +454,12 @@
  "0xfffffff00a41fe28": "_task_set_cs_auxiliary_info",
  "0xfffffff00a8e1320": "_proc_best_name",
  "0xfffffff00a8e17a4": "_proc_task",
- "0xfffffff00a91dc98": "_developer_mode_state"
+ "0xfffffff00a91dc98": "_developer_mode_state",
+ "0xfffffff00aa510a8": "__ZNK11OSMetaClass13getSuperClassEv",
+ "0xfffffff00aa5b290": "__ZN12OSDictionary14iterateObjectsEU13block_pointerFbPK8OSSymbolP8OSObjectE",
+ "0xfffffff00aaa59d4": "_SHA256_Init",
+ "0xfffffff00a8e0db4": "_proc_platform",
+ "0xfffffff00a8a7614": "_csproc_get_identity",
+ "0xfffffff00a8e0ca4": "_proc_csflags",
+ "0xfffffff00a8e7a40": "_proc_pgrpid"
 }

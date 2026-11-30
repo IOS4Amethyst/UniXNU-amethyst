@@ -59,9 +59,14 @@ STASH=0xfffffff00b0d7fc0       # last 64 (zero-fill) bytes of __DATA: raw 20-byt
 ENTRYSTASH=0xfffffff00b0d7f80  # 8 bytes, 64 bytes before STASH: loop-entry global value (lkcentrystash.py)
 CALLSTASH=0xfffffff00b0d7f70   # 8 bytes, 16 before ENTRYSTASH: per-call global value (kextnameprobe.py)
 RENDER=0xfffffff00b0d6fc0      # a second, separate zero-fill 128-byte region: hex-text render buffer
-SITE=0xfffffff00a8d4e2c; CAVE=0xfffffff00ab12d00
+SITE=0xfffffff00a8d4e2c; CAVE=0xfffffff00ab0f000
 assert W(SITE)==0xf9400010, ('site not ldr x16,[x0]',hex(W(SITE)))
-assert not any(d[off(CAVE):off(CAVE)+0xa00]), 'cave not empty'
+# Cave relocated to 0xab0f000: a verified 0xc00-byte all-zero run inside __TEXT_EXEC
+# (the run spans 0xab0d1f1..0xab0fffe) that no other probe's cave touches. The previous
+# home at 0xab12d00 only had 0x700 free bytes before ceprobe's caves (0xab13400), while
+# this probe's emitted code is ~0x920 bytes.
+CAVE_SPAN=0xa00
+assert not any(d[off(CAVE):off(CAVE)+CAVE_SPAN]), 'cave not empty'
 assert not any(d[off(RENDER):off(RENDER)+112]), 'render buffer not empty'
 def enc(s):
     o=subprocess.run(['llvm-mc','-triple=aarch64','-mattr=+v8.5a,+pauth','-show-encoding'],input=s,capture_output=True,text=True)
@@ -177,7 +182,7 @@ for i,x in enumerate(code[:LIT_IDX]):
 for i in range(LIT_IDX,len(code)): put(CAVE+4*i,code[i])
 tailva=CAVE+4*(LIT_IDX-1)
 put(tailva,(bl(tailva,SITE+4) & ~0xfc000000) | 0x14000000)
-assert 4*len(code) < 0xa00, ('cave overflow', 4*len(code))
+assert 4*len(code) < CAVE_SPAN, ('cave overflow', 4*len(code))
 put(SITE,bl(SITE,CAVE))
 open(k,'wb').write(d)
 print('badcastfreeze',hex(SITE),'-> cave',hex(CAVE),len(code),'insns ('+hex(4*len(code))+' bytes), render buf',hex(RENDER))

@@ -13,11 +13,14 @@ import sys
 from collections import defaultdict
 
 W_ROW = re.compile(r'W(\d+) t=\S+ \+(\d+)ms offer=(-?\d+)ms done=(-?\d+)ms')
+RP_ROW = re.compile(r'\[gpu rp\] (\S+)((?: [a-z]+=\d+/\d+k)*) pid=(\d+) notes=(\d+)')
+RP_BUCKETS = ('g', 'at', 'fb', 'bar', 'fit', 'sys', 'oth', 'nil')
 SLOW_JOB = re.compile(r'\[gpu slow job\] #(\d+) f=(\d+) (\S+) head=(\d+)ms sub=(\d+)ms ibs=(\d+) dw=(\d+) st=([0-9a-f]+)')
 
 
 def parse(path):
     swaps, slots, jobs, cur = {}, [], {}, None
+    rp = {}
     with open(path, errors='replace') as f:
         for line in f:
             m = W_ROW.match(line)
@@ -37,10 +40,14 @@ def parse(path):
             m = re.match(r'\[gpu pending\] (.*)', line)
             if m:
                 cur['pending'] = [int(x.split('=')[1]) for x in m[1].split()]
+            m = RP_ROW.match(line)
+            if m:
+                counts = {k: (int(n), int(px)) for k, n, px in re.findall(r' ([a-z]+)=(\d+)/(\d+)k', m[2])}
+                rp[(m[1], int(m[3]))] = (int(m[4]), counts)   # cumulative per process: the last row wins
             m = SLOW_JOB.match(line)
             if m:
                 jobs[int(m[1])] = (int(m[2]), m[3], int(m[4]), int(m[5]), int(m[6]), int(m[7]), int(m[8], 16))
-    return swaps, slots, jobs
+    return swaps, slots, jobs, rp
 
 
 def pct(values, q):
@@ -52,7 +59,7 @@ def main(argv):
     if len(argv) < 2:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
-    swaps, slots, jobs = parse(argv[1])
+    swaps, slots, jobs, rp = parse(argv[1])
     show = '--slots' in argv
     classes = {'slow': [0] * 4, 'fast': [0] * 4}
     totals = {'slow': 0, 'fast': 0}
@@ -98,6 +105,16 @@ def main(argv):
                   f'submit-head p50 {pct(queued, .5)} ms; IB dwords p50 {pct([r[2] for r in rows], .5)}; stall stage run {kicked}')
     else:
         print('no [gpu slow job] rows (image without the a810-slow-job-trace overlay, or no job stayed 16 ms at the head)')
+    if rp:
+        print('[gpu rp] render passes by mode and why they left GMEM (last row per process; pixels in thousands):')
+        for (client, pid), (notes, counts) in sorted(rp.items(), key=lambda kv: -sum(px for _, px in kv[1][1].values())):
+            passes = sum(n for n, _ in counts.values()) or 1
+            pixels = sum(px for _, px in counts.values()) or 1
+            parts = ' '.join(f'{k} {100 * counts[k][0] // passes}%/{100 * counts[k][1] // pixels}%px'
+                             for k in RP_BUCKETS if k in counts)
+            print(f'  {client:20s} pid {pid:5d} passes {passes:7d} kpx {pixels:9d} | {parts}')
+    else:
+        print('no [gpu rp] rows (image without the render-pass reason telemetry)')
     return 0
 
 

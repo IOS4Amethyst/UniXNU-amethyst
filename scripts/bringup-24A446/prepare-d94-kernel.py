@@ -155,6 +155,33 @@ def encode_movabs(code, places, value):
         struct.pack_into('<I', code, p, (w & ~(0xffff << 5)) | (((value >> (16 * hw)) & 0xffff) << 5))
 
 
+def same_code(old, old_base, old_build, new, new_base, new_build):
+    """masked() equality, except that an ADD immediate after an ADRP of the same register may differ when both pairs address identical
+    bytes (64 compared): a string pool that moved inside its page (new constant text elsewhere in the kernel) is the same code."""
+    mo, mn = masked(old), masked(new)
+    if mo == mn:
+        return True
+    regs_old, regs_new = {}, {}
+    for k, (a, b) in enumerate(zip(mo, mn)):
+        wo, wn = struct.unpack_from('<I', old, 4 * k)[0], struct.unpack_from('<I', new, 4 * k)[0]
+        for w, base, regs in ((wo, old_base, regs_old), (wn, new_base, regs_new)):
+            if w & 0x9f000000 == 0x90000000:
+                imm = ((w >> 29) & 3) | (((w >> 5) & 0x7ffff) << 2)
+                imm -= (1 << 21) if imm & (1 << 20) else 0
+                regs[w & 31] = ((base + 4 * k) & ~0xfff) + (imm << 12)
+        if a == b:
+            continue
+        add = lambda w: w & 0xffc00000 == 0x91000000
+        if not (add(wo) and add(wn) and wo & ~(0xfff << 10) == wn & ~(0xfff << 10)):
+            return False
+        src = (wo >> 5) & 31
+        if src not in regs_old or src not in regs_new:
+            return False
+        if old_build.read(regs_old[src] + ((wo >> 10) & 0xfff), 64) != new_build.read(regs_new[src] + ((wn >> 10) & 0xfff), 64):
+            return False
+    return True
+
+
 def sites(build):
     trust, trap, panic = build.emit('_arm_vm_prot_init'), build.emit('_panic_trap_to_debugger'), build.emit('_panic')
     lrvb = build.emit('_LowResetVectorBase')
@@ -206,7 +233,7 @@ def main():
     assert trust_size == ref.ns['_arm_vm_prot_finalize'] - ref.ns['_arm_vm_prot_init'] == 0x6b8
     for name, size in (('_arm_vm_prot_init', trust_size), ('_panic', 0x80), ('_panic_trap_to_debugger', 0x80)):
         old_code, new_code = ref.read(ref.emit(name), size), new.read(new.emit(name), size)
-        assert masked(old_code) == masked(new_code), name
+        assert same_code(old_code, ref.emit(name), ref, new_code, new.emit(name), new), name
         assert masked(new_code) == masked(new.native_read(name, size)), name + ': not the native code at the derived address'
     assert new.word(ns['trap'] + 4) == 0xd106c3ff and new.word(ns['panic'] + 4) == 0xd10083ff
     assert new.read(ns['trust'] + 0x1d4, 8).hex() == '40bb00f968bf00f9'

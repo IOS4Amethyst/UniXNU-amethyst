@@ -1,0 +1,106 @@
+diff --git a/NativeAdrenoABI.h b/NativeAdrenoABI.h
+index c6aa95d..f2e9f31 100644
+--- a/NativeAdrenoABI.h
++++ b/NativeAdrenoABI.h
+@@ -125,8 +125,13 @@ struct NativeAdrenoAbiPriority {
+ };
+ /* A note a process leaves in the kernel's log (the board's export writes it as a row of kernel.rings.txt), for what only the process knows
+  * and has no file of its own to put it in (a sandboxed extension): its slow render passes and the pipelines it made or was refused.
+- * kind 1 pass, 2 pipeline; the words are the kind's record (NativeAdrenoNotePass, NativeAdrenoNotePipeline in the frontend). */
+-enum { NativeAdrenoNoteWords = 30, NativeAdrenoNotePass = 1, NativeAdrenoNotePipeline = 2 };
++ * kind 1 pass, 2 pipeline; the words are the kind's record (NativeAdrenoNotePass, NativeAdrenoNotePipeline in the frontend).
++ * kind 3 (amethyst): Turnip's running render-pass totals by why the pass left GMEM, NativeAdrenoNoteRenderPassWords words: [2k] passes and
++ * [2k+1] thousands of pixels of bucket k (0 GMEM, 1 autotune SYSMEM, 2 feedback loop, 3 non-framebuffer-space barrier, 4 does not fit /
++ * too many tiles, 5 forced SYSMEM, 6 other reason, 7 none recorded). The kernel keeps the newest per client; it answers kIOReturnUnsupported
++ * for kinds 1 and 2. */
++enum { NativeAdrenoNoteWords = 30, NativeAdrenoNotePass = 1, NativeAdrenoNotePipeline = 2, NativeAdrenoNoteRenderPasses = 3,
++       NativeAdrenoNoteRenderPassWords = 16 };
+ struct NativeAdrenoAbiNote {
+     uint32_t kind;
+     uint32_t count;               /* words used, <= NativeAdrenoNoteWords */
+diff --git a/NativeAdrenoDiag.h b/NativeAdrenoDiag.h
+index 5f6eb80..4e024b9 100644
+--- a/NativeAdrenoDiag.h
++++ b/NativeAdrenoDiag.h
+@@ -39,6 +39,9 @@ enum {NativeAdrenoSlowJobs=16, NativeAdrenoSlowClients=9, NativeAdrenoSlowJobMs=
+ extern volatile struct NativeAdrenoSlowJob native_adreno_slow_job[NativeAdrenoSlowJobs];
+ extern volatile uint32_t native_adreno_slow_job_count;
+ extern volatile uint32_t native_adreno_slow_client[NativeAdrenoSlowClients][4];
++/* Turnip's render-pass totals per client row (row 8: no row), from its note kind 3 (NativeAdrenoABI.h): [0..15] the note's words as sent,
++ * [16] the sender's pid, [17] notes received. Telemetry only. */
++extern volatile uint32_t native_adreno_rp_reason[NativeAdrenoSlowClients][18];
+ /* The last text line (the plugin's failure reason) each process other than the render server streamed: process name and a 64-byte line. */
+ struct NativeAdrenoClientText {char name[20]; char text[64];};
+ extern struct NativeAdrenoMetalDiag native_adreno_metal_diag;
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index c23ba94..5bb83d6 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -74,6 +74,7 @@ static uint8_t pacingRow(const NativeAdrenoPacing *pacing)
+     if(at<base || at>=base+8*sizeof(NativeAdrenoPacing) || (at-base)%sizeof(NativeAdrenoPacing))return 0xff;
+     return (uint8_t)((at-base)/sizeof(NativeAdrenoPacing));
+ }
++uint8_t NativeAdrenoSubmitPacingRow(const NativeAdrenoPacing *pacing) {return pacingRow(pacing);}
+ /* Called once per closed stall, before the stall state is reset. */
+ static void noteSlowJob(uint32_t fence,uint64_t first_us,uint64_t last_us,uint32_t stage,bool nudged)
+ {
+diff --git a/NativeAdrenoSubmit.h b/NativeAdrenoSubmit.h
+index 6e8ffe1..78bdf60 100644
+--- a/NativeAdrenoSubmit.h
++++ b/NativeAdrenoSubmit.h
+@@ -38,6 +38,8 @@ struct NativeAdrenoPacing;
+ constexpr uint32_t NativeAdrenoSubmitSwitchWaitUs=50000;
+ /* The pacing rows a job's pacing pointer may point into (eight), for the slow-job record's row number; unset: rows are not named. */
+ void NativeAdrenoSubmitPacingRows(const NativeAdrenoPacing *rows);
++/* The row number of a pacing pointer among those rows (0-7), 0xff when the rows are unnamed or the pointer is not one of them. */
++uint8_t NativeAdrenoSubmitPacingRow(const NativeAdrenoPacing *pacing);
+ /* Kernel-side execbuf: turns validated indirect buffers into one ring
+  * submission and owns a device reference per distinct buffer until the
+  * timestamp fence is actually observed. This is not a userspace ABI and not a
+diff --git a/NativeAdrenoUserClient.cpp b/NativeAdrenoUserClient.cpp
+index 21f20f9..1843704 100644
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -22,7 +22,7 @@ static void noteImportState(uint64_t handle,uint64_t state)
+ }
+ extern "C" volatile uint32_t native_adreno_io_coherent;
+ /* Per kernel method: [method][0] calls, [1] calls that returned non-zero, [2] last status, [3] total time (us, 32-bit). Method numbers are the ABI's (1..16). */
+-extern "C" {extern uint64_t (*native_adreno_vm_now_us)(void);volatile uint32_t native_adreno_method_stats[20][4];volatile uint32_t native_adreno_map_fail[7][2];}
++extern "C" {extern uint64_t (*native_adreno_vm_now_us)(void);volatile uint32_t native_adreno_method_stats[20][4];volatile uint32_t native_adreno_rp_reason[9][18];volatile uint32_t native_adreno_map_fail[7][2];}
+ static void noteImport(IOReturn status,uint32_t stage,uint64_t bytes,uint64_t address)
+ {
+     if(!status)return;
+@@ -537,6 +537,7 @@ size_t NativeAdrenoUserClient::inputSize(uint32_t method)
+     case NativeAdrenoMethodBoCpuMap:return sizeof(NativeAdrenoAbiBoCpuMap);
+     case NativeAdrenoMethodBoCpuUnmap:return sizeof(NativeAdrenoAbiBoCpuUnmap);
+     case NativeAdrenoMethodWaitFence:return sizeof(NativeAdrenoAbiWaitFence);
++    case NativeAdrenoMethodNote:return sizeof(NativeAdrenoAbiNote);
+     default:return SIZE_MAX;
+     }
+ }
+@@ -549,6 +550,7 @@ size_t NativeAdrenoUserClient::outputSize(uint32_t method)
+     case NativeAdrenoMethodBoFree:return 0;
+     case NativeAdrenoMethodSubmit:return sizeof(NativeAdrenoAbiSubmitReply);
+     case NativeAdrenoMethodWaitFence:return 0;
++    case NativeAdrenoMethodNote:return 0;
+     case NativeAdrenoMethodGetTimestamp:return sizeof(NativeAdrenoAbiTimestamp);
+     case NativeAdrenoMethodGetStatus:return sizeof(NativeAdrenoAbiStatus);
+     case NativeAdrenoMethodGetDeviceInfo:return sizeof(NativeAdrenoAbiDeviceInfo);
+@@ -643,6 +645,17 @@ IOReturn NativeAdrenoUserClient::dispatch(uint32_t method,const void *input,
+         status=waitFence(&request,clock);
+         break;
+     }
++    case NativeAdrenoMethodNote: {
++        /* Telemetry only: Turnip's render-pass totals (kind 3) are kept per client row; other kinds stay unsupported. */
++        NativeAdrenoAbiNote note{};
++        memcpy(&note,input,sizeof(note));
++        if(note.kind!=NativeAdrenoNoteRenderPasses || note.count!=NativeAdrenoNoteRenderPassWords) {status=kIOReturnUnsupported;break;}
++        const uint8_t row=NativeAdrenoSubmitPacingRow(pacing_);
++        volatile uint32_t *kept=native_adreno_rp_reason[row<8?row:8];
++        for(unsigned i=0;i<NativeAdrenoNoteRenderPassWords;++i)kept[i]=note.words[i];
++        kept[16]=(uint32_t)proc_selfpid();kept[17]=kept[17]+1;
++        break;
++    }
+     case NativeAdrenoMethodGetDeviceInfo: {
+         NativeAdrenoAbiDeviceInfo reply{};
+         status=deviceInfo(&reply);

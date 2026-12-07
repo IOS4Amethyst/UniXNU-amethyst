@@ -225,6 +225,10 @@ struct native_adreno_slow_job {uint32_t fence, ib_dwords, head_ms, submit_ms; ui
 extern volatile struct native_adreno_slow_job native_adreno_slow_job[16] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_slow_job_count __attribute__((weak_import));
 extern volatile uint32_t native_adreno_slow_client[9][4] __attribute__((weak_import));
+// Turnip's render-pass totals per pacing row (row 8: no row; NativeAdreno a810-rp-reasons.patch, Turnip turnip-render-pass-reasons.patch):
+// [2k] passes and [2k+1] thousands of pixels of bucket k (GMEM, autotune SYSMEM, feedback loop, barrier, does not fit, forced SYSMEM, other
+// reason, none), [16] the sender's pid, [17] notes received. The totals are the process's own since it started, sent every 64 passes.
+extern volatile uint32_t native_adreno_rp_reason[9][18] __attribute__((weak_import));
 struct native_adreno_client_text {char name[20]; char text[64];};
 extern struct native_adreno_client_text native_adreno_client_text[8] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_mount_fail[4] __attribute__((weak_import));
@@ -859,6 +863,23 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(line, sizeof line, "[gpu slow job] #%u f=%u %.19s head=%ums sub=%ums ibs=%u dw=%u st=%x", (unsigned)k + 1, r->fence, name,
                r->head_ms, r->submit_ms, r->ibs, r->ib_dwords, r->stage);
       at = put(out, at, cap, line, sizeof line);
+    }
+  }
+  // [gpu rp] per client: render passes and thousands of pixels by render mode and why a pass left GMEM (g GMEM, at autotune SYSMEM, fb
+  // feedback loop, bar barrier inside the pass, fit attachments do not fit / too many tiles, sys forced SYSMEM, oth other reason, nil none
+  // recorded), then the sender's pid and how many notes arrived. Telemetry only: it does not change a render mode.
+  if (log_gpu_on && &native_adreno_client_log && &native_adreno_rp_reason) {
+    static const char *const bucket[8] = {"g", "at", "fb", "bar", "fit", "sys", "oth", "nil"};
+    for (unsigned i = 0; i < 9; ++i) {
+      const volatile uint32_t *r = native_adreno_rp_reason[i];
+      if (!r[17]) continue;
+      char row[300];
+      const char *name = i < 8 && native_adreno_client_log[i].name[0] ? native_adreno_client_log[i].name : "-";
+      size_t used = (size_t)snprintf(row, sizeof row, "[gpu rp] %.19s", name);
+      for (unsigned k = 0; k < 8 && used < sizeof row; ++k)
+        if (r[2 * k]) used += (size_t)snprintf(row + used, sizeof row - used, " %s=%u/%uk", bucket[k], r[2 * k], r[2 * k + 1]);
+      if (used < sizeof row) snprintf(row + used, sizeof row - used, " pid=%u notes=%u", r[16], r[17]);
+      at = put(out, at, cap, row, sizeof row);
     }
   }
   // [exc]: the last four user exceptions of the processes sheng-exc-name lists (oldest first): name[pid] type, pc, lr, far, esr, then the

@@ -11,8 +11,8 @@ import subprocess
 import tarfile
 import tomllib
 
-ENCRYPTED = 'ea34339e67a7c06f55a5aabbce837adc2a74a42eca809e4786a34b8c70af3a16'
-ARCHIVE = 'ca75679032d1aff5511641785215bbff5ed79277eb974cc40ed96258e68002ca'
+ENCRYPTED = '7296aecf5ef9ba0cc82d0982ab69d1ad9335bdc992cabdfd18ab3a1da11e70d4'
+ARCHIVE = 'c3dcf47919cab97ea20f4844231b3b9e175cefbffd46d7c06988e5c748fe1a0f'
 NAME = 'libAmethystAdreno.qualification.late.a'
 
 

@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: IOS4Amethyst/UniXNU
-          ref: f7350fc9cdbcd473db6bd83edc8cee8bf3d678a0
+          ref: 185451f96e7ac3d1dc00a9586c292bfeac016949
           path: unixnu-core
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           rustc +1.98.0 -Vv
           cd unixnu-core
-          test "$(git rev-parse HEAD)" = f7350fc9cdbcd473db6bd83edc8cee8bf3d678a0
+          test "$(git rev-parse HEAD)" = 185451f96e7ac3d1dc00a9586c292bfeac016949
           test "$(git -C ../gpu-helper rev-parse HEAD)" = d468023cd3f79ebd6093c644dc38356f232667f4
           git submodule update --init drivers/AdrenoMetal kits/AdrenoPM4 drivers/GopFramebuffer
           test "$(git -C drivers/AdrenoMetal rev-parse HEAD)" = 243d63cf43305a85c8119b66b49cb7df4b30b019

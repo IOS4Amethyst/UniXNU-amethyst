@@ -1,0 +1,93 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index aec500d..67ab738 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1797,6 +1797,11 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+  if(manifest)fclose(manifest);
+ }
+ @interface NBCommandBuffer : NBObject {
++@private
++ // A consumer may hold @synchronized(commandBuffer) across waitUntilScheduled/waitUntilCompleted (UniXNU/AdrenoMetal 545f65b).
++ // Scheduling, completion and handler bookkeeping must not take that public monitor: a private lock, held only for the bookkeeping.
++ std::mutex _callbackLock;
++ std::atomic<bool> _schedulingDelivered;
+ @public
+  EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
+  uint64_t createdUs;
+@@ -1822,7 +1827,6 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+ - (void)watchTexture:(NBTexture *)texture;
+ @property(nonatomic,strong) dispatch_group_t handlers;
+ @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
+-@property(nonatomic) BOOL schedulingDelivered;
+ // NATIVE_METAL_DUMP_CB: the textures this command buffer wrote, met while it was encoded (dumpTargets), the render pass's attachments
+ // waiting for their encoder (dumpPending), how many passes and kernels it encoded so far, and whether it is the plugin's own readback.
+ @property(nonatomic,strong) NSMutableArray *dumpTargets,*dumpPending;
+@@ -2837,16 +2841,15 @@ static void dumpReadback(NBCommandBuffer *source,uint64_t appIndex) {
+ // IOGPUMetalCommandBuffer's userDictionary: a mutable dictionary per command buffer, which MPS keeps its per-buffer state in (nil lost it).
+ static char kUserDictionaryKey;
+ - (id)userDictionary {
+- @synchronized(self) {
+-  NSMutableDictionary *dictionary=objc_getAssociatedObject(self,&kUserDictionaryKey);
+-  if(!dictionary){dictionary=[NSMutableDictionary dictionary];objc_setAssociatedObject(self,&kUserDictionaryKey,dictionary,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+-  return dictionary;
+- }
++ std::lock_guard<std::mutex> lock(_callbackLock);
++ NSMutableDictionary *dictionary=objc_getAssociatedObject(self,&kUserDictionaryKey);
++ if(!dictionary){dictionary=[NSMutableDictionary dictionary];objc_setAssociatedObject(self,&kUserDictionaryKey,dictionary,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
++ return dictionary;
+ }
+ // iPadOS 27: QuartzCore names the tasks a command buffer works for (GPU time attribution), on every buffer; there is no such accounting here.
+ - (void)setResponsibleTaskIDs:(const void *)ids count:(NSUInteger)count {(void)ids;(void)count;}
+ - (instancetype)init {
+- if((self=[super init])){_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
++ if((self=[super init])){_schedulingDelivered=false;_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
+  if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}frontStage(traceNumber,0,1);}
+  return self;
+ }
+@@ -3052,8 +3055,8 @@ static char kUserDictionaryKey;
+  }
+  return made;
+ }
+-- (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_scheduledHandlers addObject:[block copy]];}}
+-- (void)addCompletedHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_completedHandlers addObject:[block copy]];}}
++- (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(!block)return;MTLCommandBufferHandler copy=[block copy];std::lock_guard<std::mutex> lock(_callbackLock);[_scheduledHandlers addObject:copy];}
++- (void)addCompletedHandler:(MTLCommandBufferHandler)block {if(!block)return;MTLCommandBufferHandler copy=[block copy];std::lock_guard<std::mutex> lock(_callbackLock);[_completedHandlers addObject:copy];}
+ // A drawable (RenderBox's CAMetalLayer path) is presented once the GPU has written it: this runtime's scheduling comes before completion.
+ - (void)presentDrawable:(id<MTLDrawable>)drawable {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable present];}];}
+ - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAtTime:time];}];}
+@@ -3076,7 +3079,8 @@ static char kUserDictionaryKey;
+   if(r.index==self.commitIndex)r.scheduledUs=took;
+  }
+  NSArray *handlers;
+- @synchronized(self){
++ {
++  std::lock_guard<std::mutex> lock(_callbackLock);
+   _schedulingDelivered=YES;handlers=[_scheduledHandlers copy];[_scheduledHandlers removeAllObjects];
+  }
+  void (^run)(void)=^{
+@@ -3121,11 +3125,14 @@ static char kUserDictionaryKey;
+   nmb_command_buffer_release(handle);
+  }
+  NSArray *completedHandlers;
+- @synchronized(self){
++ bool leaveScheduling=false;
++ {
++  std::lock_guard<std::mutex> lock(_callbackLock);
+   // A frontend refusal or a failed submission never scheduled. Unblock its waiter without inventing a scheduled event.
+-  if(!_schedulingDelivered){_schedulingDelivered=YES;[_scheduledHandlers removeAllObjects];dispatch_group_leave(_schedulingHandlers);}
++  if(!_schedulingDelivered){_schedulingDelivered=YES;[_scheduledHandlers removeAllObjects];leaveScheduling=true;}
+   completedHandlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];
+  }
++ if(leaveScheduling)dispatch_group_leave(_schedulingHandlers);
+  if(!watched.empty()) {
+   // A command buffer refused before its commit never hashed its sources.
+   for(const WatchedSource &source:watched)
+@@ -3214,7 +3221,7 @@ static char kUserDictionaryKey;
+ - (void)fireEarly {
+  if(!earlyEligible || encodedWork.passes==0 || !earlyOn())return;
+  NSArray *handlers;
+- @synchronized(self){handlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];}
++ {std::lock_guard<std::mutex> lock(_callbackLock);handlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];}
+  if(!handlers.count)return;
+  dispatch_queue_t queue=_queue.completionQueue?:dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
+  dispatch_async(queue,^{for(MTLCommandBufferHandler block in handlers)block((id<MTLCommandBuffer>)self);});

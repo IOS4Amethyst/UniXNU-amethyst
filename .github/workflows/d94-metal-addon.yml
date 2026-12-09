@@ -67,6 +67,11 @@ jobs:
           test "$(git -C ../gpu-helper rev-parse HEAD)" = d468023cd3f79ebd6093c644dc38356f232667f4
           git submodule update --init drivers/AdrenoMetal kits/AdrenoPM4 drivers/GopFramebuffer
           test "$(git -C drivers/AdrenoMetal rev-parse HEAD)" = 243d63cf43305a85c8119b66b49cb7df4b30b019
+          # UniXNU/AdrenoMetal 545f65b ported to 243d63cf: a consumer holding @synchronized(commandBuffer) across a wait must not
+          # block scheduling/completion bookkeeping (caller-held monitor deadlock).
+          git -C drivers/AdrenoMetal apply --check "$GITHUB_WORKSPACE/patches/adrenometal/frontend-private-callback-lock.patch"
+          git -C drivers/AdrenoMetal apply "$GITHUB_WORKSPACE/patches/adrenometal/frontend-private-callback-lock.patch"
+          python3 "$GITHUB_WORKSPACE/scripts/check-frontend-monitor.py" drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm
           test "$(git -C kits/AdrenoPM4 rev-parse HEAD)" = 282606b528b2595bc4274ea7490b62b323f35a5f
           test "$(git -C drivers/GopFramebuffer rev-parse HEAD)" = e47c1b8de169cd2bd0b885c7d85e433010e3cdf2
           ln -s GopFramebuffer drivers/NativeMobileDisplay

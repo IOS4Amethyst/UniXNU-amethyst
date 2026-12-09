@@ -1,0 +1,64 @@
+diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
+index e6c04ee..583c763 100644
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -514,7 +514,19 @@ IOReturn AGXDeviceUserClient::clientMemoryForType(UInt32 type,IOOptionBits *opti
+ }
+ /* Fence waits as the callers see them (int-147; method 6's own statistics count every poll): [0] waits, [1] us waited in total, [2] pauses
+  * taken outside the connection lock, [3] the longest wait in us. */
+-extern "C" {volatile uint64_t native_adreno_wait_outer[4];}
++/* [4]: fence polls answered without the lock (the CP had not reached the fence yet), UniXNU/NativeAdreno dd43abd. */
++extern "C" {volatile uint64_t native_adreno_wait_outer[5];}
++/* Whether the CP has not reached fence yet, read without the lock: the ring's newest fence number and the fence word the CP writes.
++ * False when the answer needs the locked path (not a fence handed out, ring poisoned or not attached, or already reached). A stale
++ * newest number only sends the poll to the locked path. */
++static bool fencePending(uint64_t fence)
++{
++    if(!fence || fence>UINT32_MAX || !g.ring || g.ring->poisoned())return false;
++    const uint32_t submitted=g.ring->lastSubmitted();
++    uint32_t retired=0;
++    if(g.ring->fenceValue(&retired)!=kIOReturnSuccess)return false;
++    return uint32_t(fence)<=submitted && retired<uint32_t(fence);
++}
+ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)
+ {
+     if(method==NativeAdrenoMethodSetMetadata && input && input_size==sizeof(NativeAdrenoAbiMetadata)) {
+@@ -542,15 +554,32 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
+         const uint64_t timeout_us=poll.timeout_ns/1000,began=g.clock.now_us(g.clock.cookie);
+         poll.timeout_ns=0;
+         uint64_t waited=0;
++        status=kIOReturnTimeout;
++        /* dd43abd: while the CP has not reached the fence the poll reads the fence word without the lock (b60: ~2.8 M locked polls in
++         * 627 s, each queueing every other process's submit, map and allocation). The core's own zero-timeout wait (retirement,
++         * statistics, the stall handler) still runs under the lock once the fence has passed, when the time is up, and at the end. */
+         for(;;) {
+-            /* The connection's own core while it is live; a close that ran between two polls ends the wait. */
+-            IOLockLock(g.lock);
+-            status=connection->live_?connection->core_->dispatch(method,&poll,sizeof(poll),output,output_size,&g.clock):kIOReturnNotReady;
+-            IOLockUnlock(g.lock);
+             waited=g.clock.now_us(g.clock.cookie)-began;
+-            if(status!=kIOReturnTimeout || waited>=timeout_us)break;
++            bool polled=false;
++            if(waited>=timeout_us || !fencePending(poll.fence)) {
++                /* The connection's own core while it is live; a close that ran between two polls ends the wait. */
++                IOLockLock(g.lock);
++                status=connection->live_?connection->core_->dispatch(method,&poll,sizeof(poll),output,output_size,&g.clock):kIOReturnNotReady;
++                IOLockUnlock(g.lock);
++                polled=true;
++                waited=g.clock.now_us(g.clock.cookie)-began;
++                if(status!=kIOReturnTimeout || waited>=timeout_us)break;
++            } else native_adreno_wait_outer[4]=native_adreno_wait_outer[4]+1;
+             native_adreno_wait_outer[2]=native_adreno_wait_outer[2]+1;
+-            if(!g.clock.idle || g.clock.idle(g.clock.cookie))break;
++            if(!g.clock.idle || g.clock.idle(g.clock.cookie)) {
++                if(!polled) {
++                    IOLockLock(g.lock);
++                    status=connection->live_?connection->core_->dispatch(method,&poll,sizeof(poll),output,output_size,&g.clock):kIOReturnNotReady;
++                    IOLockUnlock(g.lock);
++                    waited=g.clock.now_us(g.clock.cookie)-began;
++                }
++                break;
++            }
+         }
+         native_adreno_wait_outer[0]=native_adreno_wait_outer[0]+1;native_adreno_wait_outer[1]=native_adreno_wait_outer[1]+waited;
+         if(waited>native_adreno_wait_outer[3])native_adreno_wait_outer[3]=waited;

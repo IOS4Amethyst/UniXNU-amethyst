@@ -79,7 +79,7 @@ jobs:
           repository: IOS4Amethyst/UniXNU
           # The configuration-level parameter. Merge back to ios27-iphone15 once the
           # RELEASE kernel links and prelinks.
-          ref: ${{ inputs.gpu_full_link && 'e6795bfe7ae4ef1825cd0be7201a4cc572c6b2cb' || 'ios27-release-config-level' }}
+          ref: ${{ inputs.gpu_full_link && '7866c5618828ef7bb758db25ea39e155d49d2261' || 'ios27-release-config-level' }}
           path: unixnu-core
           token: ${{ secrets.GITHUB_TOKEN }}
 

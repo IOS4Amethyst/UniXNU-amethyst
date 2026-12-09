@@ -74,9 +74,15 @@ void native_hid_live_checkpoint(IOService *device) {
     // (1,6) after it starts, later than the first publish here, so backboardd ignored every touch ("unsupported service"; b22: 43
     // contacts reached the driver, none acted). Publish again whenever the pair reads back as anything but (0x0d,4); otherwise once,
     // since each setProperty notifies the service's clients.
-    OSNumber *page=OSDynamicCast(OSNumber,driver->getProperty("PrimaryUsagePage"));
-    OSNumber *usage=OSDynamicCast(OSNumber,driver->getProperty("PrimaryUsage"));
+    // The event driver (and its DriverKit side) can replace either property while this thread reads it: retain both while
+    // reading their values (sheng 20d7736), never borrowed getProperty pointers.
+    OSObject *pageValue=driver->copyProperty("PrimaryUsagePage");
+    OSObject *usageValue=driver->copyProperty("PrimaryUsage");
+    OSNumber *page=OSDynamicCast(OSNumber,pageValue);
+    OSNumber *usage=OSDynamicCast(OSNumber,usageValue);
     const bool digitizerPair=page && usage && page->unsigned32BitValue()==0x0d && usage->unsigned32BitValue()==4;
+    OSSafeReleaseNULL(usageValue);
+    OSSafeReleaseNULL(pageValue);
     if(publishedFor==driver && digitizerPair)return;
     if(publishedFor==driver)amethyst_hid_published_flags=amethyst_hid_published_flags|2;   // bit 1: republished after the dext reset it
     publishedFor=driver;

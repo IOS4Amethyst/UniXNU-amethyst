@@ -9,7 +9,7 @@ builder = (ROOT / 'scripts/build-gop-legacy-display-27.py').read_text()
 bootlog = (ROOT / 'package/BootLog.c').read_text()
 for name in ('AmethystTouchSnapshot.cpp', 'AmethystTouchDma.cpp', 'AmethystTouchLoopbackStage.cpp', 'AmethystTouchGoodixStage.cpp',
              'AmethystTouchEvents.cpp', 'AmethystButtonsHid.cpp', 'AmethystButtons.cpp', 'AmethystTouchLoopback.c',
-             'GoodixBerlinGeni.c', 'QcomRpmh.c', 'GeniSpi.c', 'GeniSpi.h', 'NativeHidInput.cpp'):
+             'GoodixBerlinGeni.c', 'QcomRpmh.c', 'QcomQrtr.c', 'GeniSpi.c', 'GeniSpi.h', 'NativeHidInput.cpp'):
     assert (TOUCH / name).is_file(), name
     assert name.endswith('.h') or name in builder, f'{name} compiled by the builder'
 abi = json.loads((ROOT / 'scripts/hid-device-24A446-d94ap.json').read_text())

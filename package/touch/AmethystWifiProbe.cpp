@@ -26,6 +26,8 @@
 #include <string.h>
 #include "WpssIpcrtrOpen.h"
 #include "WpssQrtrDiscovery.h"
+#include "WpssIpcrtrPump.h"
+#include "QcomQrtr.h"
 
 extern "C" void amethyst_touch_row_at(unsigned index,const char *format,...);
 extern "C" int native_ram_block_gpu_addon(const uint8_t **data,uint64_t *bytes) __attribute__((weak_import));   // NativeRamBlock.cpp
@@ -44,7 +46,7 @@ constexpr uint16_t kSmp2pIn=0x269,kSmp2pOut=0x268,kGlinkDesc=478,kGlinkTx=479,kG
 struct Part { uint32_t offset,bytes,uncached,cached,cacheline; uint16_t host0,host1; };
 
 uintptr_t gVa;
-bool gStage3,gIpcrtr,gPeekIntents,gReceiveOne,gGrantRequest,gQrtrHeader;
+bool gStage3,gIpcrtr,gPeekIntents,gReceiveOne,gGrantRequest,gQrtrHeader,gDiscover;
 uint32_t rd32(uint32_t off) { uint32_t v; const uintptr_t a=gVa+off; __asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(a) : "memory"); return v; }
 uint16_t rd16(uint32_t off) { return (uint16_t)(rd32(off&~3u)>>((off&2)*8)); }
 bool span(uint32_t limit,uint32_t off,uint32_t n) { return off<=limit && n<=limit-off; }
@@ -168,6 +170,52 @@ void inventory() {
 #define stepLog(...) amethyst_touch_row_at(40,__VA_ARGS__)
 #define scmLog(...) amethyst_touch_row_at(41,__VA_ARGS__)
 #define resultLog(...) amethyst_touch_row_at(42,__VA_ARGS__)
+
+// Mode 9: QRTR name service discovery over the open IPCRTR channel with Sheng QcomQrtr (node 1). WPSS says HELLO first (gpu10 mode 8);
+// its name service then announces every server with NEW_SERVER. Rows 36-39 list them, row 40 QRTR, row 41 GLINK.
+uint8_t gIntentBuffers[WpssIpcrtrPump::localCount][WpssIpcrtrPump::localBytes];
+QcomQrtr gQrtr;
+struct QrtrLink { WpssIpcrtrPump *pump; volatile uint32_t *sendID; };
+int qrtrSend(void *context,const uint8_t *packet,uint32_t length) {
+    auto *l=static_cast<QrtrLink *>(context);
+    return l->pump->send(packet,length,[&]{*l->sendID=0x18u<<16;})?-1:0;
+}
+void discover(WpssVersion &link,uint16_t rcid,volatile uint32_t *sendID) {
+    WpssIpcrtrPump pump(link,rcid,gIntentBuffers);
+    QrtrLink l{&pump,sendID};
+    qcom_qrtr_init(&gQrtr,1,qrtrSend,&l);
+    char seq[17]={};unsigned seqn=0;
+    auto kick=[&]{*sendID=0x18u<<16;};
+    auto deliver=[&](const uint8_t *p,uint32_t n) {
+        if(seqn<sizeof seq-1)seq[seqn++]=n>=8&&p[4]<10?char('0'+p[4]):'x';
+        qcom_qrtr_receive(&gQrtr,p,n);
+    };
+    int rc=0;uint32_t found=0,lastCount=0;
+    unsigned waited=0;
+    for(;waited<10000 && rc>=0;waited+=10) {
+        rc=pump.poll(kick,deliver);
+        if(rc<0)break;
+        if(!gQrtr.hello_sent)qcom_qrtr_start(&gQrtr);    // retried until a remote intent takes it
+        if(gQrtr.remote_count!=lastCount){lastCount=gQrtr.remote_count;found=waited;}
+        if(qcom_qrtr_find_remote(&gQrtr,0x45)>=0 && waited-found>=1000)break;   // WLFW, then a quiet second
+        IOSleep(10);
+    }
+    const int w=qcom_qrtr_find_remote(&gQrtr,0x45);
+    amethyst_touch_row_at(40,"AmethystWifi: s9 QRTR hello=%u/%u node=%x rx=%u bad=%u tx=%u ref=%u svcs=%u wlfw=%d %x@%u:%x seq=%s t=%u\n",
+        (unsigned)gQrtr.hello_sent,(unsigned)gQrtr.hello_received,gQrtr.remote_node,gQrtr.rx_packets,gQrtr.rx_bad,gQrtr.tx_packets,
+        gQrtr.tx_refused,gQrtr.remote_count,w,w>=0?gQrtr.remote[w].instance:0,w>=0?gQrtr.remote[w].node:0,w>=0?gQrtr.remote[w].port:0,seq,waited);
+    amethyst_touch_row_at(41,"AmethystWifi: s9 GLINK rc=%d fr=%u in=%u drop=%u ri=%u/%u gr=%u/%u done=%u sent=%u again=%u rn=%u last=%u adv=%u\n",
+        rc,pump.frames,pump.dataIn,pump.dropped,pump.intentsIn,pump.remoteCount(),pump.grants,pump.refusals,pump.doneIn,pump.sent,pump.again,
+        pump.notifies,(unsigned)pump.last,pump.advertisedCount());
+    // Services, five per row so a row fits 128 bytes: service/instance@node:port in hex.
+    for(unsigned row=0,i=0;row<4;++row) {
+        char text[128];int at=snprintf(text,sizeof text,"AmethystWifi: s9");
+        for(unsigned k=0;k<5 && i<gQrtr.remote_count && at>0 && at<(int)sizeof text;++k,++i)
+            at+=snprintf(text+at,sizeof text-at," %x/%x@%u:%x",gQrtr.remote[i].service,gQrtr.remote[i].instance,gQrtr.remote[i].node,gQrtr.remote[i].port);
+        if(row && at<=17)break;
+        amethyst_touch_row_at(36+row,"%s\n",text);
+    }
+}
 
 constexpr uint32_t kPas=6;
 constexpr uint64_t kRegion=0x9bb00000ull,kRegionBytes=0x1900000ull;   // stock DT wpss_region / remoteproc-wpss memory-region
@@ -415,6 +463,7 @@ void stage2(void *,int) {
             for(unsigned i=0;i<100 && !observed;++i){observed=channel.peekIntents(count,firstId,largest);if(!observed)IOSleep(10);}
             scmLog("AmethystWifi: s5 intents rc=%d count=%u first=%u max=%u\n",observed,count,firstId,largest);
         }
+        if(gDiscover && rc==1)discover(link,channel.rcid,sendID);
         if(gGrantRequest && rc==1) {
             channel.grantRequests=true;
             int received=0;
@@ -456,7 +505,8 @@ extern "C" void amethyst_wifi_probe(void) {
     gReceiveOne=(mode==6);
     gQrtrHeader=(mode==8);
     gGrantRequest=(mode==7 || gQrtrHeader);
-    gIpcrtr=(mode==4 || gPeekIntents || gReceiveOne || gGrantRequest);
+    gDiscover=(mode==9);
+    gIpcrtr=(mode==4 || gPeekIntents || gReceiveOne || gGrantRequest || gDiscover);
     gStage3=(mode==3 || gIpcrtr);
     IOMemoryMap *map=mapDevice(kSmemBase,kSmemBytes,kIOMapInhibitCache|(gStage3?0:kIOMapReadOnly));
     if(!map) { snapshotLog("AmethystWifi: smem map failed\n");return; }

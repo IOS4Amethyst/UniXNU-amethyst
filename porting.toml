@@ -433,9 +433,13 @@ paths = [
   "package/touch/WpssGlinkVersion.h",
   "package/touch/WpssIpcrtrOpen.h",
   "package/touch/WpssQrtrDiscovery.h",
+  "package/touch/WpssIpcrtrPump.h",
+  "package/touch/QcomQrtr.*",
+  "package/touch/LICENSE.QcomQrtr",
   "scripts/bringup-24A446/test-wpss-version.cpp",
   "scripts/bringup-24A446/test-wpss-ipcrtr.cpp",
   "scripts/bringup-24A446/test-wpss-qrtr.cpp",
+  "scripts/bringup-24A446/test-wpss-pump.cpp",
   "drivers/Ath12kWifi",
   "package/*Wifi*",
   "package/MhiBoot*",
@@ -449,6 +453,7 @@ configuration = [
   "No network component is selected.",
   "amethyst-wifi=3 keeps VERSION/ACK only; amethyst-wifi=4 opts into one IPCRTR OPEN/ACK probe.",
   "amethyst-wifi=7 adds one RX_INTENT_REQ grant (a 1,024-byte intent then RX_INTENT_REQ_ACK) to the mode 6 receive checkpoint; mode 6 is unchanged.",
+  "amethyst-wifi=9 runs QRTR name-service discovery on the open IPCRTR channel for up to 10 s: Sheng QcomQrtr (vendored unchanged, node 1) over a GLINK pump with a remote intent table, TX_DATA, RX_DONE, intent requests and READ_NOTIF.",
 ]
 procedure = [
   "Boot WPSS from the firmware addon, negotiate GLINK v1, then in mode 4 acknowledge the peer's IPCRTR OPEN and wait for acknowledgment of the host's OPEN.",
@@ -462,6 +467,7 @@ findings = [
   "D94 b57 observed one peer intent (ID 0, 128 bytes). Host-tested mode 6 advertises a single local intent, accepts one unfragmented payload, and publishes RX_DONE without starting QRTR.",
   "D94 b58 advertised the local intent; the peer's next frame was RX_INTENT_REQ (command 7), which mode 6 leaves queued (rc -2). Host-tested mode 7 grants one request as Sheng does, logs the requested size and the first two words of a received packet, and still stops before QRTR.",
   "D94 b61 received a 52-byte GLINK payload with a QRTR v1 HELLO prefix. Opt-in mode 8 validates the full discovery envelope and reports node and service fields without sending a QRTR reply.",
+  "D94 gpu10 (mode 8) validated that packet as a HELLO from WPSS node 13 to the broadcast node. Host-tested mode 9 answers it, keeps receiving and records the services WPSS announces (WLFW is service 0x45).",
 ]
 completion = [
   "Scanning, association, address configuration and sustained receive/transmit traffic pass with the selected firmware.",
@@ -704,6 +710,7 @@ findings = [
   "WPSS stage 5 row 41 reports whether the first queued peer frame advertises receive buffers, without advancing the FIFO.",
   "WPSS stage 6 row 41 reports one-shot receive status, whether a local intent was sent, payload bytes and the last command observed.",
   "WPSS mode 8 adds a bounded QRTR version 1 control-packet check to the one-shot receive logs; it does not perform service discovery.",
+  "WPSS mode 9 row 40 reports QRTR HELLO state, remote node, packet counters, the service count, the WLFW entry and the received control types; row 41 the GLINK counters; rows 36-39 list announced services as service/instance@node:port.",
   "WPSS stage 7 row 41 reports receive status, requested intent size and count, grant, receiving intent ID, payload bytes, last command, READ_NOTIF count and the first two payload words.",
   "The recovery relink verifies the downloaded qualification digest, all GPU archive members and private-header provenance before linking.",
   "The context-fault replay relink pins both the encrypted artifact and archive digest from qualification run 45546635968.",

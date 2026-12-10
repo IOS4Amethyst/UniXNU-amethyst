@@ -518,7 +518,7 @@ for name in ('AmethystTouchSnapshot.cpp', 'AmethystTouchDma.cpp', 'AmethystTouch
              'AmethystTouchEvents.cpp', 'AmethystButtonsHid.cpp', 'AmethystButtons.cpp', 'AmethystPanel.cpp', 'AmethystBacklight.cpp', 'AmethystWifiProbe.cpp'):
     compile_cpp(TOUCH / name, OUT / (Path(name).stem + '.o'), touch_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
     touch_objects.append(OUT / (Path(name).stem + '.o'))
-for src in (TOUCH / 'AmethystTouchLoopback.c', TOUCH / 'GoodixBerlinGeni.c', TOUCH / 'QcomRpmh.c', GENI / 'GeniSpi.c'):
+for src in (TOUCH / 'AmethystTouchLoopback.c', TOUCH / 'GoodixBerlinGeni.c', TOUCH / 'QcomRpmh.c', TOUCH / 'QcomQrtr.c', GENI / 'GeniSpi.c'):
     compile_c(src, OUT / (src.stem + '.o'), touch_flags + touch_c_kept)
     touch_objects.append(OUT / (src.stem + '.o'))
 # AmethystBacklight registers under the kext lock (AmethystPanel.cpp OSKextRegisterBoardClasses) and runs its globalized initializer there.

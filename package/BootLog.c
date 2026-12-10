@@ -2064,8 +2064,9 @@ void boot_log_tick(unsigned now) {
   boot_log_panic_buffer = (uint8_t *)IOMallocAligned(LogMsgBlocks * LogBlock, LogBlock);
   export_lock = IOLockAlloc();
 #if defined(NATIVE_BOOT_PROCESS_CAPTURE) && NATIVE_BOOT_PROCESS_CAPTURE
-  uint32_t diag = 0;
-  if (PE_parse_boot_argn("sheng-diag", &diag, sizeof diag) && diag == 1) boot_process_start();
+  // boot_process_start gates itself on boot-ui-trace=1. Not tied to sheng-diag: sheng-diag=1 replaces the slot text with its
+  // export, so the [stacks] rows (a log-sys section) were only ever written without it.
+  boot_process_start();
 #endif
   thread_t thread;
   if (kernel_thread_start_priority(writer, 0, BASEPRI_KERNEL, &thread) == KERN_SUCCESS) thread_deallocate(thread);

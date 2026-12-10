@@ -272,7 +272,12 @@ void frameWorker(void *,wait_result_t) {
             press=goodix_diff_frame(&diff,frame+goodix_berlin_frame_grid_offset(&layout));
             if(hidEnabled)hidPublish();
             if(recordPressS && !recordUntilMs && diff.presses)recordUntilMs=nowMs()+(uint64_t)recordPressS*1000;
-            if(recordButton && !recordUntilMs && &amethyst_hid_events && amethyst_hid_events[4]!=recordButtonBase)recordUntilMs=nowMs();
+            // gpu11: the power press that wakes the screen came before any touch and froze an idle ring. Button presses
+            // before the first registered press only move the base; the first one after it stops the recording.
+            if(recordButton && !recordUntilMs && &amethyst_hid_events) {
+                if(!diff.presses)recordButtonBase=amethyst_hid_events[4];
+                else if(amethyst_hid_events[4]!=recordButtonBase)recordUntilMs=nowMs();
+            }
             if(!recordUntilMs || nowMs()<recordUntilMs)
                 ringPut(frame+goodix_berlin_frame_grid_offset(&layout),(uint32_t)nowMs());
             if(fstats.last.max>fstats.peak){fstats.peak=fstats.last.max;fstats.peakIndex=fstats.last.maxIndex;fstats.peakFrame=fstats.reads;}

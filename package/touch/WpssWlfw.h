@@ -18,8 +18,11 @@ struct WpssWlfw {
     uint64_t barAddr=0;uint32_t barSize=0;
     bool fwReady=false,initDone=false,calDone=false,memRequested=false,haveCap=false;
     char fwTimestamp[33]={},buildId[48]={};
-    // Board file, filled by the owner after CAP (board id known); null means stop after DEVICE_INFO.
+    // Board file, filled by the owner after CAP (board id known); null means stop after DEVICE_INFO. regdb, when given,
+    // goes first as bdf_type 4, like ath11k's supports_regdb path (its failure does not stop the board file).
     const uint8_t *board=nullptr;uint32_t boardBytes=0,chunk=kMaxData;
+    const uint8_t *regdb=nullptr;uint32_t regdbBytes=0;
+    bool sendingRegdb=false;uint16_t regdbResult=0xffff,regdbError=0;
     // The pending request, resent by flush() until the transport takes it.
     uint8_t out[kMaxData+64];uint32_t outBytes=0;bool outPending=false;
 
@@ -45,6 +48,9 @@ struct WpssWlfw {
         uint32_t rn=0;const uint8_t *r=tlv(t,len,0x02,rn);
         if(!r || rn<4)return fail();
         result=u16(r);error=u16(r+2);
+        if(result && step==Bdf && sendingRegdb) { // ath11k ignores a refused regdb and sends the board file
+            regdbResult=result;regdbError=error;sendingRegdb=false;segments=0;buildBdf();return true;
+        }
         if(result)return fail();
         switch(step) {
         case IndRegister: step=HostCap;buildHostCap();break;
@@ -67,16 +73,20 @@ struct WpssWlfw {
             if((v=tlv(t,len,0x10,k)) && k>=8)barAddr=u64(v);
             if((v=tlv(t,len,0x11,k)) && k>=4)barSize=u32(v);
             if(!board || !boardBytes){step=Waiting;break;}
-            step=Bdf;segments=0;buildBdf();break;
+            step=Bdf;segments=0;sendingRegdb=regdb && regdbBytes;buildBdf();break;
         }
         case Bdf:
-            if(segments*chunk>=bdfLength()){step=Waiting;break;}
+            if(segments*chunk>=bdfLength()) {
+                if(sendingRegdb){regdbResult=result;regdbError=error;sendingRegdb=false;segments=0;buildBdf();break;}
+                step=Waiting;break;
+            }
             buildBdf();break;
         default: break;
         }
         return true;
     }
-    uint32_t bdfLength() const {return boardBytes<kBoardMax?boardBytes:kBoardMax;}
+    const uint8_t *file() const {return sendingRegdb?regdb:board;}
+    uint32_t bdfLength() const {const uint32_t n=sendingRegdb?regdbBytes:boardBytes;return n<kBoardMax?n:kBoardMax;}
     static bool isElf(const uint8_t *p,uint32_t n) {return n>=4 && p[0]==0x7f && p[1]=='E' && p[2]=='L' && p[3]=='F';}
 
 private:
@@ -139,10 +149,11 @@ private:
         put32(0x12,segments);                 // seg_id
         out[outBytes]=0x13;out[outBytes+1]=uint8_t(n+2);out[outBytes+2]=uint8_t((n+2)>>8);
         out[outBytes+3]=uint8_t(n);out[outBytes+4]=uint8_t(n>>8);
-        for(uint32_t i=0;i<n;++i)out[outBytes+5+i]=board[at+i];
+        const uint8_t *f=file();
+        for(uint32_t i=0;i<n;++i)out[outBytes+5+i]=f[at+i];
         outBytes+=5+n;
         put8(0x14,left<=chunk);               // end
-        put8(0x15,isElf(board,boardBytes)?1:0); // bdf_type ELF or BIN
+        put8(0x15,sendingRegdb?4:isElf(f,bdfLength())?1:0); // bdf_type REGDB, ELF or BIN
         seal();
         ++segments;
     }

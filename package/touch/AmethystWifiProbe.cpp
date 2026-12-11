@@ -185,8 +185,8 @@ int qrtrSend(void *context,const uint8_t *packet,uint32_t length) {
 constexpr uint32_t kWlfwPort=0x4001;
 WpssWlfw gWlfwClient;
 uint8_t gQrtrOut[32+WpssWlfw::kMaxData+64];
-uint8_t gBoard[WpssWlfw::kBoardMax];
-// board(boardId, data, bytes, name): the board file for that id from the addon, or false.
+uint8_t gBoard[WpssWlfw::kBoardMax],gRegdb[64*1024];
+// board(client, name): sets the client's board file (and regdb) for its board id from the addon.
 template<class Board> void discover(WpssVersion &link,uint16_t rcid,volatile uint32_t *sendID,Board board) {
     WpssIpcrtrPump pump(link,rcid,gIntentBuffers);
     QrtrLink l{&pump,sendID};
@@ -236,7 +236,7 @@ template<class Board> void discover(WpssVersion &link,uint16_t rcid,volatile uin
             if(wlfwAt<0 && (wlfwAt=qcom_qrtr_find_remote(&gQrtr,0x45))>=0) {
                 wlfwNode=gQrtr.remote[wlfwAt].node;wlfwPort=gQrtr.remote[wlfwAt].port;wc.start();
             }
-            if(wc.haveCap && !boardLooked){boardLooked=1;board(wc.boardId,wc.board,wc.boardBytes,boardName);}
+            if(wc.haveCap && !boardLooked){boardLooked=1;board(wc,boardName);}
             if(wlfwAt>=0)wc.flush([&](const uint8_t *m,uint32_t n){return qrtrData(1,wlfwNode,wlfwPort,m,n);});
             const bool settled=wc.step==WpssWlfw::Failed || (wc.step==WpssWlfw::Waiting && (wc.initDone || wc.fwReady));
             if(settled && !doneAt)doneAt=waited;
@@ -266,8 +266,8 @@ template<class Board> void discover(WpssVersion &link,uint16_t rcid,volatile uin
     static const char *const steps[]={"idle","indreg","hostcap","cap","devinfo","bdf","wait","failed"};
     amethyst_touch_row_at(34,"AmethystWifi: s10 cap chip=%x/%x board=%x soc=%x fw=%x %s build=%s\n",
         wc.chipId,wc.chipFamily,wc.boardId,wc.socId,wc.fwVersion,wc.fwTimestamp,wc.buildId);
-    amethyst_touch_row_at(35,"AmethystWifi: s10 bar=%llx+%x board=%s %u bytes chunk=%u seg=%u wlfw=%u:%x resume=%u\n",
-        wc.barAddr,wc.barSize,boardName[0]?boardName:"none",wc.boardBytes,wc.chunk,wc.segments,wlfwNode,wlfwPort,resumes);
+    amethyst_touch_row_at(35,"AmethystWifi: s10 bar=%llx+%x board=%s %u chunk=%u seg=%u regdb=%u r=%x/%x wlfw=%u:%x resume=%u\n",
+        wc.barAddr,wc.barSize,boardName[0]?boardName:"none",wc.boardBytes,wc.chunk,wc.segments,wc.regdbBytes,wc.regdbResult,wc.regdbError,wlfwNode,wlfwPort,resumes);
     amethyst_touch_row_at(42,"AmethystWifi: s10 WLFW %s at=%s res=%u/%u last=%x sent=%u ind=%u ready=%u init=%u cal=%u memreq=%u t=%u\n",
         steps[wc.step],steps[wc.failedAt],wc.result,wc.error,wc.lastMessage,wc.sent,wc.indications,(unsigned)wc.fwReady,
         (unsigned)wc.initDone,(unsigned)wc.calDone,(unsigned)wc.memRequested,waited);
@@ -519,18 +519,22 @@ void stage2(void *,int) {
             for(unsigned i=0;i<100 && !observed;++i){observed=channel.peekIntents(count,firstId,largest);if(!observed)IOSleep(10);}
             scmLog("AmethystWifi: s5 intents rc=%d count=%u first=%u max=%u\n",observed,count,firstId,largest);
         }
-        if(gDiscover && rc==1)discover(link,channel.rcid,sendID,[&](uint32_t id,const uint8_t *&data,uint32_t &bytes,char *name) {
-            // Qualcomm board-file names: bdwlan.e<id> (ELF), bdwlan.b<id> (BIN), then the generic files.
-            char tries[6][24];
-            snprintf(tries[0],24,"bdwlan.e%02x",id&0xff);snprintf(tries[1],24,"bdwlan.b%02x",id&0xff);
-            snprintf(tries[2],24,"bdwlan.e%03x",id&0xfff);snprintf(tries[3],24,"bdwlan.elf");snprintf(tries[4],24,"bdwlan.bin");
-            snprintf(tries[5],24,"board.bin");
+        if(gDiscover && rc==1)discover(link,channel.rcid,sendID,[&](WpssWlfw &wc,char *name) {
+            // Qualcomm (cnss) board-file names: 0xff -> bdwlan.elf, below -> bdwlan.e%02x, above -> bdwlan.e%03x; BIN fallbacks.
+            const uint32_t id=wc.boardId;
+            char tries[5][24];
+            if(id==0xff)snprintf(tries[0],24,"bdwlan.elf");
+            else snprintf(tries[0],24,id<0xff?"bdwlan.e%02x":"bdwlan.e%03x",id&0xfff);
+            snprintf(tries[1],24,id<0xff?"bdwlan.b%02x":"bdwlan.b%03x",id&0xfff);
+            snprintf(tries[2],24,"bdwlan.elf");snprintf(tries[3],24,"bdwlan.bin");snprintf(tries[4],24,"board.bin");
             AddonFile f{};
             for(auto &t:tries) {
                 if(!addonFile(blob,total,t,f) || !f.size || f.size>sizeof gBoard)continue;
                 if(!unstore(f,[&](uint64_t at,const uint8_t *p,uint32_t n){memcpy(gBoard+at,p,n);}))continue;
-                data=gBoard;bytes=(uint32_t)f.size;strlcpy(name,t,24);return;
+                wc.board=gBoard;wc.boardBytes=(uint32_t)f.size;strlcpy(name,t,24);break;
             }
+            if(addonFile(blob,total,"regdb.bin",f) && f.size && f.size<=sizeof gRegdb &&
+               unstore(f,[&](uint64_t at,const uint8_t *p,uint32_t n){memcpy(gRegdb+at,p,n);})){wc.regdb=gRegdb;wc.regdbBytes=(uint32_t)f.size;}
         });
         if(gGrantRequest && rc==1) {
             channel.grantRequests=true;

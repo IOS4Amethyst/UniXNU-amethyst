@@ -96,6 +96,29 @@ int main() {
     static WpssWlfw g;g.start();
     Bytes bad=reply(2,1,0x20,ok());bad[5]=0xff;
     assert(!g.receive(bad.data(),uint32_t(bad.size())) && g.step==WpssWlfw::Failed);
+    // regdb goes first as type 4, then the board file; a refused regdb does not stop the board file.
+    for(int refused=0;refused<2;++refused) {
+        static WpssWlfw r;r=WpssWlfw{};r.start();
+        std::vector<Msg> rs;auto snd=[&](const uint8_t *p,uint32_t n){rs.push_back(parse(p,n));return 0;};
+        auto rx=[&](uint16_t id,Bytes t){return r.receive(reply(2,r.txn,id,t).data(),uint32_t(7+t.size()));};
+        r.flush(snd);rx(0x20,ok());r.flush(snd);rx(0x34,ok());r.flush(snd);rx(0x24,ok());r.flush(snd);
+        static uint8_t reg[3000],brd[100];for(auto &x:reg)x=0x5a;for(auto &x:brd)x=0xa5;
+        r.regdb=reg;r.regdbBytes=sizeof reg;r.board=brd;r.boardBytes=sizeof brd;r.chunk=2048;
+        assert(rx(0x4c,ok()));
+        r.flush(snd);assert(tlv(rs.back().tlvs,0x15)==Bytes{4} && tlv(rs.back().tlvs,0x12)==le(0,4) && tlv(rs.back().tlvs,0x14)==Bytes{0});
+        if(refused) {
+            assert(rx(0x25,ok(1,0x13)) && r.regdbResult==1 && r.regdbError==0x13);
+        } else {
+            assert(rx(0x25,ok()));r.flush(snd);
+            assert(tlv(rs.back().tlvs,0x15)==Bytes{4} && tlv(rs.back().tlvs,0x12)==le(1,4) && tlv(rs.back().tlvs,0x14)==Bytes{1});
+            assert(rx(0x25,ok()) && r.regdbResult==0);
+        }
+        r.flush(snd);
+        auto &bf=rs.back();
+        assert(tlv(bf.tlvs,0x15)==Bytes{0} && tlv(bf.tlvs,0x12)==le(0,4) && tlv(bf.tlvs,0x14)==Bytes{1}); // BIN, single segment
+        assert(tlv(bf.tlvs,0x13).size()==102 && tlv(bf.tlvs,0x13)[2]==0xa5);
+        assert(rx(0x25,ok()) && r.step==WpssWlfw::Waiting);
+    }
     // No board file: the sequence waits after DEVICE_INFO.
     static WpssWlfw h;h.start();
     auto any=[&](const uint8_t *,uint32_t){return 0;};

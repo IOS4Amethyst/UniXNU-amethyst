@@ -456,7 +456,7 @@ configuration = [
   "amethyst-wifi=3 keeps VERSION/ACK only; amethyst-wifi=4 opts into one IPCRTR OPEN/ACK probe.",
   "amethyst-wifi=7 adds one RX_INTENT_REQ grant (a 1,024-byte intent then RX_INTENT_REQ_ACK) to the mode 6 receive checkpoint; mode 6 is unchanged.",
   "amethyst-wifi=9 runs QRTR name-service discovery on the open IPCRTR channel for up to 10 s: Sheng QcomQrtr (vendored unchanged, node 1) over a GLINK pump with a remote intent table, TX_DATA, RX_DONE, intent requests and READ_NOTIF.",
-  "amethyst-wifi=10 adds the WLFW QMI client of Linux ath11k for WCN6750 (fixed firmware memory, hybrid bus): IND_REGISTER, HOST_CAP, CAP, DEVICE_INFO, then BDF_DOWNLOAD from the addon file bdwlan.e<board>, bdwlan.b<board>, bdwlan.elf, bdwlan.bin or board.bin when present, then waits for FW_READY/FW_INIT_DONE. It stops before WLAN_CFG/WLAN_MODE.",
+  "amethyst-wifi=10 adds the WLFW QMI client of Linux ath11k for WCN6750 (fixed firmware memory, hybrid bus): IND_REGISTER, HOST_CAP, CAP, DEVICE_INFO, then BDF_DOWNLOAD of addon regdb.bin (type 4, a refusal is ignored like ath11k) and the board file (cnss names: bdwlan.elf for board 0xff, bdwlan.e%02x below, bdwlan.e%03x above, then BIN fallbacks), then waits for FW_READY/FW_INIT_DONE. It stops before WLAN_CFG/WLAN_MODE.",
 ]
 procedure = [
   "Boot WPSS from the firmware addon, negotiate GLINK v1, then in mode 4 acknowledge the peer's IPCRTR OPEN and wait for acknowledgment of the host's OPEN.",

@@ -104,7 +104,7 @@ def build(mods):
     return struct.pack('<I', len(blobs)) + struct.pack('<%dI' % len(blobs), *offs) + b''.join(blobs)
 
 
-STORED = ('wpss.',)   # read in place by the kernel (AmethystWifiProbe.cpp unstore): zlib level 0
+STORED = ('wpss.', 'bdwlan.', 'regdb.bin', 'board.bin')   # read in place by the kernel (AmethystWifiProbe.cpp unstore): zlib level 0
 
 
 def build_addon(files):

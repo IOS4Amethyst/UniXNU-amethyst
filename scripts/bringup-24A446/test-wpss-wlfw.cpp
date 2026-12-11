@@ -29,6 +29,8 @@ static Bytes ok(uint16_t r=0,uint16_t e=0) {Bytes t;add(t,2,{uint8_t(r),uint8_t(
 
 int main() {
     static WpssWlfw w;
+    static uint8_t outs[6][WpssWlfw::kOutBytes];unsigned nextOut=0;
+    w.out=outs[nextOut++];
     std::vector<Msg> sent;
     unsigned refuse=1;
     auto send=[&](const uint8_t *p,uint32_t n){if(refuse){--refuse;return 1;}sent.push_back(parse(p,n));return 0;};
@@ -87,18 +89,20 @@ int main() {
     assert(got==Bytes(board,board+sizeof board) && w.step==WpssWlfw::Waiting && w.segments==3);
     assert(feed(reply(4,0,0x38,{})) && w.initDone);
 
+    // Without storage the client fails at once.
+    {static WpssWlfw z;z.start();assert(z.step==WpssWlfw::Failed);}
     // A refused request records where it failed and the QMI error.
-    static WpssWlfw f;f.start();
+    static WpssWlfw f;f.out=outs[nextOut++];f.start();
     std::vector<Msg> fs;f.flush([&](const uint8_t *p,uint32_t n){fs.push_back(parse(p,n));return 0;});
     assert(!f.receive(reply(2,1,0x20,ok(1,0x2a)).data(),14) && f.step==WpssWlfw::Failed && f.failedAt==WpssWlfw::IndRegister);
     assert(f.result==1 && f.error==0x2a);
     // Truncated or oversize messages fail closed.
-    static WpssWlfw g;g.start();
+    static WpssWlfw g;g.out=outs[nextOut++];g.start();
     Bytes bad=reply(2,1,0x20,ok());bad[5]=0xff;
     assert(!g.receive(bad.data(),uint32_t(bad.size())) && g.step==WpssWlfw::Failed);
     // regdb goes first as type 4, then the board file; a refused regdb does not stop the board file.
     for(int refused=0;refused<2;++refused) {
-        static WpssWlfw r;r=WpssWlfw{};r.start();
+        static WpssWlfw r;r=WpssWlfw{};r.out=outs[4+refused];r.start();
         std::vector<Msg> rs;auto snd=[&](const uint8_t *p,uint32_t n){rs.push_back(parse(p,n));return 0;};
         auto rx=[&](uint16_t id,Bytes t){return r.receive(reply(2,r.txn,id,t).data(),uint32_t(7+t.size()));};
         r.flush(snd);rx(0x20,ok());r.flush(snd);rx(0x34,ok());r.flush(snd);rx(0x24,ok());r.flush(snd);
@@ -120,7 +124,7 @@ int main() {
         assert(rx(0x25,ok()) && r.step==WpssWlfw::Waiting);
     }
     // No board file: the sequence waits after DEVICE_INFO.
-    static WpssWlfw h;h.start();
+    static WpssWlfw h;h.out=outs[nextOut++];h.start();
     auto any=[&](const uint8_t *,uint32_t){return 0;};
     h.flush(any);h.receive(reply(2,1,0x20,ok()).data(),14);h.flush(any);
     h.receive(reply(2,2,0x34,ok()).data(),14);h.flush(any);

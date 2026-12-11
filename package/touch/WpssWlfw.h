@@ -23,10 +23,12 @@ struct WpssWlfw {
     const uint8_t *board=nullptr;uint32_t boardBytes=0,chunk=kMaxData;
     const uint8_t *regdb=nullptr;uint32_t regdbBytes=0;
     bool sendingRegdb=false;uint16_t regdbResult=0xffff,regdbError=0;
-    // The pending request, resent by flush() until the transport takes it.
-    uint8_t out[kMaxData+64];uint32_t outBytes=0;bool outPending=false;
+    // The pending request, resent by flush() until the transport takes it. The owner supplies kOutBytes of storage
+    // (heap in the kernel: static buffers grow __DATA into the prelinked layout).
+    static constexpr uint32_t kOutBytes=kMaxData+64;
+    uint8_t *out=nullptr;uint32_t outBytes=0;bool outPending=false;
 
-    void start() {step=IndRegister;buildIndRegister();}
+    void start() {if(!out){step=Failed;return;}step=IndRegister;buildIndRegister();}
     template<class Send> void flush(Send send) {if(outPending && !send(out,outBytes)){outPending=false;++sent;}}
 
     // One QMI message from WLFW. Returns false once the sequence has failed.

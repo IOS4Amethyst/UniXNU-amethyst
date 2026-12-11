@@ -183,9 +183,10 @@ int qrtrSend(void *context,const uint8_t *packet,uint32_t length) {
 }
 // Mode 10: a QMI client port on node 1 talking to WLFW (WpssWlfw.h). Its DATA packets bypass the name-service router.
 constexpr uint32_t kWlfwPort=0x4001;
+// Large buffers are heap, allocated once for the boot: static ones grew __DATA into a retained prelink segment (run 48749538447).
 WpssWlfw gWlfwClient;
-uint8_t gQrtrOut[32+WpssWlfw::kMaxData+64];
-uint8_t gBoard[WpssWlfw::kBoardMax],gRegdb[64*1024];
+constexpr uint32_t kQrtrOutBytes=32+WpssWlfw::kOutBytes,kRegdbBytes=64*1024;
+uint8_t *gQrtrOut,*gBoard,*gRegdb;
 // board(client, name): sets the client's board file (and regdb) for its board id from the addon.
 template<class Board> void discover(WpssVersion &link,uint16_t rcid,volatile uint32_t *sendID,Board board) {
     WpssIpcrtrPump pump(link,rcid,gIntentBuffers);
@@ -194,12 +195,20 @@ template<class Board> void discover(WpssVersion &link,uint16_t rcid,volatile uin
     char seq[17]={};unsigned seqn=0;
     auto kick=[&]{*sendID=0x18u<<16;};
     WpssWlfw &wc=gWlfwClient;
+    if(gWlfw && !gQrtrOut) {
+        gQrtrOut=static_cast<uint8_t *>(IOMallocData(kQrtrOutBytes));
+        wc.out=static_cast<uint8_t *>(IOMallocData(WpssWlfw::kOutBytes));
+        gBoard=static_cast<uint8_t *>(IOMallocData(WpssWlfw::kBoardMax));
+        gRegdb=static_cast<uint8_t *>(IOMallocData(kRegdbBytes));
+        if(!gQrtrOut || !gBoard || !gRegdb)wc.out=nullptr;   // start() then records the failure
+    }
     int wlfwAt=-1;uint32_t wlfwNode=0,wlfwPort=0,resumes=0,boardLooked=0;char boardName[24]={};
     auto le=[](const uint8_t *q){return uint32_t(q[0]|q[1]<<8|q[2]<<16|uint32_t(q[3])<<24);};
     auto put=[](uint8_t *q,uint32_t v){q[0]=uint8_t(v);q[1]=uint8_t(v>>8);q[2]=uint8_t(v>>16);q[3]=uint8_t(v>>24);};
     // One QRTR packet from our client port; 0 when queued.
     auto qrtrData=[&](uint32_t type,uint32_t node,uint32_t port,const uint8_t *data,uint32_t n) {
         const uint32_t padded=(n+3)&~3u;
+        if(!gQrtrOut || 32+padded>kQrtrOutBytes)return -1;
         put(gQrtrOut,1);put(gQrtrOut+4,type);put(gQrtrOut+8,1);put(gQrtrOut+12,kWlfwPort);put(gQrtrOut+16,0);
         put(gQrtrOut+20,n);put(gQrtrOut+24,node);put(gQrtrOut+28,port);
         for(uint32_t i=0;i<padded;++i)gQrtrOut[32+i]=i<n?data[i]:0;
@@ -529,11 +538,11 @@ void stage2(void *,int) {
             snprintf(tries[2],24,"bdwlan.elf");snprintf(tries[3],24,"bdwlan.bin");snprintf(tries[4],24,"board.bin");
             AddonFile f{};
             for(auto &t:tries) {
-                if(!addonFile(blob,total,t,f) || !f.size || f.size>sizeof gBoard)continue;
+                if(!addonFile(blob,total,t,f) || !f.size || f.size>WpssWlfw::kBoardMax)continue;
                 if(!unstore(f,[&](uint64_t at,const uint8_t *p,uint32_t n){memcpy(gBoard+at,p,n);}))continue;
                 wc.board=gBoard;wc.boardBytes=(uint32_t)f.size;strlcpy(name,t,24);break;
             }
-            if(addonFile(blob,total,"regdb.bin",f) && f.size && f.size<=sizeof gRegdb &&
+            if(addonFile(blob,total,"regdb.bin",f) && f.size && f.size<=kRegdbBytes &&
                unstore(f,[&](uint64_t at,const uint8_t *p,uint32_t n){memcpy(gRegdb+at,p,n);})){wc.regdb=gRegdb;wc.regdbBytes=(uint32_t)f.size;}
         });
         if(gGrantRequest && rc==1) {

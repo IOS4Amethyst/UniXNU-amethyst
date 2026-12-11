@@ -1,0 +1,27 @@
+amethyst: the Wi-Fi supplicant's launchd job and executable from the GPU add-on (port of UniXNU-asteroids
+zzzzzzzzzb-board-launchd-cache-overlay and zzzzzzzzzc-board-wifi-supplicant-mount, placed where they put them: after the add-on's
+wallpaper mount, before the cryptex OS view). xpc/ is shown over /System/Library/xpc, wifi-bin/ over /usr/libexec.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8591,6 +8591,21 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+ 	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/assets/J120.HEIC",
+ 	    "/Library/Wallpaper/Collections/iPadOS_17~ipad.wallpaperCollection/Wallpapers/7570.iPadOS_17_Flat-1024w-1366h@2x~ipad.wallpaper/"
+ 	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/J120.png", &native_gpu_addon3_stage, &native_gpu_addon3_status);
++	/* amethyst (asteroids zzzzzzzzzb + zzzzzzzzzc, sheng's sheng-wifi-launchd-cache.patch): the Wi-Fi supplicant's launchd job and
++	 * executable. iOS 27 launchd imports its jobs from the precompiled /System/Library/xpc/launchd.plist, so the add-on's xpc/ carries the
++	 * OS cache with org.unixnu.wifi.supplicant merged in (every original entry kept, its detached signature beside it) and is shown over
++	 * /System/Library/xpc; the add-on's wifi-bin/ is shown over /usr/libexec for the job's /usr/libexec/unixnu-wpa_supplicant (xpcproxy
++	 * wants a system executable path). Without those directories in the add-on nothing mounts. The scratch offsets are reused: each
++	 * mount has copied its arguments in before the next one starts. */
++	static const char wifi_xpc_source[] = "/private/var/ngpu/xpc", wifi_xpc_point[] = "/System/Library/xpc";
++	static const char wifi_bin_source[] = "/private/var/ngpu/wifi-bin", wifi_bin_point[] = "/usr/libexec";
++	static volatile int wifi_xpc_stage, wifi_xpc_status, wifi_bin_stage, wifi_bin_status;
++	native_gpu_addon_mount(p, scratch, 0x400, wifi_xpc_source, sizeof(wifi_xpc_source), wifi_xpc_point, sizeof(wifi_xpc_point),
++	    "/System/Library/xpc/foreground_user_endpoints.plist", "/System/Library/xpc/launchd.plist.sig", &wifi_xpc_stage, &wifi_xpc_status);
++	native_gpu_addon_mount(p, scratch, 0x600, wifi_bin_source, sizeof(wifi_bin_source), wifi_bin_point, sizeof(wifi_bin_point),
++	    "/usr/libexec/xpcproxy", "/usr/libexec/unixnu-wpa_supplicant", &wifi_bin_stage, &wifi_bin_status);
++	printf("wifi: launchd cache mount stage %d status %d, supplicant mount stage %d status %d\n", wifi_xpc_stage, wifi_xpc_status,
++	    wifi_bin_stage, wifi_bin_status);
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);

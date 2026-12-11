@@ -69,6 +69,10 @@ unsigned recordPressS;
 // V55: amethyst-touch-record-button=1 keeps the last kRingFrames frames until a hardware button goes down (AmethystButtonsHid.cpp
 // event 4), then stops and exports once: press volume right after a touch misbehaves and the export holds the ~48 s before it.
 unsigned recordButton,recordButtonBase;
+// gpu14: the Settings freeze (noise refusals climbing, presses stopped) came ~50 s after the button export. With
+// amethyst-touch-record-noise=<n>, n or more noise refusals within 2 s (after a registered press) stop the recording 8 s later: the
+// ring then holds ~40 s before the episode and its first 8 s. Either trigger stops it; the first one wins.
+unsigned recordNoise,recordNoiseBase;uint64_t recordNoiseWindowMs;
 uint8_t *ring;size_t entryBytes;unsigned ringCount,ringNext,sequence,exported,exportGeneration;
 uint64_t startTicks,lastExportMs;int exportStatus;
 uint64_t nowMs() {
@@ -278,6 +282,13 @@ void frameWorker(void *,wait_result_t) {
                 if(!diff.presses)recordButtonBase=amethyst_hid_events[4];
                 else if(amethyst_hid_events[4]!=recordButtonBase)recordUntilMs=nowMs();
             }
+            if(recordNoise && !recordUntilMs && diff.presses) {
+                const uint64_t t=nowMs();
+                if(t-recordNoiseWindowMs>=2000) {
+                    if(recordNoiseWindowMs && diff.noisy-recordNoiseBase>=recordNoise)recordUntilMs=t+8000;
+                    recordNoiseWindowMs=t;recordNoiseBase=diff.noisy;
+                }
+            }
             if(!recordUntilMs || nowMs()<recordUntilMs)
                 ringPut(frame+goodix_berlin_frame_grid_offset(&layout),(uint32_t)nowMs());
             if(fstats.last.max>fstats.peak){fstats.peak=fstats.last.max;fstats.peakIndex=fstats.last.maxIndex;fstats.peakFrame=fstats.reads;}
@@ -287,7 +298,7 @@ void frameWorker(void *,wait_result_t) {
         else ++fstats.clears;
         if(press || !(fstats.reads&15))framePublish();
         const uint64_t ms=nowMs();
-        if(ms-lastExportMs>=kExportEvery && sequence!=exported && (!recordButton || recordUntilMs)){lastExportMs=ms;ringExport(ms);framePublish();}
+        if(ms-lastExportMs>=kExportEvery && sequence!=exported && ((!recordButton && !recordNoise) || recordUntilMs)){lastExportMs=ms;ringExport(ms);framePublish();}
         IOSleep(2);
     }
 }
@@ -343,6 +354,7 @@ extern "C" int amethyst_touch_events_start(struct geni_spi *spi,unsigned mode,co
         PE_parse_boot_argn("amethyst-touch-record-press",&recordPressS,sizeof recordPressS);
         PE_parse_boot_argn("amethyst-touch-record-button",&recordButton,sizeof recordButton);
         recordButton=recordButton==1;
+        PE_parse_boot_argn("amethyst-touch-record-noise",&recordNoise,sizeof recordNoise);
         recordButtonBase=&amethyst_hid_events?amethyst_hid_events[4]:0;
     }
     thread_t thread;

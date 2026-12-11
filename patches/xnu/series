@@ -13,3 +13,5 @@ native-arm64e-user-va.patch
 native-wifi-large-kernel-events.patch
 # amethyst: write-combined/RT mappings of DRAM carveouts (WPSS image, Wi-Fi DMA arena) stay Normal, not Device (asteroids zzzzzzzzza; gpu13 bzero alignment panic)
 native-wcomb-dram-carveouts.patch
+# amethyst: the Wi-Fi supplicant job and executable from the add-on: xpc/ over /System/Library/xpc, wifi-bin/ over /usr/libexec (asteroids zzzzzzzzzb + zzzzzzzzzc)
+native-wifi-supplicant-mounts.patch

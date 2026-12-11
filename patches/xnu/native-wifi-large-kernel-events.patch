@@ -1,0 +1,22 @@
+diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -8922,12 +8922,16 @@
+ 		total_size += event_msg->dv[i].data_length;
+ 	}
+ 
+-	if (total_size > MLEN) {
++	/*
++	 * Board: IEEE 802.11 events (class 6) may use one cluster. The iOS 27 wifid reads a 540-byte association result
++	 * (APPLE80211_M_ASSOC_DONE) and waits for it before it handles the link; the WiFi driver posts it here.
++	 */
++	if (total_size > MLEN && !(event_msg->kev_class == 6 && total_size <= MCLBYTES)) {
+ 		os_atomic_inc(&kevtstat.kes_toobig, relaxed);
+ 		return EMSGSIZE;
+ 	}
+ 
+-	m = m_get(wait, MT_DATA);
++	m = total_size > MLEN ? m_getcl(wait, MT_DATA, 0) : m_get(wait, MT_DATA);
+ 	if (m == 0) {
+ 		os_atomic_inc(&kevtstat.kes_nomem, relaxed);
+ 		return ENOMEM;

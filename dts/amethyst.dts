@@ -11,6 +11,15 @@
         device_type = "memory";
         reg = <0x8 0x00000000  0x1 0xffe00000>;
     };
+
+    // launchd starts wifid (the Wi-Fi status, Settings' Wi-Fi state) only when the device tree has a node named "wlan"
+    // (com.apple.wifid.plist _LimitLoadToDeviceTree), as filipnavara/UniXNU-asteroids exports it for the same SoC. The radio is driven by
+    // package/wifi (AsteroidsWifi.cpp, WifiNet.cpp: en0, Apple80211; wifi=5), which also writes local-mac-address here; nothing matches it.
+    wlan {
+        compatible = "qcom,wcn6750";
+        unixnu,adt-name = "wlan";
+        status = "okay";
+    };
 };
 
 // The scheduler runs the A520 cores as an E cluster and the A720 cores as a P cluster (UniXNU's AMP patch, zzyf).

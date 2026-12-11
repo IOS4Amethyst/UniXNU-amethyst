@@ -9,3 +9,5 @@ amethyst-owner-release.patch
 native-zero-key-user-signing.patch
 native-4k-dyld-fixup-pages.patch
 native-arm64e-user-va.patch
+# Wi-Fi: wifid's 540-byte association result as one kernel event (asteroids zzzzzzzzzg, unchanged): class 6 events up to a cluster.
+native-wifi-large-kernel-events.patch

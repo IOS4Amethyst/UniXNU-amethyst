@@ -389,8 +389,8 @@ compile_cpp(ROOT / 'kits' / KIT / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o')
 # NativeHidInput, compiled against the public IOHIDFamily headers (source API, so every IOHIDDevice virtual keeps its real name and
 # discriminator) and bound to the ORIGINAL IOHIDDevice of this fileset (scripts/hid-device-24A446-d94ap.json, gen-hid27-abi-d94.py),
 # as sheng's iPadOS 27 recipe does. Started each log round by AmethystTouchSnapshot.cpp; every stage is gated by its boot argument.
-def compile_c(src, dst, extra=()):
-    rc_ = json.loads((ROOT / OBJECT_TREE / 'osfmk' / CONFIG_LEVEL / 'startup.o.json').read_text().strip().rstrip(','))
+def compile_c(src, dst, extra=(), recipe=('osfmk', 'startup.o.json')):
+    rc_ = json.loads((ROOT / OBJECT_TREE / recipe[0] / CONFIG_LEVEL / recipe[1]).read_text().strip().rstrip(','))
     cmd, args, i = [], rc_['arguments'], 0
     while i < len(args):
         value = args[i]
@@ -521,6 +521,38 @@ for name in ('AmethystTouchSnapshot.cpp', 'AmethystTouchDma.cpp', 'AmethystTouch
 for src in (TOUCH / 'AmethystTouchLoopback.c', TOUCH / 'GoodixBerlinGeni.c', TOUCH / 'QcomRpmh.c', TOUCH / 'QcomQrtr.c', GENI / 'GeniSpi.c'):
     compile_c(src, OUT / (src.stem + '.o'), touch_flags + touch_c_kept)
     touch_objects.append(OUT / (src.stem + '.o'))
+# Wi-Fi: filipnavara/UniXNU-asteroids' iOS 27 stack for the same SoC (1913e0d): the WPSS start (WpssProbe.cpp) on amethyst's WPSS thread
+# (AmethystWpssRemote.cpp, in place of asteroids' audio DSP thread), the firmware from the GPU add-on (AmethystWifiAddonFiles.cpp, in place of
+# the modem partition reader), the board's worker for drivers/Ath11kWifi (AsteroidsWifi.cpp, wifi=5), en0 and Apple80211 (WifiNet.cpp), and
+# the module itself (Linux ath11k, mac80211 and cfg80211 at their locked commits, scripts/build-ath11k-wifi.py). ATH11K_WIFI_DIR names
+# another checkout of the module.
+WIFI_KIT = ROOT / 'kits' / KIT / 'wifi'
+WIFI = Path(os.environ.get('ATH11K_WIFI_DIR') or (ROOT / 'kits' / KIT).resolve().parent / 'drivers/Ath11kWifi')
+require((WIFI / 'include/nw_abi.h').is_file(), f'{WIFI}: the Ath11kWifi module is missing')
+wifi_flags = ('-I', str(WIFI_KIT), '-I', str(TOUCH), '-I', str(ROOT / 'kits' / KIT))
+for name, extra in (('WpssProbe.cpp', ()), ('AmethystWpssRemote.cpp', ()), ('AmethystWifiAddonFiles.cpp', ()),
+                    ('AsteroidsWifi.cpp', ('-I', str(WIFI / 'include')))):
+    compile_cpp(WIFI_KIT / name, OUT / (Path(name).stem + '.o'), wifi_flags + extra + touch_cpp_kept)
+    touch_objects.append(OUT / (Path(name).stem + '.o'))
+# WifiNet's classes (IO80211Interface, IONetworkStack, ...) register under the kext lock (AsteroidsWifi.cpp OSKextRegisterBoardClasses).
+compile_cpp(WIFI_KIT / 'WifiNet.cpp', OUT / 'WifiNet.o', wifi_flags + ('-I', str(WIFI / 'include')) + touch_cpp_kept)
+llvm_wifi = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
+run([llvm_wifi / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp',
+     OUT / 'WifiNet.o', OUT / 'WifiNet.late.o'])
+touch_objects.append(OUT / 'WifiNet.late.o')
+for stem in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomSmem', 'QcomSmp2p', 'ActivityRecorder'):
+    compile_c(WIFI_KIT / (stem + '.c'), OUT / (stem + '.o'), wifi_flags + touch_c_kept)
+    touch_objects.append(OUT / (stem + '.o'))
+compile_c(WIFI_KIT / 'AsteroidsWifiFiles.c', OUT / 'AsteroidsWifiFiles.bsd.o', wifi_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))
+touch_objects.append(OUT / 'AsteroidsWifiFiles.bsd.o')
+wifi_env = dict(os.environ, NW_KERNEL_TRIPLE=TRIPLE, NW_LLVM_BIN=str(llvm_wifi),
+                NW_CLANG=run(['xcrun', '-f', 'clang'], text=True).strip())
+wifi_build = subprocess.check_output(['python3', str(Path(__file__).resolve().with_name('build-ath11k-wifi.py')), str(WIFI), str(OUT / 'ath11k-wifi')],
+                                     timeout=3600, text=True, env=wifi_env)
+wifi_objects = [Path(line.split(' ', 1)[1]) for line in wifi_build.splitlines() if line.startswith('OBJ ')]
+require(wifi_objects, 'build-ath11k-wifi.py built no objects')
+touch_objects += wifi_objects
+print(f'Wi-Fi: ath11k module {len(wifi_objects)} objects, board glue and WPSS thread')
 # AmethystBacklight registers under the kext lock (AmethystPanel.cpp OSKextRegisterBoardClasses) and runs its globalized initializer there.
 backlight_late = OUT / 'AmethystBacklight.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystBacklight.cpp',

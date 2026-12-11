@@ -580,6 +580,8 @@ extern "C" void amethyst_wifi_probe(void) {
     static bool done=false;
     if(done)return;
     done=true;
+    // wifi=2 or more: asteroids' stack (package/wifi) owns the WPSS, SMEM, IPCC and AOSS; this probe stays off.
+    {unsigned stack=0;if(PE_parse_boot_argn("wifi",&stack,sizeof stack) && stack>=2)return;}
     unsigned mode=2;PE_parse_boot_argn("amethyst-wifi",&mode,sizeof mode);
     if(!mode)return;
     gPeekIntents=(mode==5);

@@ -12,7 +12,7 @@ board joins with wifi-aj=1: test images only, never committed or logged.
     build-wifi-userspace.py OUTPUT [--os-launchd PATH]
 
 OUTPUT gets wifi-bin/, etc/wifi/, daemons/, xpc/ (with --os-launchd), wifi-test/ (with UNIXNU_WIFI_JOIN) and report.json; each top-level
-directory is an add-on prefix (scripts/bringup-24A446/addon-trustcache.py adddir).
+directory is an add-on prefix (scripts/bringup-24A446/addon-trustcache.py adddir). CI: ios27-kernel.yml with wifi_userspace=true.
 """
 import argparse
 import hashlib

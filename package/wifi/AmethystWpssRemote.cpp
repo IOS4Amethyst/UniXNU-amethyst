@@ -239,6 +239,18 @@ int authenticateHeader(Image &image, uint32_t pas, uint64_t base) {
         return -2;
     return 0;
 }
+// The carve-out is mapped write-combined (non-cacheable): the kernel's memcpy/bzero use unaligned stores and dc zva there,
+// which take an alignment fault (gpu13: bzero of a WPSS segment's tail at ...1928, ESR 0x96000061). Aligned stores only.
+void regionWrite(uint8_t *to, const uint8_t *from, size_t n) {
+    size_t i = 0;
+    for (; i < n && (reinterpret_cast<uintptr_t>(to + i) & 7); ++i) *reinterpret_cast<volatile uint8_t *>(to + i) = from ? from[i] : 0;
+    for (; n - i >= 8; i += 8) {
+        uint64_t v = 0;
+        if (from) memcpy(&v, from + i, 8);
+        *reinterpret_cast<volatile uint64_t *>(to + i) = v;
+    }
+    for (; i < n; ++i) *reinterpret_cast<volatile uint8_t *>(to + i) = from ? from[i] : 0;
+}
 int loadSegments(Image &image, uint64_t base, uint64_t size) {
     Window region = {};
     if (!mapWindow(region, base, size, kIOMapWriteCombineCache)) return -12;
@@ -254,10 +266,10 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
         for (uint64_t done = 0; !rc && done < s.file_size;) {
             const size_t n = s.file_size - done < kChunk ? (size_t)(s.file_size - done) : kChunk;
             if (sheng_fw_read(image.file, s.file_offset + done, bounce, n)) {rc = -5; break;}
-            memcpy(to + done, bounce, n);
+            regionWrite(to + done, bounce, n);
             done += n;
         }
-        if (!rc && s.memory_size > s.file_size) bzero(to + s.file_size, (size_t)(s.memory_size - s.file_size));
+        if (!rc && s.memory_size > s.file_size) regionWrite(to + s.file_size, nullptr, (size_t)(s.memory_size - s.file_size));
     }
     __asm__ volatile("dsb sy" ::: "memory");
     if (bounce) IOFreeData(bounce, kChunk);

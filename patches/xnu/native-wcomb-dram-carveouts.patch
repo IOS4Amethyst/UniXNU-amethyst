@@ -1,0 +1,27 @@
+amethyst (port of UniXNU-asteroids zzzzzzzzza-board-wcomb-carveouts): write-combined and RT mappings of DRAM carveouts stay Normal
+non-cacheable. xnu-12377 maps VM_WIMG_WCOMB/RT as Normal only inside the gDramBase window; a reserved carveout (the WPSS image at
+0x9bb00000, the Wi-Fi DMA arena at 0x8ac00000) became Device-GRE, where bzero's dc zva and unaligned stores fault: gpu13 panicked
+"Unaligned kernel data abort" (esr 0x96000061) in bzero from AmethystWpssRemote loadSegments. On SM7635 DRAM starts at 0x80000000
+and every MMIO window lies below it.
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -5988,7 +5988,8 @@
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_RT:
+-		if (is_dram_addr(pa)) {
++		/* amethyst: a reserved DRAM carveout (all DRAM is at 0x80000000 and above) stays Normal, not Device-GRE. */
++		if (is_dram_addr(pa) || pa >= 0x80000000ULL) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_RT);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -6028,7 +6029,8 @@
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_WCOMB:
+-		if (is_dram_addr(pa)) {
++		/* amethyst: a reserved DRAM carveout (all DRAM is at 0x80000000 and above) stays Normal, not Device-GRE. */
++		if (is_dram_addr(pa) || pa >= 0x80000000ULL) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS

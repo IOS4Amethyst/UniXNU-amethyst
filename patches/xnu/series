@@ -11,3 +11,5 @@ native-4k-dyld-fixup-pages.patch
 native-arm64e-user-va.patch
 # Wi-Fi: wifid's 540-byte association result as one kernel event (asteroids zzzzzzzzzg, unchanged): class 6 events up to a cluster.
 native-wifi-large-kernel-events.patch
+# amethyst: write-combined/RT mappings of DRAM carveouts (WPSS image, Wi-Fi DMA arena) stay Normal, not Device (asteroids zzzzzzzzza; gpu13 bzero alignment panic)
+native-wcomb-dram-carveouts.patch

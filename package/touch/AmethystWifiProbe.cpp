@@ -28,6 +28,7 @@
 #include "WpssQrtrDiscovery.h"
 #include "WpssIpcrtrPump.h"
 #include "QcomQrtr.h"
+#include "WpssWlfw.h"
 
 extern "C" void amethyst_touch_row_at(unsigned index,const char *format,...);
 extern "C" int native_ram_block_gpu_addon(const uint8_t **data,uint64_t *bytes) __attribute__((weak_import));   // NativeRamBlock.cpp
@@ -46,7 +47,7 @@ constexpr uint16_t kSmp2pIn=0x269,kSmp2pOut=0x268,kGlinkDesc=478,kGlinkTx=479,kG
 struct Part { uint32_t offset,bytes,uncached,cached,cacheline; uint16_t host0,host1; };
 
 uintptr_t gVa;
-bool gStage3,gIpcrtr,gPeekIntents,gReceiveOne,gGrantRequest,gQrtrHeader,gDiscover;
+bool gStage3,gIpcrtr,gPeekIntents,gReceiveOne,gGrantRequest,gQrtrHeader,gDiscover,gWlfw;
 uint32_t rd32(uint32_t off) { uint32_t v; const uintptr_t a=gVa+off; __asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(a) : "memory"); return v; }
 uint16_t rd16(uint32_t off) { return (uint16_t)(rd32(off&~3u)>>((off&2)*8)); }
 bool span(uint32_t limit,uint32_t off,uint32_t n) { return off<=limit && n<=limit-off; }
@@ -180,23 +181,69 @@ int qrtrSend(void *context,const uint8_t *packet,uint32_t length) {
     auto *l=static_cast<QrtrLink *>(context);
     return l->pump->send(packet,length,[&]{*l->sendID=0x18u<<16;})?-1:0;
 }
-void discover(WpssVersion &link,uint16_t rcid,volatile uint32_t *sendID) {
+// Mode 10: a QMI client port on node 1 talking to WLFW (WpssWlfw.h). Its DATA packets bypass the name-service router.
+constexpr uint32_t kWlfwPort=0x4001;
+WpssWlfw gWlfwClient;
+uint8_t gQrtrOut[32+WpssWlfw::kMaxData+64];
+uint8_t gBoard[WpssWlfw::kBoardMax];
+// board(boardId, data, bytes, name): the board file for that id from the addon, or false.
+template<class Board> void discover(WpssVersion &link,uint16_t rcid,volatile uint32_t *sendID,Board board) {
     WpssIpcrtrPump pump(link,rcid,gIntentBuffers);
     QrtrLink l{&pump,sendID};
     qcom_qrtr_init(&gQrtr,1,qrtrSend,&l);
     char seq[17]={};unsigned seqn=0;
     auto kick=[&]{*sendID=0x18u<<16;};
+    WpssWlfw &wc=gWlfwClient;
+    int wlfwAt=-1;uint32_t wlfwNode=0,wlfwPort=0,resumes=0,boardLooked=0;char boardName[24]={};
+    auto le=[](const uint8_t *q){return uint32_t(q[0]|q[1]<<8|q[2]<<16|uint32_t(q[3])<<24);};
+    auto put=[](uint8_t *q,uint32_t v){q[0]=uint8_t(v);q[1]=uint8_t(v>>8);q[2]=uint8_t(v>>16);q[3]=uint8_t(v>>24);};
+    // One QRTR packet from our client port; 0 when queued.
+    auto qrtrData=[&](uint32_t type,uint32_t node,uint32_t port,const uint8_t *data,uint32_t n) {
+        const uint32_t padded=(n+3)&~3u;
+        put(gQrtrOut,1);put(gQrtrOut+4,type);put(gQrtrOut+8,1);put(gQrtrOut+12,kWlfwPort);put(gQrtrOut+16,0);
+        put(gQrtrOut+20,n);put(gQrtrOut+24,node);put(gQrtrOut+28,port);
+        for(uint32_t i=0;i<padded;++i)gQrtrOut[32+i]=i<n?data[i]:0;
+        return pump.send(gQrtrOut,32+padded,[&]{*sendID=0x18u<<16;});
+    };
     auto deliver=[&](const uint8_t *p,uint32_t n) {
         if(seqn<sizeof seq-1)seq[seqn++]=n>=8&&p[4]<10?char('0'+p[4]):'x';
+        if(gWlfw && n>=32 && le(p)==1 && le(p+4)==1 && le(p+28)==kWlfwPort) {
+            const uint32_t size=le(p+20);
+            if(size<=n-32)wc.receive(p+32,size);
+            if(le(p+16)) { // confirm_rx: tell the sender it may continue (Linux qrtr_send_resume_tx)
+                uint8_t r[20]={};put(r,7);put(r+4,1);put(r+8,kWlfwPort);
+                if(!qrtrData(7,le(p+8),le(p+12),r,20))++resumes;
+            }
+            return;
+        }
         qcom_qrtr_receive(&gQrtr,p,n);
     };
     int rc=0;uint32_t found=0,lastCount=0;
     unsigned waited=0;
-    for(;waited<10000 && rc>=0;waited+=10) {
+    uint32_t doneAt=0;
+    if(gWlfw) {
+        // Chunks must fit half the TX FIFO with the GLINK and QRTR headers.
+        const uint32_t room=link.tn/2>16+32+64+1024?(link.tn/2-16-32-64)&~1023u:1024;
+        wc.chunk=room<WpssWlfw::kMaxData?room:WpssWlfw::kMaxData;
+    }
+    for(;waited<(gWlfw?20000u:10000u) && rc>=0;waited+=10) {
         rc=pump.poll(kick,deliver);
         if(rc<0)break;
         if(!gQrtr.hello_sent)qcom_qrtr_start(&gQrtr);    // retried until a remote intent takes it
         if(gQrtr.remote_count!=lastCount){lastCount=gQrtr.remote_count;found=waited;}
+        if(gWlfw) {
+            // Linux ath11k matches WLFW by service 0x45 and instance 0x03 << 8 | version 1 for WCN6750; any 0x45 entry is logged.
+            if(wlfwAt<0 && (wlfwAt=qcom_qrtr_find_remote(&gQrtr,0x45))>=0) {
+                wlfwNode=gQrtr.remote[wlfwAt].node;wlfwPort=gQrtr.remote[wlfwAt].port;wc.start();
+            }
+            if(wc.haveCap && !boardLooked){boardLooked=1;board(wc.boardId,wc.board,wc.boardBytes,boardName);}
+            if(wlfwAt>=0)wc.flush([&](const uint8_t *m,uint32_t n){return qrtrData(1,wlfwNode,wlfwPort,m,n);});
+            const bool settled=wc.step==WpssWlfw::Failed || (wc.step==WpssWlfw::Waiting && (wc.initDone || wc.fwReady));
+            if(settled && !doneAt)doneAt=waited;
+            if(doneAt && waited-doneAt>=2000)break;   // two seconds for late indications
+            IOSleep(10);
+            continue;
+        }
         if(qcom_qrtr_find_remote(&gQrtr,0x45)>=0 && waited-found>=1000)break;   // WLFW, then a quiet second
         IOSleep(10);
     }
@@ -215,6 +262,15 @@ void discover(WpssVersion &link,uint16_t rcid,volatile uint32_t *sendID) {
         if(row && at<=17)break;
         amethyst_touch_row_at(36+row,"%s\n",text);
     }
+    if(!gWlfw)return;
+    static const char *const steps[]={"idle","indreg","hostcap","cap","devinfo","bdf","wait","failed"};
+    amethyst_touch_row_at(34,"AmethystWifi: s10 cap chip=%x/%x board=%x soc=%x fw=%x %s build=%s\n",
+        wc.chipId,wc.chipFamily,wc.boardId,wc.socId,wc.fwVersion,wc.fwTimestamp,wc.buildId);
+    amethyst_touch_row_at(35,"AmethystWifi: s10 bar=%llx+%x board=%s %u bytes chunk=%u seg=%u wlfw=%u:%x resume=%u\n",
+        wc.barAddr,wc.barSize,boardName[0]?boardName:"none",wc.boardBytes,wc.chunk,wc.segments,wlfwNode,wlfwPort,resumes);
+    amethyst_touch_row_at(42,"AmethystWifi: s10 WLFW %s at=%s res=%u/%u last=%x sent=%u ind=%u ready=%u init=%u cal=%u memreq=%u t=%u\n",
+        steps[wc.step],steps[wc.failedAt],wc.result,wc.error,wc.lastMessage,wc.sent,wc.indications,(unsigned)wc.fwReady,
+        (unsigned)wc.initDone,(unsigned)wc.calDone,(unsigned)wc.memRequested,waited);
 }
 
 constexpr uint32_t kPas=6;
@@ -463,7 +519,19 @@ void stage2(void *,int) {
             for(unsigned i=0;i<100 && !observed;++i){observed=channel.peekIntents(count,firstId,largest);if(!observed)IOSleep(10);}
             scmLog("AmethystWifi: s5 intents rc=%d count=%u first=%u max=%u\n",observed,count,firstId,largest);
         }
-        if(gDiscover && rc==1)discover(link,channel.rcid,sendID);
+        if(gDiscover && rc==1)discover(link,channel.rcid,sendID,[&](uint32_t id,const uint8_t *&data,uint32_t &bytes,char *name) {
+            // Qualcomm board-file names: bdwlan.e<id> (ELF), bdwlan.b<id> (BIN), then the generic files.
+            char tries[6][24];
+            snprintf(tries[0],24,"bdwlan.e%02x",id&0xff);snprintf(tries[1],24,"bdwlan.b%02x",id&0xff);
+            snprintf(tries[2],24,"bdwlan.e%03x",id&0xfff);snprintf(tries[3],24,"bdwlan.elf");snprintf(tries[4],24,"bdwlan.bin");
+            snprintf(tries[5],24,"board.bin");
+            AddonFile f{};
+            for(auto &t:tries) {
+                if(!addonFile(blob,total,t,f) || !f.size || f.size>sizeof gBoard)continue;
+                if(!unstore(f,[&](uint64_t at,const uint8_t *p,uint32_t n){memcpy(gBoard+at,p,n);}))continue;
+                data=gBoard;bytes=(uint32_t)f.size;strlcpy(name,t,24);return;
+            }
+        });
         if(gGrantRequest && rc==1) {
             channel.grantRequests=true;
             int received=0;
@@ -505,7 +573,8 @@ extern "C" void amethyst_wifi_probe(void) {
     gReceiveOne=(mode==6);
     gQrtrHeader=(mode==8);
     gGrantRequest=(mode==7 || gQrtrHeader);
-    gDiscover=(mode==9);
+    gWlfw=(mode==10);
+    gDiscover=(mode==9 || gWlfw);
     gIpcrtr=(mode==4 || gPeekIntents || gReceiveOne || gGrantRequest || gDiscover);
     gStage3=(mode==3 || gIpcrtr);
     IOMemoryMap *map=mapDevice(kSmemBase,kSmemBytes,kIOMapInhibitCache|(gStage3?0:kIOMapReadOnly));

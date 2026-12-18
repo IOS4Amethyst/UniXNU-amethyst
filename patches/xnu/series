@@ -9,8 +9,7 @@ amethyst-owner-release.patch
 native-zero-key-user-signing.patch
 native-4k-dyld-fixup-pages.patch
 native-arm64e-user-va.patch
-# Wi-Fi: wifid's 540-byte association result as one kernel event (asteroids zzzzzzzzzg, unchanged): class 6 events up to a cluster.
-native-wifi-large-kernel-events.patch
+# Wi-Fi: wifid's 540-byte association result as one kernel event now comes from the core (UniXNU v2 native-wifi-association-event.patch).
 # amethyst: write-combined/RT mappings of DRAM carveouts (WPSS image, Wi-Fi DMA arena) stay Normal, not Device (asteroids zzzzzzzzza; gpu13 bzero alignment panic)
 native-wcomb-dram-carveouts.patch
 # amethyst: the Wi-Fi supplicant job and executable from the add-on: xpc/ over /System/Library/xpc, wifi-bin/ over /usr/libexec (asteroids zzzzzzzzzb + zzzzzzzzzc)

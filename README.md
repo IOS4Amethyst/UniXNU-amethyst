@@ -259,6 +259,25 @@ support is upstream, use UniXNU branch
 `IOS4Amethyst/UniXNU:amethyst-embedded-payload` at or after `20437c1` with UEFI
 branch `IOS4Amethyst/uefi-amethyst:amethyst` at or after `4e6782ba`.
 
+#### UniXNU v2
+
+The fork's core moves to UniXNU v2 (upstream `UniXNU/UniXNU#381`) on two branches:
+`sync-upstream-v2` into `main`, which carries the embedded payload work, and `ios27-v2` into
+`ios27-release-config-level`, which carries the iOS 27 RELEASE kernel work on top of it. Once
+those merge, clone `main` in step 1 instead of `amethyst-embedded-payload`, or
+`ios27-release-config-level` for the iOS 27 kernel.
+
+What v2 changes for this board:
+
+- **Pages:** v2 can build a 16K-page kernel. Amethyst stays on 4K, and the defconfigs pin it with
+  `# CONFIG_XNU_ARM64_16K_PAGES is not set`.
+- **GPU:** v2 makes NativeMetal the default backend for iOS 27 and macOS 27 runtime targets, but
+  NativeMetal supports Adreno 740 and 750 only. The Adreno 810 stays on AdrenoMetal and Turnip. This
+  board has no `[payload.runtime]` table, so nothing changes today; if one is added, set
+  `gpu_backend = "m2v"` in it.
+- **Runtime suites:** the Apple ID, Music, AirDrop and related runtime suites in v2 hang off
+  `[payload.runtime]` as well, so they are not enabled here.
+
 #### Optional: userdata image
 
 Needs about 16 GB of extra disk space.

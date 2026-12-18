@@ -23,5 +23,7 @@ CONFIG_XNU_ARMVIRT_PLATFORM=n
 # CONFIG_XNU_BUILD_ARCHIVES is not set
 # CONFIG_XNU_NATIVE_ARCH_TIMER is not set
 # CONFIG_XNU_NATIVE_CS_HASH_CACHE is not set
+# UniXNU v2's hybrid 16K page option stays off: the bootstrap pass builds the same 4K kernel.
+# CONFIG_XNU_ARM64_16K_PAGES is not set
 # CONFIG_XNU_NATIVE_PAN is not set
 # CONFIG_XNU_TRUST_CACHE_RUNTIME is not set

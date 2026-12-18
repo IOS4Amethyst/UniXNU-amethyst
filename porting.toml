@@ -45,6 +45,7 @@ findings = [
   "Sm7635Platform is not selected: board services are provided by board-package code and test kernels instead.",
   "The board ADT keeps arm_io_base 0x01000000; a zero parent base made pe_identify_machine return early and skip clock-frequency initialisation.",
   "drivers/Adreno740 is fetched from IOS4Amethyst/NativeAdreno (main = 38227e7, the A810 branch of rootstockos/NativeAdreno); the add-on and seed workflows run by hand from main.",
+  "UniXNU v2 adds a hybrid 16K/4K page option; amethyst_defconfig, ios27_data_defconfig and bootstrap_defconfig pin 4K pages (# CONFIG_XNU_ARM64_16K_PAGES is not set) because SM7635 runs 4K and the CS hash cache is turned off under 16K.",
 ]
 completion = [
   "All source pins resolve; every selected component has a record; status shows the intended overrides and patch order.",
@@ -57,6 +58,7 @@ next_action = [
 ]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Board identity, component selection, payload and ADT settings." },
+  { kind = "source", reference = "configs/amethyst_defconfig", result = "With IOS4Amethyst/UniXNU sync-upstream-v2 and ios27-v2, unixnu defconfig resolves each of the three defconfigs to 4096-byte pages.", command = "./unixnu defconfig <defconfig> -D ../UniXNU-amethyst", revision = "8af57de447aeb3caffac7f9758e76689b03fd447" },
   { kind = "device", reference = "scripts/log/WORKING-BOOT.md", result = "V52 (staging amethyst-addon2-v52, SHA-256 b1a1c8ab...; kernel kernel-swapdiag-v49, add-on c8d14d93...): iPadOS 17.7.11 reaches the home screen without the lock screen; GPU-composited UI renders correctly; swaps every ~15 ms, done in 10-11 ms; 326 s, 162 log rounds, 0 write errors.", command = "fastboot -s <serial> boot <image>.img (RAM only); in LineageOS Recovery: python3 scripts/log/pull-log.py --out <result-dir> --serial <serial>", revision = "8bd7b0d9f312ac5ade7fcacd1404a6e5b4acb7fa" },
 ]
 

@@ -88,13 +88,17 @@ jobs:
           path: unixnu-core
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Keep the pre-v2 GopFramebuffer
+      - name: Keep the pre-v2 GopFramebuffer and ArmCpu
         if: inputs.gpu_full_link
-        # UniXNU v2 pins GopFramebuffer 46de784, whose NativeLegacyDisplay.cpp needs ABI helpers (queuedAfter,
-        # NativeScanReturn, NativeLatchSchedule, NativeSnapshotPin, NativeTimedPresent) that only sheng's
-        # build-gop-legacy-display-27.py generates; this board's generator predates them. Keep e47c1b8 (the
-        # display gpu15 ran) until the generator is ported. `unixnu fetch` checks submodules out from the index.
-        run: git -C unixnu-core update-index --cacheinfo 160000,e47c1b8de169cd2bd0b885c7d85e433010e3cdf2,drivers/GopFramebuffer
+        # `unixnu fetch` checks submodules out from the index; both stay at what gpu15 ran.
+        # GopFramebuffer: v2's 46de784 NativeLegacyDisplay.cpp needs ABI helpers (queuedAfter, NativeScanReturn,
+        # NativeLatchSchedule, NativeSnapshotPin, NativeTimedPresent) that only sheng's build-gop-legacy-display-27.py
+        # generates; this board's generator predates them.
+        # ArmCpu: v2's 42c850d references arm64_platform_{sleep,idle_enter,idle_resume}_hook, which only sheng's
+        # device patch sheng-psci-idle.patch defines; the RELEASE link fails without them.
+        run: |
+          git -C unixnu-core update-index --cacheinfo 160000,e47c1b8de169cd2bd0b885c7d85e433010e3cdf2,drivers/GopFramebuffer
+          git -C unixnu-core update-index --cacheinfo 160000,93a5030c5d983d0ef90f0fca93879d6e36ad1ba8,drivers/ArmCpu
 
       - name: Check out UEFI repo
         if: inputs.build_payload || inputs.build_firmware

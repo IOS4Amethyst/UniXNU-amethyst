@@ -1,0 +1,128 @@
+name: D94 NativeMetal (A810) addon
+
+# Builds NativeMetal's arm64e iOS 27 NativeAdrenoMetal.bundle (AIR -> NIR -> IR3 -> PM4, no Turnip) from the
+# IOS4Amethyst/NativeMetal Adreno 810 branch with the UniXNU v2 core's build script, and packs it as a GPU addon
+# (same NGPUADD2 format and addons/ paths as the AdrenoMetal addon) for pack-ios27.py.
+
+on:
+  # A push of this file to the feature branch runs it (a workflow absent from the default branch cannot be dispatched).
+  push:
+    branches: [gpu/unixnu-v2]
+    paths: [.github/workflows/d94-native-metal-addon.yml, patches/unixnu-core/native-metal-sources-list.patch]
+  workflow_dispatch:
+    inputs:
+      nativemetal_ref:
+        description: 'IOS4Amethyst/NativeMetal commit (default a810-gen8-sync 2ca33d4: PR #1 + upstream db624fa)'
+        type: string
+        default: 2ca33d44dfd6856c06e5096983f188f53b04ac55
+
+permissions:
+  contents: read
+
+jobs:
+  addon:
+    runs-on: macos-26
+    environment: ARTIFACT_PASSPHRASE
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+      PYTHONUNBUFFERED: 1
+      CORE_REF: c161c9be15526681c1f6b651d88464ea4fedac8d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IOS4Amethyst/UniXNU
+          ref: ${{ env.CORE_REF }}
+          path: unixnu-core
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build NativeMetal for iOS 27 arm64e, verify and pack
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+          NM_REF: ${{ inputs.nativemetal_ref || '2ca33d44dfd6856c06e5096983f188f53b04ac55' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/d94-nm"
+          mkdir -p "$OUT"
+          exec > >(tee "$OUT/build.log") 2>&1
+          test -n "$ARTIFACT_PASSPHRASE"
+          unset ARTIFACT_PASSPHRASE
+          test "$(uname -m)" = arm64
+          xcodebuild -version | tee "$OUT/xcode.txt"
+          grep -qx 'Xcode 26.6' "$OUT/xcode.txt"
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+          brew install llvm ninja bison
+          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix bison)/bin:$HOME/.cargo/bin:$PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustc +1.98.0 -Vv
+          cd unixnu-core
+          test "$(git rev-parse HEAD)" = "$CORE_REF"
+          # Adreno740 (UniXNU 0bd6c5e) supplies the ABI headers NativeMetal is written against. The phone runs
+          # IOS4Amethyst/NativeAdreno 26c1da7, whose NativeAdrenoABI.h is a strict subset with identical shared
+          # structs; NativeMetal falls back from methods 19-21, scoped submits and REQUIRE_UNCACHED when refused.
+          git submodule update --init drivers/Adreno740 drivers/GopFramebuffer
+          mkdir -p drivers/NativeMetal
+          git -C drivers/NativeMetal init -q
+          git -C drivers/NativeMetal fetch -q --depth 1 https://github.com/IOS4Amethyst/NativeMetal.git "$NM_REF"
+          git -C drivers/NativeMetal checkout -q --detach FETCH_HEAD
+          test "$(git -C drivers/NativeMetal rev-parse HEAD)" = "$NM_REF"
+          grep -q 'NM_ADRENO810_CHIP_ID' drivers/NativeMetal/schema/include/native_metal/resource_contract.h
+          test -f drivers/NativeMetal/cpp/pm4-a740/sources.txt
+          git apply --check "$GITHUB_WORKSPACE/patches/unixnu-core/native-metal-sources-list.patch"
+          git apply "$GITHUB_WORKSPACE/patches/unixnu-core/native-metal-sources-list.patch"
+          (cd drivers/NativeMetal && python3 tools/gen_pm4_chip_dispatch.py --check)
+          for repo in . drivers/Adreno740 drivers/GopFramebuffer drivers/NativeMetal; do
+            printf '%s ' "$repo"; git -C "$repo" rev-parse HEAD
+          done | tee "$OUT/pins.txt"
+          export UNIXNU_RUST_TOOLCHAIN=1.98.0
+          python3 scripts/build-native-metal-plugin.py --target ios27 --source drivers/NativeMetal \
+            --no-seed-cache --pagesize 4096 2>&1 | tee "$OUT/plugin.log"
+          test "$(git -C .cache/mesa-work rev-parse HEAD)" = 85fda3b36405bcaea8bffc64aa4f2651dc90770d
+          grep -n '"Adreno (TM) 810"' .cache/mesa-work/src/freedreno/common/freedreno_devices.py
+          B=build/native-metal-plugin-ios27/NativeAdrenoMetal.bundle
+          ls -la "$B"
+          lipo -info "$B/NativeAdrenoMetal" | tee "$OUT/lipo.txt"
+          grep -q arm64e "$OUT/lipo.txt"
+          codesign -d --verbose=4 "$B" 2>&1 | tee "$OUT/codesign.txt"
+          grep -qx 'Page size=4096' "$OUT/codesign.txt"
+          plutil -p "$B/Info.plist" | tee "$OUT/info-plist.txt"
+          cp "$B/gpu-build.json" "$OUT/" 2>/dev/null || true
+          cp build/native-metal-v2-work-ios27/NativeAdrenoMetal.map "$OUT/" 2>/dev/null || true
+          # The A810 (Gen8) emitter must be linked in, not dead-stripped.
+          grep -cE '_nm_(pm4_)?a740_[a-z0-9_]+_g8$' build/native-metal-v2-work-ios27/NativeAdrenoMetal.map | tee "$OUT/g8-symbols.txt"
+          test "$(cat "$OUT/g8-symbols.txt")" -gt 0
+          ADRENO_PLUGIN_DIR="$PWD/build/native-metal-plugin-ios27" python3 scripts/make-gpu-addon.py --publish --no-daemon "$OUT/d94-nm.addon"
+          shasum -a 256 "$OUT/d94-nm.addon" | tee "$OUT/addon.sha256"
+      - name: Encrypt build evidence even on failure
+        if: always()
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+          BUILD_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_PASSPHRASE"
+          mkdir -p "$RUNNER_TEMP/d94-nm" "$RUNNER_TEMP/encrypted"
+          printf '%s\n' "$BUILD_STATUS" > "$RUNNER_TEMP/d94-nm/job-status.txt"
+          for f in unixnu-core/build/mesa-tu-ios27/meson-logs/meson-log.txt; do
+            [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/d94-nm/" || true
+          done
+          tar -C "$RUNNER_TEMP" -czf - d94-nm | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:ARTIFACT_PASSPHRASE -out "$RUNNER_TEMP/encrypted/d94-nm.tar.gz.enc"
+          shasum -a 256 "$RUNNER_TEMP/encrypted/d94-nm.tar.gz.enc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d94-nm-encrypted
+          path: ${{ runner.temp }}/encrypted/d94-nm.tar.gz.enc
+          if-no-files-found: error
+          retention-days: 7

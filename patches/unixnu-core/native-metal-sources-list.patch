@@ -1,0 +1,21 @@
+diff --git a/scripts/build-native-metal-plugin.py b/scripts/build-native-metal-plugin.py
+index 772cfd46..4839862a 100755
+--- a/scripts/build-native-metal-plugin.py
++++ b/scripts/build-native-metal-plugin.py
+@@ -857,7 +857,15 @@ def build_bundle(source: Path, out_bundle: Path, mesa_arm64e: Path, mesa_src: Pa
+     pac_c = objc_dir / 'RustPacBoundary.c'
+ 
+     mm_files = sorted(objc_dir.glob('*.mm')) if objc_dir.is_dir() else []
+-    pm4_srcs = sorted((pm4_dir / 'src').glob('*.cpp')) if (pm4_dir / 'src').is_dir() else []
++    # NativeMetal with more than one Adreno generation lists its PM4 translation units in sources.txt (each emitter
++    # source built once per generation through src/gen/, plus the generated chip dispatch); older trees glob src/.
++    pm4_list = pm4_dir / 'sources.txt'
++    if pm4_list.is_file():
++        pm4_srcs = [pm4_dir / line.strip() for line in pm4_list.read_text().splitlines()
++                    if line.strip() and not line.lstrip().startswith('#')]
++        require(all(src.is_file() for src in pm4_srcs), f'{pm4_list} names a missing file')
++    else:
++        pm4_srcs = sorted((pm4_dir / 'src').glob('*.cpp')) if (pm4_dir / 'src').is_dir() else []
+     shim_srcs = sorted(p for p in (shim_dir / 'src').glob('*') if p.suffix in ('.c', '.cpp')) if (shim_dir / 'src').is_dir() else []
+ 
+     require(rust_manifest.is_file(), f'Missing Cargo.toml in {source}')

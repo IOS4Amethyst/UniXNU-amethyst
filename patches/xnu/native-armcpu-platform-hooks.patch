@@ -1,6 +1,6 @@
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
-@@ -76,6 +76,16 @@
+@@ -76,6 +76,28 @@
  extern boolean_t        idle_enable;
  extern uint64_t         wake_abstime;
  
@@ -13,6 +13,18 @@
 +boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
 +    boolean_t (*migrate_local_timers)(void)) = NULL;
 +void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = NULL;
++/*
++ * amethyst: the board state ArmCpu's PSCI idle path reads (sheng's GopFramebuffer, power and scheduler patches). Idle
++ * power-down is never enabled here, so these only satisfy the link: panel on, not sleeping, no GPU render pending.
++ */
++volatile uint32_t native_legacy_panel_off = 0;
++volatile uint32_t sheng_system_sleeping = 0;
++bool sheng_sched_has_active_gpu_render(void);
++bool
++sheng_sched_has_active_gpu_render(void)
++{
++	return false;
++}
 +
  #if WITH_CLASSIC_S2R
  void sleep_token_buffer_init(void);

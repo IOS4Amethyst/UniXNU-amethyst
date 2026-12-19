@@ -44,6 +44,15 @@ static const unsigned char descriptor[]={
     0x75,0x01,0x95,0x04,0x81,0x02,
     0x75,0x04,0x95,0x01,0x81,0x03,0xc0
 };
+// amethyst-hid-no-keyboard=1: the same report 2 in a Consumer Control application collection, with no keyboard collection or report 1
+// (never sent). The keyboard collection gives the device the (Generic Desktop, Keyboard) usage pair, and iOS treats a conforming
+// service as an attached hardware keyboard and hides the on-screen keyboard (D94 gpu17: no keyboard for the Wi-Fi password).
+static const unsigned char consumerDescriptor[]={
+    0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x02,
+    0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,
+    0x75,0x01,0x95,0x04,0x81,0x02,
+    0x75,0x04,0x95,0x01,0x81,0x03,0xc0
+};
 // Report 3: ten-finger Touch Screen collection (Tip Switch, Touch Valid, Contact Identifier, X, Y per finger, then Contact Count).
 // Touch Valid (0x47) is the finger confidence: IOHIDEventDriver turns a finger transducer whose value is 0 into a hand (palm), which
 // multi-finger and system edge gestures ignore, so every finger, down or lifting, sends 1.
@@ -401,7 +410,10 @@ public:
         size_t size;
         if(touchOnly){size=sizeof(touchDescriptor);memcpy(combined,touchDescriptor,size);}
         else{
-            size=sizeof(descriptor);memcpy(combined,descriptor,size);
+            unsigned noKeyboard=0;
+            if(PE_parse_boot_argn("amethyst-hid-no-keyboard",&noKeyboard,sizeof(noKeyboard)) && noKeyboard==1)
+                {size=sizeof(consumerDescriptor);memcpy(combined,consumerDescriptor,size);}
+            else {size=sizeof(descriptor);memcpy(combined,descriptor,size);}
             // Default: one device, keyboard collection first, digitizer second (the arrangement whose event driver
             // and user client attach on hardware); the separate digitizer device is the opt-in sheng-touch-split.
             if(touchEnabled){memcpy(combined+size,touchDescriptor,sizeof(touchDescriptor));size+=sizeof(touchDescriptor);}

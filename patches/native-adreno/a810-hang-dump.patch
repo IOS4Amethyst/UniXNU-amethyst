@@ -1,0 +1,86 @@
+diff --git a/NativeAdrenoRing.cpp b/NativeAdrenoRing.cpp
+index 5efdfc6..0f6c843 100644
+--- a/NativeAdrenoRing.cpp
++++ b/NativeAdrenoRing.cpp
+@@ -382,6 +382,29 @@ IOReturn NativeAdrenoRing::progressState(uint32_t out[6])
+     out[4]+=roq1>>16;out[5]+=roq2>>16;
+     return kIOReturnSuccess;
+ }
++IOReturn NativeAdrenoRing::hangRegs(uint32_t out[13])
++{
++    if(!out)return kIOReturnBadArgument;
++    for(unsigned i=0;i<13;++i)out[i]=0;
++    if(!attached_)return kIOReturnNotReady;
++    bool bad=false;
++    if(regs_ && regs_->generation>=8 && regs_->aperture) {
++        /* Same pipe-register reads as progressState, kept raw: BR at aperture pipe 1, BV at pipe 2. */
++        static const uint32_t offs[8]={0x0900,0x0901,0x0904,0x0905,0x0902,0x0906,0x0919,0x091a};
++        const uint32_t shift=regs_->aperture_pipe_shift;
++        bad=io_.write32(io_.cookie,regs_->aperture,1u<<shift);
++        for(unsigned i=0;i<8 && !bad;++i)bad=io_.read32(io_.cookie,offs[i],&out[i]);
++        if(!bad)bad=io_.write32(io_.cookie,regs_->aperture,2u<<shift);
++        if(!bad)bad=io_.read32(io_.cookie,0x0900,&out[8]) || io_.read32(io_.cookie,0x0901,&out[9]) || io_.read32(io_.cookie,0x0902,&out[10]);
++        if(io_.write32(io_.cookie,regs_->aperture,0))bad=true;
++        if(!bad)bad=io_.read32(io_.cookie,RingRptr,&out[11]) || io_.read32(io_.cookie,0x0012,&out[12]);
++    } else {
++        static const uint32_t offs[8]={0x0928,0x0929,0x092b,0x092c,0x092a,0x092d,0x0949,0x094a};
++        for(unsigned i=0;i<8 && !bad;++i)bad=io_.read32(io_.cookie,offs[i],&out[i]);
++        if(!bad)bad=io_.read32(io_.cookie,RingRptr,&out[11]) || io_.read32(io_.cookie,0x0210,&out[12]);
++    }
++    return bad?kIOReturnIOError:kIOReturnSuccess;
++}
+ IOReturn NativeAdrenoRing::gpuBusy(bool *busy)
+ {
+     /* RBBM_STATUS GPU_BUSY_IGN_AHB (bit 23): 0x0210 on A6XX-A7XX, 0x0012 on A8XX. A lost write pointer leaves the GPU idle with work in
+diff --git a/NativeAdrenoRing.h b/NativeAdrenoRing.h
+index 7d4a566..eabb07f 100644
+--- a/NativeAdrenoRing.h
++++ b/NativeAdrenoRing.h
+@@ -126,6 +126,9 @@ public:
+     /* a6xx_progress's CP state: IB1 base (lo, hi), IB2 base (lo, hi), IB1 remaining and IB2 remaining dwords, each remaining count plus
+      * what the ROQ fetched but the SQE has not consumed (CP_ROQ_AVAIL_IB1/IB2 bits 31:16). */
+     IOReturn progressState(uint32_t out[6]);
++    /* Raw CP fetch state for a hang dump: IB1 base lo/hi, IB2 base lo/hi, IB1/IB2 remaining, ROQ IB1/IB2 (BR on gen8), BV IB1 base
++     * lo/hi and remaining (gen8, else 0), the ring read pointer and RBBM_STATUS. */
++    IOReturn hangRegs(uint32_t out[13]);
+     IOReturn gpuBusy(bool *busy);
+     /* a6xx_bus_clear_pending_transactions(gx_off): with gx_off the GX side of GBIF first (RBBM_GBIF_HALT), then new client requests and
+      * all AXI requests, each until acknowledged (spin_until: bounded here by `spins` reads), then the halt cleared. */
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index 5bb83d6..6c849b0 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -592,6 +592,10 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
+ }
+ // Last pre-reset sample, independent of ordinary wait timeouts.
+ extern "C" {volatile uint64_t native_adreno_hang_job[9];}
++/* The first hang of a client job (sticky): [0] hung fence, [1] ASID, [2..14] NativeAdrenoRing::hangRegs, [15] capture status bits
++ * (1 regs failed, 2/4/8 dump 0/1/2 unreadable). Dumps: 32 dwords each at native_adreno_hang_dump_at[i]: the job's IB1 start, 64 bytes
++ * before the CP's IB1 fetch address, 64 bytes before its IB2 fetch address (the ROQ prefetches past the stalled packet). */
++extern "C" {volatile uint32_t native_adreno_hang_cp[16];volatile uint32_t native_adreno_hang_dump[96];volatile uint64_t native_adreno_hang_dump_at[3];}
+ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,const NativeAdrenoRingClock *clock,
+     NativeAdrenoRecovery *out,const uint32_t *contextFault,bool retryHung)
+ {
+@@ -632,6 +636,22 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
+         }
+     }
+     native_adreno_hang_job[0]=hung;
++    if(guilty && guilty->vm && guilty->vm!=vm_ && !native_adreno_hang_cp[0]) {
++        NativeAdrenoVm *vm=guilty->vm;
++        uint32_t regs[13]={},bits=0;
++        if(ring_->hangRegs(regs))bits|=1;
++        for(unsigned i=0;i<13;++i)native_adreno_hang_cp[2+i]=regs[i];
++        native_adreno_hang_cp[1]=uint32_t(vm->asid());
++        const uint64_t at[3]={native_adreno_hang_job[5],(uint64_t(regs[1])<<32|regs[0])-64,(uint64_t(regs[3])<<32|regs[2])-64};
++        for(unsigned d=0;d<3;++d) {
++            uint32_t words[32]={};
++            native_adreno_hang_dump_at[d]=at[d];
++            if(at[d]<64 || vm->peekWordsUncached(at[d],words,32))bits|=2u<<d;
++            for(unsigned k=0;k<32;++k)native_adreno_hang_dump[32*d+k]=words[k];
++        }
++        native_adreno_hang_cp[15]=bits;
++        native_adreno_hang_cp[0]=hung;
++    }
+     /* amethyst b31a: dropping the hung job (msm's recover) lost one of backboardd's frames, and the render server exited right after a
+      * restart that otherwise succeeded, taking SpringBoard with it. The A810's hangs are a CP that stopped taking work, not a bad
+      * command stream, so the hung job runs again once; the same fence hanging a second time is dropped as before. */

@@ -82,7 +82,7 @@ def stage(archive, output):
     for name in ('a810-recovery-isolate-vm.patch', 'a810-no-replay-on-context-fault.patch',
                  'a810-capture-hung-job.patch', 'a810-optional-hung-replay.patch', 'a810-client-pacing.patch',
                  'a810-slow-job-trace.patch', 'a810-switch-wait-busy.patch', 'a810-rp-reasons.patch',
-                 'a810-unlocked-fence-poll.patch'):
+                 'a810-unlocked-fence-poll.patch', 'a810-hang-dump.patch'):
         run(['git', '-C', output / 'NativeAdreno', 'apply', '--whitespace=error', patches / 'native-adreno' / name])
 
 

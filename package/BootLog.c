@@ -211,6 +211,9 @@ extern volatile uint32_t native_adreno_recovery[8] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_recovery_fault[5] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_recover_trace[4] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_hang_job[9] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_hang_cp[16] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_hang_dump[96] __attribute__((weak_import));
+extern volatile uint64_t native_adreno_hang_dump_at[3] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_fault_place[4] __attribute__((weak_import));
 extern char native_adreno_fault_owner[20] __attribute__((weak_import));
 extern uint32_t native_gpu_restart[4] __attribute__((weak_import));
@@ -992,6 +995,24 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                (unsigned long long)j[4], (unsigned long long)j[5], (unsigned long long)j[6],
                (unsigned long long)j[7], (unsigned long long)j[8]);
       at = put(out, at, cap, row, sizeof row);
+    }
+    // The first client hang's CP fetch state and command words (patches/native-adreno/a810-hang-dump.patch): IB1 base, IB2 base,
+    // IB1/IB2 remaining dwords, ROQ IB1/IB2, BV IB1 base and remaining, ring rptr, RBBM_STATUS, capture bits; then 32 dwords each at
+    // the job's IB1 start, 64 bytes before the CP's IB1 fetch address and 64 bytes before its IB2 fetch address, 8 per row.
+    if (&native_adreno_hang_cp && native_adreno_hang_cp[0]) {
+      const volatile uint32_t *c = native_adreno_hang_cp;
+      snprintf(row, sizeof row, "[gpu hang cp] fence %u asid %u ib1 %x%08x ib2 %x%08x rem %x/%x roq %x/%x bv %x%08x rem %x rptr %x rbbm %x bits %x",
+               c[0], c[1], c[3], c[2], c[5], c[4], c[6], c[7], c[8], c[9], c[11], c[10], c[12], c[13], c[14], c[15]);
+      at = put(out, at, cap, row, sizeof row);
+      if (&native_adreno_hang_dump && &native_adreno_hang_dump_at) {
+        for (unsigned d = 0; d < 3; ++d)
+          for (unsigned r = 0; r < 4; ++r) {
+            const volatile uint32_t *w = native_adreno_hang_dump + 32 * d + 8 * r;
+            snprintf(row, sizeof row, "[gpu hang ib%u] %llx: %08x %08x %08x %08x %08x %08x %08x %08x", d,
+                     (unsigned long long)(native_adreno_hang_dump_at[d] + 32 * r), w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+            at = put(out, at, cap, row, sizeof row);
+          }
+      }
     }
     if (&native_adreno_recover_trace && native_adreno_recover_trace[0]) {
       snprintf(row, sizeof row, "[gpu recover stop] step %u st %x fence %u last %u", native_adreno_recover_trace[0], native_adreno_recover_trace[1],

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pinned, kernel-only D94 GPU relink; runtime pool contract remains unqualified."""
 import argparse
+import difflib
 import hashlib
 import importlib.util
 import json
@@ -14,6 +15,11 @@ import tomllib
 ENCRYPTED = '97abd8851a49cf26454f388e65e2932c415ecd7b9f53a2eb21f9819e056f9d84'
 ARCHIVE = '55306686df38f029f64fc903e2de69bf83504858b4b0ca305ee9c12565c0d4ab'
 NAME = 'libAmethystAdreno.qualification.late.a'
+# Headers UniXNU v2's arch patches extend (declarations, a flag, a 16K block compiled out under 4K pages):
+# thread_group.h (arm64-ui-critical-tg-ageout, arm64-connectivity-tg-isolation), kern_memorystatus.h
+# (arm64-memorystatus-idle-warn), caches_internal.h (arm64-hotpath-cache-idle), BCM2837.h (arm64-bcm2837-16k-option).
+ADDITIVE_HEADERS = {'osfmk/kern/thread_group.h', 'bsd/sys/kern_memorystatus.h', 'osfmk/arm/caches_internal.h',
+                    'pexpert/pexpert/arm64/BCM2837.h'}
 
 
 def require(ok, message):
@@ -109,8 +115,24 @@ def stage(a):
     directory = a.inputs / 'qualification'
     report = validate(directory)
     exports = Path('build/xnu/ios-obj/EXPORT_HDRS')
+    drift = []
     for name, digest in report['headers'].items():
-        require(sha(exports / name) == digest, 'live private header drift: ' + name)
+        if sha(exports / name) != digest:
+            require(name in ADDITIVE_HEADERS, 'live private header drift: ' + name)
+            drift.append(name)
+    if drift:
+        # UniXNU v2 arch patches add declarations to these headers after the objects were qualified. Accept a header
+        # only if it is the qualified text with lines inserted (nothing removed or changed), and log what was added.
+        with tarfile.open(directory / 'live-exported-headers.tar.gz') as stream:
+            for name in drift:
+                old = stream.extractfile('EXPORT_HDRS/' + name).read().decode().splitlines()
+                new = (exports / name).read_text().splitlines()
+                ops = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+                require(all(tag in ('equal', 'insert') for tag, *_ in ops), 'live private header changed, not extended: ' + name)
+                added = [line for tag, _, _, j1, j2 in ops if tag == 'insert' for line in new[j1:j2]]
+                print(f'd94-gpu-link: {name}: {len(added)} added line(s) accepted')
+                for line in added:
+                    print('  + ' + line)
     builder().audit_kernel(a.core, Path(os.environ['UNIXNU_KERNELCACHE']))
     source = Path('.cache/xnu-work')
     require('OSKextRegisterBoardClasses' in (source / 'libkern/c++/OSKext.cpp').read_text(), 'registration patch absent')

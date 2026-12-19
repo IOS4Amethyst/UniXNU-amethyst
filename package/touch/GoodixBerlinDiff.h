@@ -100,6 +100,36 @@ static const uint8_t goodix_diff_profile40[40] = {
 static inline int32_t goodix_diff_weight(const struct GoodixDiffState *s, unsigned c) {
     return s->cols == 40 ? goodix_diff_profile40[c] : 64;
 }
+// iOS 27 gpu15/gpu16 recorder (the Settings "freeze", .scratch/recovery-gpu1[56]*/export.bin): in a
+// noise episode each drive line also bends along the 40 axis, by a different slope per line (-80 at
+// one end, -1240 at the other) and sometimes with a step of ~800 part-way along. After the taper,
+// 80-150 nodes per frame stayed at or below -300, so every frame, real fingers included, was refused
+// as noise. What is left of each line is removed with a running median of GoodixDiffLineWindow nodes
+// along the line (the window stays inside it at the ends): a fingertip covers 2-4 of the 9 nodes,
+// so it cannot move the median, while bends and steps are followed. Replaying both recordings
+// through this detector: frames refused as noise 755 -> 1 and 876 -> 0; all 8 real taps start at
+// the same frames, 778..1265 deep; no new press (a 5-run piecewise-linear fit smeared the step into
+// a false press, wider windows let edge noise through).
+enum { GoodixDiffLineWindow = 9 };
+static inline void goodix_diff_line_bend(int32_t *d, unsigned cols) {
+    enum { W = GoodixDiffLineWindow };
+    if (cols < W || cols > 64) return;
+    int32_t fit[64];
+    for (unsigned c = 0; c < cols; ++c) {
+        unsigned a = c < W / 2 ? 0 : c - W / 2;
+        if (a + W > cols) a = cols - W;
+        int32_t q[W];
+        for (unsigned n = 0; n < W; ++n) {               // insertion sort of the window
+            int32_t v = d[a + n];
+            unsigned k = n;
+            while (k && q[k - 1] > v) { q[k] = q[k - 1]; --k; }
+            q[k] = v;
+        }
+        fit[c] = q[W / 2];
+    }
+    for (unsigned c = 0; c < cols; ++c) d[c] -= fit[c];
+}
+
 // s->d = grid - base with each line's common shift removed.
 static inline void goodix_diff_compute(struct GoodixDiffState *s, const uint8_t *grid) {
     int32_t q[GoodixDiffMaxNodes < 64 ? GoodixDiffMaxNodes : 64];
@@ -115,6 +145,7 @@ static inline void goodix_diff_compute(struct GoodixDiffState *s, const uint8_t 
         }
         const int32_t m = n ? (n & 1 ? q[n / 2] : (q[n / 2 - 1] + q[n / 2]) / 2) : 0;
         for (unsigned c = 0; c < s->cols; ++c) d[c] -= m * goodix_diff_weight(s, c) / 64;
+        goodix_diff_line_bend(d, s->cols);
     }
 }
 

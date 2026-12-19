@@ -61,7 +61,8 @@ jobs:
           grep -qx 'Xcode 26.6' "$OUT/xcode.txt"
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --show-sdk-version
-          brew install llvm ninja bison
+          brew install llvm ninja bison glslang
+          command -v glslangValidator
           export PATH="$(brew --prefix llvm)/bin:$(brew --prefix bison)/bin:$HOME/.cargo/bin:$PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           rustc +1.98.0 -Vv

@@ -1,0 +1,19 @@
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -76,6 +76,16 @@
+ extern boolean_t        idle_enable;
+ extern uint64_t         wake_abstime;
+ 
++/*
++ * amethyst: UniXNU v2 ArmCpu links against the platform sleep and PSCI idle hooks of sheng's board patches
++ * (sheng-platform-sleep, sheng-psci-idle). This board defines them and never calls them: ArmCpu installs them only
++ * with platform-sleep=1 or armcpu-psci-idle, which the amethyst command line does not pass.
++ */
++void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
++boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
++    boolean_t (*migrate_local_timers)(void)) = NULL;
++void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = NULL;
++
+ #if WITH_CLASSIC_S2R
+ void sleep_token_buffer_init(void);
+ #endif

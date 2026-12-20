@@ -105,6 +105,9 @@ DoNotUseSEP = 1
 # amethyst panel, not D94: bottom of the hole-punch cutout in pixels (Android config_mainBuiltInDisplayCutout
 # "M 0,0 H -33 V 104 H 33 V 0 H 0 Z"); D94's island ends at 144.
 "island-notch-location" = 104
+# amethyst panel density (pixels per inch): the GOP display publishes it as dot-pitch (IOMobileFramebufferGetDotPitch ->
+# MobileGestalt main-screen-pitch -> UIScreen points per millimetre). Without it UIKit millimetre layouts collapse to x=0.
+"dot-pitch" = 446
 "oled-display" = 1
 "thin-bezel" = 1
 "large-format-phone" = 1

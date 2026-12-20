@@ -43,9 +43,12 @@ CONFIG_XNU_NATIVE_ARCH_TIMER=y
 CONFIG_XNU_NATIVE_PAN=y
 CONFIG_XNU_DT_PANIC_REGION=y
 CONFIG_XNU_TRUST_CACHE_RUNTIME=y
+# Page tables: the 4 KiB CPU option of https://unixnu.com/porting/page-tables. The iPadOS 17
+# fallback (arm64 profile) has no 16K page patch in the core, so it builds here, as does the D94
+# GPU full link (NativeAdreno is 4K-only). Other iOS 27 builds default to the 16K variant
+# (amethyst_16k_defconfig), which differs only in these two lines (scripts/check-page-size.py
+# defconfigs keeps the pair in step).
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
-# UniXNU v2 adds a hybrid 16K/4K page option. SM7635 runs this kernel on 4K pages and the
-# CS hash cache above assumes them, so 4K is pinned here rather than left to the core default.
 # CONFIG_XNU_ARM64_16K_PAGES is not set
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
 CONFIG_XNU_ARMVIRT_PLATFORM=n

@@ -269,14 +269,51 @@ those merge, clone `main` in step 1 instead of `amethyst-embedded-payload`, or
 
 What v2 changes for this board:
 
-- **Pages:** v2 can build a 16K-page kernel. Amethyst stays on 4K, and the defconfigs pin it with
-  `# CONFIG_XNU_ARM64_16K_PAGES is not set`.
+- **Pages:** v2 can build a 16K-page kernel. The iOS 27 profiles default to it; the iPadOS 17
+  fallback stays on 4K. See [16K pages](#16k-pages).
 - **GPU:** v2 makes NativeMetal the default backend for iOS 27 and macOS 27 runtime targets, but
   NativeMetal supports Adreno 740 and 750 only. The Adreno 810 stays on AdrenoMetal and Turnip. This
   board has no `[payload.runtime]` table, so nothing changes today; if one is added, set
   `gpu_backend = "m2v"` in it.
 - **Runtime suites:** the Apple ID, Music, AirDrop and related runtime suites in v2 hang off
   `[payload.runtime]` as well, so they are not enabled here.
+
+#### 16K pages
+
+The iOS 27 kernel follows the [page tables guide](https://unixnu.com/porting/page-tables): 16 KiB CPU
+pages with 4 KiB SMMU pages for the peripherals. `board.toml` maps both iOS 27 profiles to
+`amethyst_16k_defconfig` (`ios27_data_16k_defconfig` for the Data mount):
+
+```ini
+CONFIG_XNU_ARM64_16K_PAGES=y
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
+```
+
+The 16K defconfigs match `amethyst_defconfig` and `ios27_data_defconfig` line for line apart from these
+two lines; `python3 scripts/check-page-size.py defconfigs` keeps the pairs in step.
+
+- **Core:** the 16K option is in the v2 core (`ios27-v2` or `sync-upstream-2026-12-19`), as
+  `arm64-bcm2837-16k-option.patch` in the arm64e series. `ios27-release-config-level` before the v2
+  merge does not have it. Run the iOS 27 kernel workflow with `core_ref: ios27-v2` and
+  `defconfig: amethyst_16k_defconfig`; it stops before the build if the core lacks the option, and
+  checks the kernel's compile records after it.
+- **iPadOS 17:** the arm64 profile has no 16K patch, so `amethyst_defconfig` keeps 4K pages for it.
+- **4K option:** `amethyst_defconfig` and `ios27_data_defconfig` stay selectable for iOS 27 with
+  `./unixnu defconfig amethyst_defconfig --os ios-27.0.1-24A446-d94ap`.
+- **GPU:** NativeAdreno (`drivers/Adreno740`) refuses GPU memory unless the kernel runs 4K pages
+  (`NativeAdrenoQueryCpu4K`), so the D94 GPU full link stays on the 4K defconfigs and the GPU stays
+  off on a 16K kernel until that driver maps 16K CPU pages as four 4K SMMU pages.
+- **Clean tree:** the core cleans a changed page mode only in the DEVELOPMENT object tree, and this
+  board builds RELEASE. Each defconfig builds in its own output directory, so switch with the 16K
+  defconfig rather than by editing `CONFIG_XNU_ARM64_16K_PAGES` in a 4K one.
+
+Local build:
+
+```sh
+./unixnu defconfig amethyst_16k_defconfig --os ios-27.0.1-24A446-d94ap -D ../UniXNU-amethyst
+python3 ../UniXNU-amethyst/scripts/check-page-size.py core --core . --defconfig amethyst_16k_defconfig --os ios-27.0.1-24A446-d94ap
+./unixnu build kernel --os ios-27.0.1-24A446-d94ap -D ../UniXNU-amethyst
+```
 
 #### Optional: userdata image
 

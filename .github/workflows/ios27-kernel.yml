@@ -18,9 +18,13 @@ on:
         required: false
         default: "43184772128"
       defconfig:
-        description: Defconfig name
+        description: "Defconfig name (amethyst_16k_defconfig and ios27_data_16k_defconfig: 16K pages, need a v2 core_ref)"
         required: true
         default: amethyst_defconfig
+      core_ref:
+        description: "UniXNU core ref (empty: ios27-release-config-level, 4K only; ios27-v2 carries the 16K page option)"
+        required: false
+        default: ""
       build_payload:
         description: "Build Payload"
         type: boolean
@@ -79,7 +83,8 @@ jobs:
           repository: IOS4Amethyst/UniXNU
           # The configuration-level parameter. Merge back to ios27-iphone15 once the
           # RELEASE kernel links and prelinks.
-          ref: ${{ inputs.gpu_full_link && 'e6795bfe7ae4ef1825cd0be7201a4cc572c6b2cb' || 'ios27-release-config-level' }}
+          # The pinned GPU full link keeps its own core (4K pages only); core_ref chooses another core otherwise.
+          ref: ${{ inputs.gpu_full_link && 'e6795bfe7ae4ef1825cd0be7201a4cc572c6b2cb' || inputs.core_ref || 'ios27-release-config-level' }}
           path: unixnu-core
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -197,6 +202,13 @@ jobs:
           PY
           ./unixnu defconfig "$DEFCONFIG" --os "$OS_PROFILE" -D "$GITHUB_WORKSPACE"
 
+      # A 16K defconfig on a core without the 16K option would build a 4K kernel with the 4K hash cache
+      # off; stop here instead (https://unixnu.com/porting/page-tables).
+      - name: Check the page size
+        run: |
+          python3 scripts/check-page-size.py defconfigs
+          python3 scripts/check-page-size.py core --core unixnu-core --defconfig "$DEFCONFIG" --os "$OS_PROFILE"
+
       - name: Prepare pinned PMGR kernelcache
         working-directory: ./unixnu-core
         run: |
@@ -220,6 +232,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./unixnu build kernel --os "$OS_PROFILE" -D "$GITHUB_WORKSPACE"
+
+      - name: Check the kernel's page size
+        run: python3 scripts/check-page-size.py kernel --defconfig "$DEFCONFIG" --tree "unixnu-core/out/amethyst/$OS_PROFILE/${DEFCONFIG%_defconfig}/tree"
 
       - name: Verify retained GPU full-link output
         if: inputs.gpu_full_link

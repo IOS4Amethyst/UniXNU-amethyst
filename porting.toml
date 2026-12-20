@@ -45,7 +45,8 @@ findings = [
   "Sm7635Platform is not selected: board services are provided by board-package code and test kernels instead.",
   "The board ADT keeps arm_io_base 0x01000000; a zero parent base made pe_identify_machine return early and skip clock-frequency initialisation.",
   "drivers/Adreno740 is fetched from IOS4Amethyst/NativeAdreno (main = 38227e7, the A810 branch of rootstockos/NativeAdreno); the add-on and seed workflows run by hand from main.",
-  "UniXNU v2 adds a hybrid 16K/4K page option; amethyst_defconfig, ios27_data_defconfig and bootstrap_defconfig pin 4K pages (# CONFIG_XNU_ARM64_16K_PAGES is not set) because SM7635 runs 4K and the CS hash cache is turned off under 16K.",
+  "UniXNU v2 adds a hybrid 16K/4K page option. The iOS 27 profiles map to amethyst_16k_defconfig (CONFIG_XNU_ARM64_16K_PAGES=y, CONFIG_XNU_NATIVE_CS_HASH_CACHE=n, https://unixnu.com/porting/page-tables); amethyst_defconfig, ios27_data_defconfig and bootstrap_defconfig keep 4K pages, because the iPadOS 17 arm64 series has no 16K patch and NativeAdreno only allocates GPU memory on a 4K kernel.",
+  "scripts/check-page-size.py keeps each *_16k_defconfig equal to its 4K partner apart from the two page lines, refuses a 16K defconfig on a core without arm64-bcm2837-16k-option.patch or with an arm64 OS profile, and checks the compile records of a built tree; ios27-kernel.yml runs it before and after the kernel build.",
 ]
 completion = [
   "All source pins resolve; every selected component has a record; status shows the intended overrides and patch order.",
@@ -59,6 +60,7 @@ next_action = [
 evidence = [
   { kind = "source", reference = "board.toml", result = "Board identity, component selection, payload and ADT settings." },
   { kind = "source", reference = "configs/amethyst_defconfig", result = "With IOS4Amethyst/UniXNU sync-upstream-v2 and ios27-v2, unixnu defconfig resolves each of the three defconfigs to 4096-byte pages.", command = "./unixnu defconfig <defconfig> -D ../UniXNU-amethyst", revision = "8af57de447aeb3caffac7f9758e76689b03fd447" },
+  { kind = "source", reference = "configs/amethyst_16k_defconfig", result = "With IOS4Amethyst/UniXNU ios27-v2 (c161c9b), --os ios-27.0.1-24A446 resolves amethyst_16k_defconfig and ios27_data_16k_defconfig to 16384-byte pages (XNU_ARM64_16K_PAGES=1, XNU_NATIVE_CS_HASH_CACHE=0) and amethyst_defconfig to 4096; the iPadOS 17 default stays 4096. Not built or booted.", command = "./unixnu defconfig <defconfig> --os ios-27.0.1-24A446 -D ../UniXNU-amethyst; python3 scripts/check-page-size.py defconfigs --core ../UniXNU", revision = "33450cd49425ea6a6abb65ccb05e4416aea8ad4f" },
   { kind = "device", reference = "scripts/log/WORKING-BOOT.md", result = "V52 (staging amethyst-addon2-v52, SHA-256 b1a1c8ab...; kernel kernel-swapdiag-v49, add-on c8d14d93...): iPadOS 17.7.11 reaches the home screen without the lock screen; GPU-composited UI renders correctly; swaps every ~15 ms, done in 10-11 ms; 326 s, 162 log rounds, 0 write errors.", command = "fastboot -s <serial> boot <image>.img (RAM only); in LineageOS Recovery: python3 scripts/log/pull-log.py --out <result-dir> --serial <serial>", revision = "8bd7b0d9f312ac5ade7fcacd1404a6e5b4acb7fa" },
 ]
 
@@ -675,6 +677,7 @@ findings = [
   "The panic hook does not write UFS; periodic writes continue during normal operation.",
   "The log is found by partition name in recovery because this device keeps its root image in a split partition.",
   "Row 48 shows the swap rejection reason (why=, surface format and planes) once a swap is refused.",
+  "scripts/check-page-size.py reports the page size a build resolves to: defconfigs (16K/4K pairs and board.toml mapping), core (16K option present before a build) and kernel (-DXNU_ARM64_16K_PAGES=1 in the compile records after it).",
 ]
 completion = [
   "Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result.",

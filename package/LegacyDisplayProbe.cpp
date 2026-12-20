@@ -15,6 +15,7 @@
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
+#include "AmethystDpuProbe.h"
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
@@ -534,6 +535,7 @@ void native_legacy_display_late_probe(void) {
                 if(pitch && pitch->getLength()==sizeof(uint32_t))nub->setProperty("dot-pitch",pitch);
                 product->release();
             }
+            amethyst_dpu::start();    // amethyst-dpu=1/2: read-only display controller registers for the boot log
             nubAttached=nub->attach(parent);if(nubAttached)nubStarted=nub->start(parent);
             if(!nubAttached)probeFailed(ProbeNubAttach);else if(!nubStarted)probeFailed(ProbeNubStart);
             if(nubStarted) {

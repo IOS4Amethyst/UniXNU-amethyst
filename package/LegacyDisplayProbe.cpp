@@ -525,6 +525,15 @@ void native_legacy_display_late_probe(void) {
         OSArray *ranges=OSArray::withCapacity(1);
         if(nub && memory && ranges && parent && nub->init()) {
             ranges->setObject(memory);nub->setDeviceMemory(ranges);nub->setName("NativeGOPFramebuffer");
+            // GOP reports no panel density. The display's getDotPitch (IOMobileFramebufferGetDotPitch -> MobileGestalt main-screen-pitch
+            // -> UIScreen _nativePointsPerMillimeter) reads "dot-pitch" (u32, pixels per inch) from this provider; without it UIKit's
+            // millimetre layouts collapse to x=0 (the keyboard's emoji key sits half off the left edge). The board supplies the panel's
+            // value as /product dot-pitch in the ADT.
+            if(IORegistryEntry *product=IORegistryEntry::fromPath("/product",gIODTPlane)) {
+                OSData *pitch=OSDynamicCast(OSData,product->getProperty("dot-pitch"));
+                if(pitch && pitch->getLength()==sizeof(uint32_t))nub->setProperty("dot-pitch",pitch);
+                product->release();
+            }
             nubAttached=nub->attach(parent);if(nubAttached)nubStarted=nub->start(parent);
             if(!nubAttached)probeFailed(ProbeNubAttach);else if(!nubStarted)probeFailed(ProbeNubStart);
             if(nubStarted) {

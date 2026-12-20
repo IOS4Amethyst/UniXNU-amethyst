@@ -15,6 +15,14 @@ import urllib.error
 from types import SimpleNamespace
 
 
+# Profile -> (product, build) of its donor IPSW.
+PROFILES = {
+    'ios-27.0.1-24A446': ('iPhone15,4', '24A446'),
+    'ios-27.0.1-24A446-d94ap': ('iPhone17,2', '24A446'),
+    'ios-27.2.1-24B156-v54ap': ('iPhone18,2', '24B156'),
+}
+
+
 def connect_ipsw(factory):
     """Retry CDN connection setup only; never retry identity/verification errors."""
     for attempt in range(3):
@@ -50,11 +58,10 @@ def main():
     if platform.system() != 'Darwin':
         parser.error('AEA decryption and read-only image attachment require macOS')
     core = args.core.resolve()
-    if args.profile not in ('ios-27.0.1-24A446', 'ios-27.0.1-24A446-d94ap'):
+    if args.profile not in PROFILES:
         parser.error('Unsupported root-policy profile')
     profile = tomllib.loads((core / 'profiles/os' / args.profile / 'profile.toml').read_text())
-    expected = 'iPhone17,2' if args.profile.endswith('-d94ap') else 'iPhone15,4'
-    if (profile['ipsw']['product'], profile['ipsw']['build']) != (expected, '24A446'):
+    if (profile['ipsw']['product'], profile['ipsw']['build']) != PROFILES[args.profile]:
         parser.error('Root-policy product/build mismatch')
     output = args.output.resolve()
     if output.exists():
@@ -62,6 +69,7 @@ def main():
     output.mkdir(parents=True)
     sys.path.insert(0, str(core / 'scripts'))
     from unixnu.ipsw import Ipsw
+    measured = []
     source = connect_ipsw(lambda: Ipsw(SimpleNamespace(board=profile, out_root=output / 'cache'), spec=profile['ipsw']['url']))
     for name, component in (('OS', 'OS'), ('SystemOS', 'Cryptex1,SystemOS')):
         dmg = source.disk_image(component)
@@ -102,10 +110,17 @@ def main():
                     target.write(block)
                     digest.update(block)
                     remaining -= len(block)
-            if digest.hexdigest() != profile['root'][name.lower() + '_image_sha256']:
+            pinned = profile['root'].get(name.lower() + '_image_sha256')
+            if pinned is None:
+                # A new profile records its volume UUIDs first: this run measures the digests to pin, and nothing is signed.
+                print(f'MEASURED: {name}: {size} bytes, SHA-256 {digest.hexdigest()} (profile has no '
+                      f'{name.lower()}_image_sha256 yet)', flush=True)
+                measured.append(name)
+            elif digest.hexdigest() != pinned:
                 raise SystemExit(f'{name}: raw image SHA-256 mismatch: {digest.hexdigest()}')
             partial.rename(output / f'{name}.raw')
-            print(f'PASS: {name}: {size} bytes, SHA-256 {digest.hexdigest()}', flush=True)
+            if name not in measured:
+                print(f'PASS: {name}: {size} bytes, SHA-256 {digest.hexdigest()}', flush=True)
         finally:
             subprocess.run(['hdiutil', 'detach', disk], check=True)
         # Only remove inputs created inside this invocation's new cache directory.
@@ -113,6 +128,9 @@ def main():
         archive = source.cache / Path(source.member(component)).name
         if archive != dmg:
             archive.unlink(missing_ok=True)
+    if measured:
+        raise SystemExit('Record the measured ' + ' and '.join(measured) + ' SHA-256 in the profile [root] (after checking the '
+                         'volume UUIDs), then run again to sign.')
 
 
 if __name__ == '__main__':

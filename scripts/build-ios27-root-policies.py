@@ -21,8 +21,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     profile = tomllib.loads(args.profile.read_text())
-    if profile['ipsw']['product'] not in ('iPhone15,4', 'iPhone17,2') or profile['ipsw']['build'] != '24A446':
-        parser.error('Require a qualified iPhone15,4 or iPhone17,2 24A446 profile')
+    if (profile['ipsw']['product'], profile['ipsw']['build']) not in (('iPhone15,4', '24A446'), ('iPhone17,2', '24A446'),
+                                                                       ('iPhone18,2', '24B156')):
+        parser.error('Require a qualified iPhone15,4 or iPhone17,2 24A446, or iPhone18,2 24B156 profile')
     # Validate both inputs before creating any policies; never overwrite a prior bundle.
     if args.output.exists():
         parser.error('Output already exists; choose a new directory')

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Bind the owned GOP backend to the original IOMobileFramebufferLegacy of the iOS 27 (24A446) iPhone17,2 fileset.
+"""Bind the owned GOP backend to the original IOMobileFramebufferLegacy of an iOS 27 donor fileset: iOS 27.0.1 (24A446)
+iPhone17,2, or iOS 27.2.1 (24B156) iPhone18,2. The decompressed kernelcache's SHA-256 selects the reviewed ABI pair (KERNELCACHES).
 
 ishtar copy of UniXNU-sheng feat/ipados27-gpu-parity 5423d6b scripts/build-gop-legacy-display-27.py: display only (the keystore probe,
 sheng HID, touch and board drivers are left out), the board kit from UNIXNU_BOARD_KIT, and the IOMobileGraphicsFamily code range of
@@ -22,7 +23,7 @@ import subprocess
 import sys
 from kernel_target import ARCH, CONFIG_LEVEL, IOS_VERSION, OBJECT_TREE, TRIPLE
 if ARCH != 'arm64e' or IOS_VERSION.split('.')[0] != '27':
-    raise SystemExit('This Legacy display builder only supports arm64e iOS 27 (24A446).')
+    raise SystemExit('This Legacy display builder only supports arm64e iOS 27 (24A446, 24B156).')
 import os
 KIT = os.environ.get('UNIXNU_BOARD_KIT', '').strip() or 'amethyst'
 if KIT in ('.', '..') or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in KIT):
@@ -30,15 +31,6 @@ if KIT in ('.', '..') or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/native-legacy-display'
 sys.path.insert(0, str(ROOT / 'kits/XnuPrelink'))
-ABI_PATH = Path(__file__).resolve().with_name('legacy-display-24A446.json')
-abi = json.loads(ABI_PATH.read_text())
-slide = int(abi['collection_slide'], 16)
-slots = [(int(t, 16), int(d, 16)) for t, d in abi['slots']]
-D, R = abi['display'], abi['request']
-
-
-def run(cmd, **kw):
-    return subprocess.check_output([str(x) for x in cmd], timeout=300, **kw)
 
 
 def require(v, why):
@@ -50,12 +42,36 @@ def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
+# Reviewed donor filesets: kernelcache SHA-256 -> (Legacy display ABI, IOHIDDevice ABI, collection slide, IOMobileGraphicsFamily
+# __TEXT_EXEC range or None to read it from the display ABI's family_text).
+# 24B156 (iPhone18,2): legacy-display-24B156.json and hid-device-24B156.json are copied unchanged from dddqmmx/UniXNU-diting
+# 54b7cd5 configs/ (BSD-2-Clause-Patent). Same 379 and 207 slots with the same diversities as 24A446; the instance grows by 8
+# (0x1de0) and the display and request offsets are unchanged. Its slide moves the 0xfffffe00 collection to the 0xfffffff0 link base.
+KERNELCACHES = {
+    'fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95':
+        ('legacy-display-24A446.json', 'hid-device-24A446-d94ap.json', 0, (0xfffffff00a1778f0, 0xfffffff00a19ab20)),
+    'f6f31ac427bed2cdcf1353a6d84e3c2897354a86b2cc708f0e330a99be9a5939':
+        ('legacy-display-24B156.json', 'hid-device-24B156.json', 0x1f000000000, None),
+}
 kernelcache = os.environ.get('UNIXNU_KERNELCACHE', '').strip()
-require(kernelcache and Path(kernelcache).is_file(), 'UNIXNU_KERNELCACHE must name the decompressed D94 kernelcache.')
-expected_sha = 'fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95'
-require(abi['kernelcache_sha256'] == expected_sha and sha(kernelcache) == expected_sha,
-        'Legacy display requires the exact reviewed D94 24A446 kernelcache SHA-256: ' + expected_sha)
-require(len(slots) == 379 and slide == 0, 'Reviewed D94 ABI requires 379 slots and zero collection slide.')
+require(kernelcache and Path(kernelcache).is_file(), 'UNIXNU_KERNELCACHE must name the decompressed donor kernelcache.')
+kernelcache_sha = sha(kernelcache)
+require(kernelcache_sha in KERNELCACHES, 'Legacy display has no reviewed ABI for kernelcache SHA-256 ' + kernelcache_sha)
+abi_name, hid_abi_name, expected_slide, family_text = KERNELCACHES[kernelcache_sha]
+ABI_PATH = Path(__file__).resolve().with_name(abi_name)
+abi = json.loads(ABI_PATH.read_text())
+slide = int(abi['collection_slide'], 16)
+slots = [(int(t, 16), int(d, 16)) for t, d in abi['slots']]
+D, R = abi['display'], abi['request']
+family_text = family_text or tuple(int(x, 16) for x in abi['family_text'])
+
+
+def run(cmd, **kw):
+    return subprocess.check_output([str(x) for x in cmd], timeout=300, **kw)
+
+
+require(abi['kernelcache_sha256'] == kernelcache_sha, f'{ABI_PATH.name} is for this kernelcache')
+require(len(slots) == 379 and slide == expected_slide, f'Reviewed ABI requires 379 slots and collection slide {expected_slide:#x}.')
 OUT.mkdir(parents=True, exist_ok=True)
 
 
@@ -99,6 +115,12 @@ PROTOTYPES = {
     'cancelSwapsAfterTimeout': 'bool cancelSwapsAfterTimeout()',
     # Slot 316 initializes optional family state and returns void; x0 is not an IOSurface result.
     'create_default_fb_surface': 'void create_default_fb_surface()'}
+# A slot the fixture names but this builder has no prototype for (24B156's isDisplayPowered, slot 342) stays opaque, under the
+# discriminator name it carries, as in the 24A446 fixture.
+for method in [m for m in abi['methods'] if m not in PROTOTYPES]:
+    slot = abi['methods'].pop(method)
+    if method in abi['names']:
+        abi['names'][f'opaque{slot}'] = abi['names'].pop(method)
 by_slot = {slot: name for name, slot in abi['methods'].items()}
 pure = {i for i, (t, _) in enumerate(slots) if t == slots[214][0]}
 renames = []
@@ -109,7 +131,7 @@ for base, (name, suffix) in abi['names'].items():
     renames.append(f'#define {base} {name}\n')
 leaves = ' '.join(f'LEAF({i})' for i in abi['leaves'])
 header = f'''// SPDX-License-Identifier: BSD-2-Clause-Patent
-// Opaque ABI storage for the original iPadOS 27 (24A446) class, generated from {ABI_PATH.name}. Each original slot is declared
+// Opaque ABI storage for the original iOS 27 class, generated from {ABI_PATH.name}. Each original slot is declared
 // under a name whose pointer-authentication discriminator is the original slot's diversity (the names below), so original
 // callers authenticate the owned subclass's entries. Only qualified base prototypes may be called from source.
 #pragma once
@@ -238,8 +260,9 @@ require(all(compiled) and vtable + 16 + len(slots) * 8 not in entries, f'Exact o
 for i, (name, word) in enumerate(compiled):
     require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == slots[i][1],
             f'Slot {i} ({name}) signed with IA, address diversity and the original diversity {slots[i][1]:#x}')
-# IOMobileGraphicsFamily __TEXT_EXEC of the iPhone17,2 kernelcache (sheng: its iPad17,3 range 0xfffffe000a27c000-0xfffffe000a29a000).
-family = range(0xfffffff00a1778f0, 0xfffffff00a19ab20)
+# IOMobileGraphicsFamily __TEXT_EXEC of the donor kernelcache (iPhone17,2 0xfffffff00a1778f0-0xfffffff00a19ab20; sheng: its iPad17,3
+# range 0xfffffe000a27c000-0xfffffe000a29a000; iPhone18,2 from the 24B156 fixture's family_text).
+family = range(*family_text)
 bindings = {name: int(va, 16) + slide for name, va in abi['bindings'].items()}
 owned, native = [], []
 for i, (name, _) in enumerate(compiled):
@@ -387,7 +410,7 @@ compile_cpp(ROOT / 'kits' / KIT / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o')
 
 # Touch and buttons: the iPadOS 17 amethyst drivers (Goodix Berlin over GENI SPI, PMIC keys) delivering through UniXNU-sheng's
 # NativeHidInput, compiled against the public IOHIDFamily headers (source API, so every IOHIDDevice virtual keeps its real name and
-# discriminator) and bound to the ORIGINAL IOHIDDevice of this fileset (scripts/hid-device-24A446-d94ap.json, gen-hid27-abi-d94.py),
+# discriminator) and bound to the ORIGINAL IOHIDDevice of this fileset (the KERNELCACHES HID ABI; 24A446 from gen-hid27-abi-d94.py),
 # as sheng's iPadOS 27 recipe does. Started each log round by AmethystTouchSnapshot.cpp; every stage is gated by its boot argument.
 def compile_c(src, dst, extra=()):
     rc_ = json.loads((ROOT / OBJECT_TREE / 'osfmk' / CONFIG_LEVEL / 'startup.o.json').read_text().strip().rstrip(','))
@@ -430,7 +453,7 @@ require((sdk_kernel / 'IOKit/graphics/IOGraphicsTypes.h').is_file(), 'macOS Kern
 hid_flags = ('-I', str(hid_include), '-idirafter', str(sdk_kernel), '-DNATIVE_HID_SOURCE_API=1', '-mgeneral-regs-only')
 hid_obj = OUT / 'NativeHidInput.o'
 compile_cpp(TOUCH / 'NativeHidInput.cpp', hid_obj, hid_flags)   # UniXNU/ShengHidInput d1ffc9d (In Range fix), unchanged
-hid_abi = json.loads(Path(__file__).resolve().with_name('hid-device-24A446-d94ap.json').read_text())
+hid_abi = json.loads(Path(__file__).resolve().with_name(hid_abi_name).read_text())
 require(hid_abi['kernelcache_sha256'] == abi['kernelcache_sha256'] if 'kernelcache_sha256' in abi else True, 'HID ABI for this kernelcache')
 hid_slots = [(int(t_, 16), int(d_, 16)) for t_, d_ in hid_abi['slots']]
 hid_pure = {i for i, (t_, _) in enumerate(hid_slots) if t_ == slots[214][0]}

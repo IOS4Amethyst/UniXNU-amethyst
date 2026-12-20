@@ -1,0 +1,171 @@
+["os"]
+"name" = "ios-27.2.1-24B156-v54ap"
+"arch" = "arm64e"
+"darwin" = "25.5.0"
+# iOS 27.2.1 (24B156) on the iPhone17,2-era recipe of ios-27.0.1-24A446-d94ap, with the iPhone18,2 (V54AP) donor of
+# dddqmmx/UniXNU-diting 54b7cd5 (os-profiles/ios-27.2.1-24B156), which boots this build on SM8475 hardware. The V54AP
+# kernelcache reports xnu-13432.42.3 (Darwin 27.2.0); 12377.121.6 is still the newest public source, so the kernel source,
+# the Darwin 26 system-call patches and the OS patch series are the D94 profile's, unchanged.
+"xnu_version" = "12377.121.6"
+"xnu_revision" = "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
+"driverkit_tag" = "xnu-12377.121.6"
+"trustcache_tag" = "xnu-8796.101.5"
+"ios_version" = "27.2"
+"abi" = []
+
+# Unencrypted ephemeral Data only; no SEP-backed protection is claimed.
+[adt.filesystems.u32]
+DoNotUseSEP = 1
+
+
+["ipsw"]
+# iPhone 17 Pro Max, from UniXNU-diting's profile. The IPSW also has a "Recovery Customer Install" Erase identity with
+# another OS image; the core takes the first Erase identity for v54ap, which is enough for the kernelcache. Check the
+# identity before reading the root images.
+"url" = "https://updates.cdn-apple.com/2026FallFCS/5cf23110-0e1e-4f62-aef3-746ff41c71f4/iPhone18,2_27.2.1_24B156_Restore.ipsw"
+"product" = "iPhone18,2"
+"version" = "27.2.1"
+"build" = "24B156"
+"device_class" = "v54ap"
+"chip_id" = 33104
+"board_id" = 14
+"fetch" = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+
+["kernel"]
+
+["kernel"."prelink"]
+"tool" = "kits/XnuPrelink/emit_prelink.py"
+"kernel" = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+# sha256 of the decompressed arm64e kernelcache.release.v54 (MH_FILESET, 301 entries), as UniXNU-diting's reviewed
+# fixtures record it (scripts/hid-device-24B156.json, legacy-display-24B156.json, fixtures/fileset-24B156-v54ap-donor.json).
+"kernelcache_sha256" = "f6f31ac427bed2cdcf1353a6d84e3c2897354a86b2cc708f0e330a99be9a5939"
+# The core's fileset convention, as the D94 and iPad17,3 profiles (UniXNU-diting's own prelinker uses 0).
+"slide" = "-0x1000000"
+# The 24B156 AMFI wrapper that calls _initializeAppleMobileFileIntegrity (0xfffffe000927ac78) and returns 0, from
+# UniXNU-diting (strict prelink, 0 unresolved, booted on diting).
+"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffe000927b430"
+"extra_args" = ["--fileset-reference", "build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf", "--allow-missing"]
+# The D94 roots, unchanged. Not yet checked against the V54AP fileset: the kernel-only audit lists any root it lacks.
+"roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily"]
+
+
+["adt"]
+
+["adt"."root"]
+
+["adt"."root"."string"]
+"model" = "iPhone18,2"
+"target-type" = "V54"
+"target-sub-type" = "V54AP"
+"compatible" = "V54AP"
+
+
+["adt"."chosen"]
+
+["adt"."chosen"."string"]
+"osenvironment" = "main"
+"crypto-hash-method" = "sha2-384"
+
+
+["adt"."chosen"."u32"]
+"board-id" = 14
+"security-domain" = 1
+"certificate-production-status" = 0
+"effective-production-status-ap" = 0
+"certificate-security-mode" = 1
+"effective-security-mode-sep" = 1
+"amfi-only-platform-code" = 1
+
+
+# Identity values SpringBoard and UIKit read. The iPhone18,2 names are UniXNU-diting's; the rest is carried from the D94
+# profile (same 1320x2868 panel class at @3x) and not yet checked against DeviceTree.v54ap.im4p: compatible-device-fallback,
+# chrome-identifier, island-notch-location and display-corner-radius in particular. graphics-featureset-class stays APPLE9,
+# the family the amethyst GPU stack presents, not the donor's GPU.
+["adt"."product"]
+
+["adt"."product"."string"]
+"product-name" = "iPhone 17 Pro Max"
+"product-description" = "iPhone 17 Pro Max"
+"unique-model" = "V54AP"
+"sub-product-type" = "iPhone18,2"
+"fdr-product-type" = "iPhone18,2"
+"compatible-device-fallback" = "iPhone17,2"
+"partition-style" = "iOS"
+"app-macho-architecture" = "arm64e"
+"artwork-device-idiom" = "phone"
+"artwork-dynamic-displaymode" = "0"
+"chrome-identifier" = "com.apple.dt.devicekit.chrome.phone12"
+"graphics-featureset-class" = "APPLE9"
+"graphics-featureset-fallbacks" = "APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"
+
+
+["adt"."product"."u32"]
+"artwork-device-subtype" = 2868
+"artwork-scale-factor" = 3
+"island-notch-location" = 144
+"oled-display" = 1
+"thin-bezel" = 1
+"large-format-phone" = 1
+"ui-reachability" = 1
+
+
+["adt"."product"."bytes"]
+"display-corner-radius" = "3e00000001000000"
+
+
+# Apple sources of the macOS 26.5 release that pairs with xnu-12377.121.6 (same pins as ios-27.0.1-24A446-d94ap).
+[[source]]
+name = "IOStorageFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOStorageFamily.git"
+ref = "IOStorageFamily-337.100.1"
+commit = "7edb88fbae296fb7c8ce2f64e115e116e566d51c"
+
+[[source]]
+name = "IOHIDFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOHIDFamily.git"
+ref = "IOHIDFamily-2238.120.5"
+commit = "e31e90a24c27ad6cbe981650d12a1a4124065b03"
+
+[[source]]
+name = "libplatform"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libplatform.git"
+ref = "libplatform-375.120.2"
+commit = "b7ed7cf5cf7dd12b98672435db2225a860f199d8"
+
+[[source]]
+name = "libdispatch"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libdispatch.git"
+ref = "libdispatch-1542.100.32"
+commit = "701f4d1a24ae9c6863901bbbb22624b7d1b87321"
+
+[[source]]
+name = "AvailabilityVersions"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/AvailabilityVersions.git"
+ref = "AvailabilityVersions-157.2"
+commit = "149b1777f3e8c2133042d8e188f72e3adf6a7110"
+
+[[source]]
+name = "libpthread"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libpthread.git"
+ref = "libpthread-539.100.4"
+commit = "1f4f5265b319111142f1bf3a27d4484ef5a98314"
+
+[userdata]
+windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "Cryptex1,SystemOS", optional = true }]
+
+[root]
+# Volume UUIDs measured by UniXNU-diting from the decrypted 24B156 iPhone18,2 images (OS 141-10103-223.dmg.aea,
+# Cryptex1,SystemOS 141-10617-235.dmg.aea). The raw-disk sha256 values the root policies sign are not recorded there:
+# read them with scripts/prepare-ios27-root-images.py before building root policies for this profile.
+os_volume_uuid = "2913A3C9-CACD-44DB-A47E-90F19C3610A5"
+systemos_volume_uuid = "C78313FC-73C7-461D-A8A7-D3273E1B2B7B"
+
+[payload.adt]
+root_match_volume_uuid = "2913A3C9-CACD-44DB-A47E-90F19C3610A5"

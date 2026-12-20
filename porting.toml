@@ -12,6 +12,7 @@ status = "implemented"
 components = ["ArmDTPlatform"]
 paths = [
   "profiles/os/ios-27.0.1-24A446-d94ap/**",
+  "profiles/os/ios-27.2.1-24B156-v54ap/**",
   "board.toml",
   "feeds.toml",
   "configs/**",
@@ -42,6 +43,8 @@ procedure = [
 ]
 findings = [
   "The D94 iOS 27 bring-up and V60 iPadOS 17 fallback share the device repository; the D94 kernel, GPU and seed workflows run by manual dispatch.",
+  "iOS 27.2.1 (24B156) is parked on the iPhone18,2 (V54AP) donor of dddqmmx/UniXNU-diting: profiles/os/ios-27.2.1-24B156-v54ap, scripts/prepare-v54-build.py and the v54ap root-policy donor. Unbuilt and untested; the D94 24A446 path is unchanged.",
+  "ios27-root-policies.yml had a stray list item under workflow_dispatch inputs, which made the file invalid YAML; removed.",
   "Sm7635Platform is not selected: board services are provided by board-package code and test kernels instead.",
   "The board ADT keeps arm_io_base 0x01000000; a zero parent base made pe_identify_machine return early and skip clock-frequency initialisation.",
   "drivers/Adreno740 is fetched from IOS4Amethyst/NativeAdreno (main = 38227e7, the A810 branch of rootstockos/NativeAdreno); the add-on and seed workflows run by hand from main.",
@@ -212,6 +215,7 @@ procedure = [
 ]
 findings = [
   "D94 boots the verified root with device-matched policy inputs and a volatile Data seed.",
+  "The 24B156 (iPhone18,2) profile has UniXNU-diting's OS and SystemOS volume UUIDs but no image digests yet: prepare-ios27-root-images.py reports both measured digests and stops, so nothing is signed until they are recorded.",
   "Mounting SystemOS alone did not satisfy the shared-region carrier policy; the owner cache carrier requires read-only root/cache mounts with the exact signed UUIDs.",
   "On split devices persistent Data and log/export opens stay disabled; the log uses only the last 32 MiB of unixnu.",
   "The AppleKeyStore stand-in (sheng-aks=1) reports no keybag and no passcode, so the lock screen dismisses; it protects nothing.",
@@ -266,6 +270,7 @@ procedure = [
 ]
 findings = [
   "The D94 display reaches the UI with the board backlight and GPU copy presenter; physical cadence remains unverified.",
+  "build-gop-legacy-display-27.py picks its IOMobileFramebufferLegacy and IOHIDDevice ABI by the donor kernelcache SHA-256: 24A446 (iPhone17,2) or 24B156 (iPhone18,2, UniXNU-diting's fixtures: same slots and diversities, instance 0x1de0). The 24B156 path is unbuilt.",
   "NativeLegacyDisplay rejects pipeline-disabled swaps and keeps accepted requests in its tracking table.",
   "validateSwap accepts plain BGRA or one-plane &BGA only; Apple-compressed two-plane framebuffers are refused, so the Data seed disables CA framebuffer compression.",
   "Presenting by CPU copy costs about 170 ms per frame; the GPU hand-off presenter (sheng-fb-gpu=1, sheng-vsync=120) brings swaps to about 10 ms.",
@@ -328,6 +333,7 @@ procedure = [
 ]
 findings = [
   "The D94 Goodix path publishes HID touch and buttons and restores digitizer usages after DriverKit resets them.",
+  "scripts/hid-device-24B156.json (UniXNU-diting) gives the 24B156 IOHIDDevice ABI: the same 207 slots and diversities as 24A446, so NativeHidInput binds unchanged. Unbuilt on amethyst.",
   "The grid starts 20 bytes after head+attr+log; the 18 axis is screen x (0 left), the 40 axis screen y (0 top).",
   "Boot UI animation shifts whole drive lines by +-500 counts; the detector removes each line's shift and needs an adjacent-line neighbour, which removed all false presses.",
   "backboardd drops digitizer events unless the driver publishes Built-In, DisplayIntegrated and PrimaryUsage 0x0D/4.",
@@ -607,6 +613,7 @@ procedure = [
 ]
 findings = [
   "D94 images are packed for RAM-only boot with volatile Data and extracted to verify their actual contents.",
+  "The 24B156 (iPhone18,2) path reuses UniXNU-diting's reviewed fileset fixture with amethyst's D94 bindings for the sanitizer getter and Image4 helpers, and the root-image and root-policy scripts accept its profile; the first v54ap root-policy run measures the image digests. Unbuilt.",
   "Test kernels use the unchanged original pe_init.o object; hand-assembled pe_init flags caused an earlier regression.",
   "pack-log.py --aks adds sheng-aks=1; --fb-gpu adds sheng-fb-gpu=1 sheng-vsync=120 and requires --gpu-addon.",
 ]
@@ -632,6 +639,7 @@ paths = [
   "scripts/bringup-24A446/**",
   "scripts/d94-reviewed-additions.json",
   "scripts/fixtures/fileset-24A446-d94ap-donor.json",
+  "scripts/fixtures/fileset-24B156-v54ap-donor.json",
   "scripts/test-boot-crash-filter.py",
   "scripts/test-d94-*.py",
   "scripts/test-microuptime-precision.py",
@@ -670,6 +678,7 @@ procedure = [
 ]
 findings = [
   "D94 adds current-boot GPU and display logs, prelink checks and host fixtures for the D94 ABI and timing.",
+  "scripts/fixtures/fileset-24B156-v54ap-donor.json is UniXNU-diting 54b7cd5's fixtures/fileset-24B156-symbols.json (420 functions, 18 data, the AMFI stack-shift site), unchanged; prepare-v54-build.py pins its SHA-256 and rebinds five entries.",
   "The panic hook does not write UFS; periodic writes continue during normal operation.",
   "The log is found by partition name in recovery because this device keeps its root image in a split partition.",
   "Row 48 shows the swap rejection reason (why=, surface format and planes) once a swap is refused.",

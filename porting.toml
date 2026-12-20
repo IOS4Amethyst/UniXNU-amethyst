@@ -322,6 +322,7 @@ inputs = [
 ]
 configuration = [
   "sheng-touch-hid=1 publishes touches as a HID digitizer; amethyst-touch-ids=N cycles contact identifiers 1..N (default 8); amethyst-touch-record-button=1 records frames until a button press.",
+  "Typing tuning (GoodixBerlinDiff.h GoodixDiffTuning): amethyst-touch-hold=N frames to start a press (default 3), amethyst-touch-release=N weak frames to end a moving press (3), amethyst-touch-tap-release=N to end a tap (2), amethyst-touch-rollover=0 turns the two-finger rollover off.",
 ]
 procedure = [
   "pack-log.py --touch-snapshot --touch-goodix --touch-frames --touch-hid --buttons, boot, read the AmethystTouch and AmethystHid rows in the pulled log.",
@@ -335,18 +336,20 @@ findings = [
   "Without the In Range usage iOS took a lift for a hover and continued an old touch on the next press with that identifier (a tap reopened Search); patches/ShengHidInput/0001 adds it.",
   "A lifting finger's position jumped to a weak dip on the bottom line, so swipes up stuttered; a press now follows only its finger's neighbourhood (41 jumps to 0 on V56's recording).",
   "Taps wandered 10-47 pt as the finger rolled off; a 17 pt tap slop that ignores roll-off frames and a depth-past-floor centroid cut them from 16 of 29 to 7 of 37 without slowing swipes (V58 recording).",
+  "On-screen keyboard: iOS types a key on lift, and with one contact a second thumb landing before the first lifted either pulled the press onto it (one letter for two keys) or was ignored until the lift (a short tap lost). Taps now end after 2 weak frames, and a second finger at least 4 nodes from a tap, as a separate blob, ends the tap and starts its own press (host check; not yet on hardware).",
 ]
 completion = [
   "Touches map to the display, simultaneous contacts keep stable IDs, release events arrive, and buttons produce expected HID reports.",
 ]
 limits = [
-  "Single contact only.",
+  "Single contact only; a second finger on a tap replaces it (rollover) rather than being tracked alongside it.",
   "Some taps still move up to ~20 pt along the 18-row axis.",
 ]
 next_action = [
   "Track a second contact for multi-touch.",
 ]
 evidence = [
+  { kind = "host", reference = "scripts/touch-typing-check.c", result = "Tap release after 2 weak frames, swipe after 3; two-finger rollover ends the tap and starts a new contact without repeating the first; no rollover for a close finger, a wide thumb, a swipe or when off. check-goodix-diff.c passes against package/touch.", command = "python3 scripts/test-touch-typing.py", revision = "c1b22635b06e7143bd44415bf1b39534064e7348" },
   { kind = "device", reference = "scripts/log/WORKING-BOOT.md", result = "V29: exactly one press for one tap, none during boot. V30: IOHIDEventDriver attached, 3595 touch reports rc=0. V37: replay matches the user's taps; all 64 presses reported.", command = "fastboot -s <serial> boot <image>.img (RAM only); in LineageOS Recovery: python3 scripts/log/pull-log.py --out <result-dir> --serial <serial>", revision = "3fae65e8701c70db957c701f0873fa48d9196846" },
   { kind = "device", reference = "scripts/log/WORKING-BOOT.md", result = "V52 (staging amethyst-addon2-v52, SHA-256 b1a1c8ab...; kernel kernel-swapdiag-v49, add-on c8d14d93...): iPadOS 17.7.11 reaches the home screen without the lock screen; GPU-composited UI renders correctly; swaps every ~15 ms, done in 10-11 ms; 326 s, 162 log rounds, 0 write errors.", command = "fastboot -s <serial> boot <image>.img (RAM only); in LineageOS Recovery: python3 scripts/log/pull-log.py --out <result-dir> --serial <serial>", revision = "8bd7b0d9f312ac5ade7fcacd1404a6e5b4acb7fa" },
   { kind = "device", reference = "scripts/log/WORKING-BOOT.md", result = "V60 (staging amethyst-tap-v60, SHA-256 fbfd6f43...): taps, scrolling, swipes up from the bottom, brightness and lock/unlock confirmed by the user.", command = "fastboot -s <serial> boot <image>.img (RAM only); in LineageOS Recovery: python3 scripts/log/pull-log.py --out <result-dir> --serial <serial>", revision = "5b9c6ed8b9e7329e12c4da2a338a2ed0295adbe8" },
@@ -673,6 +676,7 @@ findings = [
   "The panic hook does not write UFS; periodic writes continue during normal operation.",
   "The log is found by partition name in recovery because this device keeps its root image in a split partition.",
   "Row 48 shows the swap rejection reason (why=, surface format and planes) once a swap is refused.",
+  "scripts/log/check-goodix-diff.c held its swipe 600 frames, which reached the iOS 27 header's 600-frame stuck limit; it now holds short of either header's limit and passes against package/touch (scripts/test-touch-typing.py).",
 ]
 completion = [
   "Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result.",

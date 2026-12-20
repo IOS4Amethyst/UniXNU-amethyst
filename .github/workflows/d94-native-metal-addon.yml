@@ -14,7 +14,7 @@ on:
       nativemetal_ref:
         description: 'IOS4Amethyst/NativeMetal commit (default a810-gen8-sync b6223bd: PR #1 + upstream db624fa + include fix + iOS publish marker + A8XX draw regs + GPU scanout hand-off + progress report)'
         type: string
-        default: b2d27feff1d20d878ae38aaec533ad809150ae05
+        default: f19bd6faa262d445dc00ec8ab5141b29df23fc5b
 
 permissions:
   contents: read
@@ -47,7 +47,7 @@ jobs:
       - name: Build NativeMetal for iOS 27 arm64e, verify and pack
         env:
           ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
-          NM_REF: ${{ inputs.nativemetal_ref || 'b2d27feff1d20d878ae38aaec533ad809150ae05' }}
+          NM_REF: ${{ inputs.nativemetal_ref || 'f19bd6faa262d445dc00ec8ab5141b29df23fc5b' }}
         shell: bash
         run: |
           set -euo pipefail

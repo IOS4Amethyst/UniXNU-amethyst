@@ -167,6 +167,7 @@ extern "C" void sheng_cpufreq_probe(void) __attribute__((weak_import));
 extern "C" void amethyst_panel_probe(void) __attribute__((weak_import));   // AmethystPanel.cpp: DCS brightness + AppleARMBacklight service (amethyst-panel=3)   // AmethystPanel.cpp: DCS brightness, amethyst-panel=N
 extern "C" void sheng_cpufreq_poll(void) __attribute__((weak_import));
 extern "C" void amethyst_wifi_probe(void) __attribute__((weak_import));   // AmethystWifiProbe.cpp: read-only WPSS SMEM inventory, once
+extern "C" void sheng_battery_probe(void) __attribute__((weak_import));   // wifi/BatteryProbe.cpp: the battery (adsp=2)
 extern "C" void amethyst_wpss_remote_start(void) __attribute__((weak_import));   // wifi/AmethystWpssRemote.cpp: the WPSS thread (wifi>=2)
 extern "C" void asteroids_wifi_probe(void) __attribute__((weak_import));   // wifi/AsteroidsWifi.cpp: ath11k on the WPSS (wifi=5)
 // iOS 27 D94: no ArmCpu SIGP mask export.
@@ -247,6 +248,7 @@ extern "C" void amethyst_touch_snapshot(void) {
     if(amethyst_wifi_probe)amethyst_wifi_probe();
     // Wi-Fi (asteroids' Ath11kWifi stack): both return at once without wifi=2+ / wifi=5, or after their first start.
     if(amethyst_wpss_remote_start)amethyst_wpss_remote_start();
+    if(sheng_battery_probe)sheng_battery_probe();   // once; nothing without adsp=2 (or battery=1)
     if(asteroids_wifi_probe)asteroids_wifi_probe();
     if(amethyst_panel_probe)amethyst_panel_probe();   // once; returns at once without amethyst-panel or after its first run
     // AppleKeyStore stand-in (V47): only with sheng-aks=1 here (KeyStoreProbe defaults it on otherwise).

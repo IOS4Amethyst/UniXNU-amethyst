@@ -9,6 +9,12 @@
 // Without armcpu_spi_attach (or when the IPCC line cannot be attached) the thread polls: every event bit is assumed every 5 ms, and the
 // IPCC receive queue is drained by the thread itself. wifi-remote-poll=1 forces that.
 //
+// adsp=1 surveys the audio DSP (reads only); adsp=2 also starts it (filipnavara/UniXNU-asteroids 1913e0d AdspProbe.cpp's DSP half, put
+// back on this thread with amethyst's carve-outs: adspslpi_mem 0x9f300000 + 0x2e00000 and q6_adsp_dtb_mem 0x99280000 + 0x80000 from the
+// stock devicetree volcano-reserved-memory.dtsi) and its GLINK edge, for the battery manager (ShengBattmgr.c, ShengBattery.cpp) and the
+// IPC router's service locator (ShengQrtr.c). Firmware: the add-on's adsp.mdt/adsp.bNN and adsp_dtb.mdt/adsp_dtb.bNN (stored).
+// The WPSS runs whether or not the DSP starts. Default adsp=0: nothing of the DSP half runs.
+//
 // [0] stage (negative: the step that failed), [1] last error, [2] IPCC interrupts, [3] IPCC ids drained, [4] QMP state, [5] RSC DRV id,
 // [6] TCS 1 done interrupts, [7] polling (1) or interrupts (0), [8] last SCM x0, [9] its x1, [10] PAS boots, [11] cmd-db read (1)
 #include <IOKit/IOLib.h>
@@ -19,11 +25,15 @@
 #include <sys/errno.h>
 #include <pexpert/pexpert.h>
 extern "C" {
+#include "QcomGlink.h"
 #include "QcomMdt.h"
 #include "QcomQmp.h"
 #include "QcomRpmh.h"
 #include "QcomScm.h"
 #include "QcomSmem.h"
+#include "QcomSmp2p.h"
+#include "ShengAdsp.h"
+void sheng_qrtr_start(void);
 int sheng_fw_open(const char *path, void **handle, uint64_t *size);
 int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
 void sheng_fw_close(void *handle);
@@ -32,13 +42,30 @@ void sheng_fw_close(void *handle);
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" {volatile int32_t amethyst_wpss_remote_stats[12];}
+// The DSP half, as asteroids' AdspProbe.cpp numbers it (BootLog.c [adsp] row): [0] stage (see DspStage; negative: the step that failed),
+// [1] last error, [2] IPCC interrupts, [3] the DSP's slave-kernel bits (-1 no item), [4] items (bit 0 SMP2P in 443, 1 out 429, 2 GLINK 478,
+// 3 479, 4 480, 8 our partition, 9 global partition), [5] AOSS link bits << 8, [6] RSC DRV id, [7] adsp KiB, [8] ms from the start call to
+// "ready", [9] GLINK messages in, [10] out, [11] channels up (bit per client) | version agreed << 14 | link broken << 15, [12] channel
+// opens nobody serves, [13] last SCM x0, [14] its x1, [15] votes: lcx index | lmx index << 8
+extern "C" {volatile int32_t native_adsp_stats[16]; char native_adsp_text[96];}
 
 namespace {
 enum Stage {StMapped = 1, StIrq = 2, StQmp = 3, StCmdDb = 4, StRunning = 5};
 constexpr uint64_t kSmem = 0x81d00000, kSmemSize = 0x200000, kMutex = 0x1f40000 + 3 * 0x1000, kIpcc = 0x405000, kAoss = 0xc300000;
 constexpr uint64_t kRscDrv = 0x17a20000, kRscTcs = 0xd00, kCmdDb = 0x81c60000, kCmdDbSize = 0x20000;
 constexpr uint32_t kSpiIpcc = 229, kSpiRsc = 5;
-constexpr uint32_t kEvAop = 4, kEvRsc = 8, kEvWpss = 32, kEvAll = kEvAop | kEvRsc | kEvWpss;
+constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16, kEvWpss = 32;
+constexpr uint32_t kEvAll = kEvSmp2p | kEvGlink | kEvAop | kEvRsc | kEvSend | kEvWpss;
+// The audio DSP (amethyst devicetree: remoteproc-adsp@03000000 qcom,volcano-adsp-pas, glink remote pid 2, IPCC client LPASS).
+enum DspStage {
+    DsSurveyed = 2, DsFirmware = 3, DsSmp2p = 4, DsDoorbells = 5, DsLoadState = 6, DsRails = 7, DsDtb = 8, DsLoaded = 9, DsStarted = 10,
+    DsReady = 11, DsGlink = 12, DsChannel = 13,
+};
+constexpr uint64_t kAdspBase = 0x9f300000, kAdspSize = 0x2e00000, kDtbBase = 0x99280000, kDtbSize = 0x80000;
+constexpr uint32_t kPasAdsp = 1, kPasDtb = 36, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423;
+constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480, kGlinkFifo = 0x4000;
+constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
+constexpr unsigned kClients = 4, kQueue = 8;
 constexpr unsigned kTcs = 1;     // active TCS 1: the touch votes use TCS 2, AsteroidsWifi.cpp's rails TCS 0 on amethyst
 constexpr uint32_t kPollMs = 5;
 
@@ -54,6 +81,14 @@ void unmap(Window &w) {if (w.map) w.map->release(); w = {};}
 uint32_t rd(const Window &w, uint64_t at) {return *reinterpret_cast<volatile uint32_t *>(w.va + at);}
 void wr(const Window &w, uint64_t at, uint32_t value) {*reinterpret_cast<volatile uint32_t *>(w.va + at) = value; __asm__ volatile("dsb sy" ::: "memory");}
 void fail(int step, int error) {amethyst_wpss_remote_stats[1] = error; amethyst_wpss_remote_stats[0] = -step;}
+void dspFail(int step, int error) {native_adsp_stats[1] = error; native_adsp_stats[0] = -step;}
+void dspStage(int value) {native_adsp_stats[0] = value;}
+void note(const char *prefix, const char *text) {
+    size_t at = 0;
+    for (; prefix[at] && at < sizeof native_adsp_text - 1; ++at) native_adsp_text[at] = prefix[at];
+    for (size_t i = 0; text[i] && at < sizeof native_adsp_text - 1; ++i) native_adsp_text[at++] = text[i];
+    native_adsp_text[at] = 0;
+}
 void stage(int value) {amethyst_wpss_remote_stats[0] = value;}
 
 Window gSmemW, gMutex, gIpcc, gAoss, gRsc;
@@ -63,6 +98,31 @@ QcomRscLayout gLayout;
 uint32_t gRscIrqBits;
 volatile uint32_t gPending, gRscDone;
 bool gPoll;
+unsigned gAdspMode;   // boot argument adsp: 0 off, 1 survey, 2 start
+
+// ---- DSP clients (ShengAdsp.h) ----
+struct Message {uint32_t length; uint8_t data[SHENG_ADSP_MAX_MESSAGE];};
+}  // namespace
+struct ShengAdspChannel {
+    char name[QCOM_GLINK_NAME];
+    uint32_t intent_size, intent_count;
+    int initiator;
+    ShengAdspClient client;
+    void *context;
+    uint8_t *storage;
+    QcomGlinkChannel *glink;
+    Message *queue;  // kQueue slots
+    uint32_t head, count;
+};
+namespace {
+ShengAdspChannel gClients[kClients];
+uint32_t gClientCount;
+IOLock *gClientLock;
+QcomSmemPartition gPart;
+QcomSmp2p gP2p;
+int gStopEntry = -1;
+QcomGlink gGlink;
+bool gGlinkStarted;
 
 void wake(uint32_t bits) {
     __atomic_fetch_or(&gPending, bits, __ATOMIC_RELEASE);
@@ -78,6 +138,8 @@ uint32_t drainIpcc() {
         wr(gIpcc, QCOM_IPCC_RECV_CLEAR, id);
         amethyst_wpss_remote_stats[3] = amethyst_wpss_remote_stats[3] + 1;
         if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= kEvSmp2p;
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
         else if ((id >> 16) == asteroids_remote::kIpccWpss) bits |= kEvWpss;
     }
     return bits;
@@ -85,6 +147,7 @@ uint32_t drainIpcc() {
 void ipccIrq(void *) {
     const uint32_t bits = drainIpcc();
     amethyst_wpss_remote_stats[2] = amethyst_wpss_remote_stats[2] + 1;
+    native_adsp_stats[2] = native_adsp_stats[2] + 1;
     if (bits) wake(bits);
 }
 void rscIrq(void *) {
@@ -112,6 +175,8 @@ uint32_t waitEvents(uint32_t ms) {
 
 void ring(uint32_t client, uint32_t signal) {wr(gIpcc, QCOM_IPCC_SEND, qcom_ipcc_id(client, signal));}
 void kickAop(void *) {ring(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP);}
+void kickGlink(void *) {ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP);}
+void kickSmp2p() {ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P);}
 
 bool lockSmem() {
     for (unsigned i = 0; i < 1000; ++i) {
@@ -123,9 +188,16 @@ bool lockSmem() {
 }
 void unlockSmem() {wr(gMutex, 0, 0);}
 
+void serviceSmp2p();
+void serviceDspGlink();
+void applyClients();
 void service(uint32_t bits) {
     if (bits & kEvAop) qcom_qmp_step(&gQmp);
     if (bits & kEvWpss) asteroids_wpss_service();
+    if (gAdspMode >= 2) {
+        if (bits & (kEvSmp2p | kEvGlink)) serviceSmp2p();
+        if (bits & (kEvGlink | kEvSend)) {applyClients(); serviceDspGlink();}
+    }
 }
 template <typename F> bool waitUntil(uint32_t ms, F done) {
     uint64_t deadline;
@@ -202,6 +274,7 @@ ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64
     }
     amethyst_wpss_remote_stats[8] = (int32_t)result.x0;
     amethyst_wpss_remote_stats[9] = (int32_t)result.x1;
+    if (gAdspMode) {native_adsp_stats[13] = (int32_t)result.x0; native_adsp_stats[14] = (int32_t)result.x1;}
     return result;
 }
 bool scmOk(const ScmResult &r) {return r.x0 == 0 && r.x1 == 0;}
@@ -277,6 +350,240 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
     return rc;
 }
 
+// ---- the audio DSP (asteroids AdspProbe.cpp's DSP half; amethyst carve-outs) ----
+bool lockedAlloc(const QcomSmemPartition &part, uint16_t id, uint32_t size) {
+    if (!lockSmem()) return false;
+    const int rc = qcom_smem_alloc(&gSmem, &part, id, size);
+    unlockSmem();
+    return rc == 0 || rc == QcomSmemExists;
+}
+volatile uint8_t *dspItem(uint16_t id, uint32_t *size) {
+    uint32_t at = 0, bytes = 0;
+    if (qcom_smem_find(&gSmem, &gPart, id, &at, &bytes)) return nullptr;
+    if (size) *size = bytes;
+    return gSmemW.va + at;
+}
+void readCrashReason() {
+    QcomSmemPartition part;
+    uint32_t at = 0, size = 0;
+    const bool shared = !qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_APPS, kRemotePid, &part) &&
+                        !qcom_smem_find(&gSmem, &part, kItemCrash, &at, &size) && size;
+    if (!shared && (qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &part) ||
+                    qcom_smem_find(&gSmem, &part, kItemCrash, &at, &size) || !size))
+        return;
+    char text[80];
+    size_t n = 0;
+    for (; n < sizeof text - 1 && n < size; ++n) {const char c = (char)gSmemW.va[at + n]; if (!c) break; text[n] = c >= 32 && c < 127 ? c : '.';}
+    text[n] = 0;
+    if (n) note("crash: ", text);
+}
+// Reads only: our SMEM partition with the DSP and its items, the DSP's SMP2P bits, the AOSS links, the RSC id, a crash reason, and the
+// display's demura block (the ADSP image's last 0xe00000 bytes land in UEFI's Display_Demura region; Android leaves demura off).
+void dspSurvey() {
+    int32_t bits = 0;
+    if (!qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_APPS, kRemotePid, &gPart)) {
+        bits |= 1 << 8;
+        const uint16_t ids[5] = {kItemIn, kItemOut, kItemGlinkDesc, kItemGlinkTx, kItemGlinkRx};
+        for (unsigned i = 0; i < 5; ++i) if (dspItem(ids[i], nullptr)) bits |= 1 << i;
+    }
+    QcomSmemPartition global;
+    if (!qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &global)) bits |= 1 << 9;
+    native_adsp_stats[4] = bits;
+    native_adsp_stats[3] = -1;
+    if (volatile uint8_t *in = dspItem(kItemIn, nullptr)) {
+        QcomSmp2p view = {};
+        view.in = reinterpret_cast<volatile uint32_t *>(in);
+        view.local_pid = 0; view.remote_pid = kRemotePid;
+        const int index = qcom_smp2p_check_in(view.in, 0, kRemotePid) ? -1 : qcom_smp2p_find_in(&view, "slave-kernel");
+        if (index >= 0) native_adsp_stats[3] = (int32_t)qcom_smp2p_in_value(&view, index);
+    }
+    const uint32_t up = 0xffff;
+    native_adsp_stats[5] = (rd(gAoss, 0) == 0x4d41494cu ? 1 : 0) << 12 | (rd(gAoss, 0xc) == up) << 8 | (rd(gAoss, 0x24) == up) << 9 |
+                           (rd(gAoss, 0x14) == up) << 10 | (rd(gAoss, 0x2c) == up) << 11;
+    native_adsp_stats[6] = (int32_t)rd(gRsc, 0);
+    Window mdss = {};
+    if (mapWindow(mdss, 0xae00000, 0x20000)) {
+        char text[48];
+        snprintf(text, sizeof text, "%08x %08x", rd(mdss, 0x15600), rd(mdss, 0x16600));
+        note("demura: ", text);
+        unmap(mdss);
+    }
+    readCrashReason();
+}
+
+QcomRpmhResource gLcx, gLmx;
+int vote(uint32_t lcx, uint32_t lmx) {
+    const int rc = voteResources(gLcx, gLmx, lcx, lmx);
+    if (!rc) native_adsp_stats[15] = (int32_t)(lcx | lmx << 8);
+    return rc;
+}
+
+uint32_t gSlave;
+bool gHandedOver;
+void serviceSmp2p() {
+    if (!gP2p.in) {
+        if (volatile uint8_t *in = dspItem(kItemIn, nullptr)) gP2p.in = reinterpret_cast<volatile uint32_t *>(in);
+        else return;
+    }
+    uint32_t value = 0, changed = 0;
+    if (qcom_smp2p_service(&gP2p, "slave-kernel", &value, &changed)) kickSmp2p();
+    gSlave = value;
+    native_adsp_stats[3] = (int32_t)value;
+    if (changed & value & kFatal) readCrashReason();
+    if ((value & kHandover) && !gHandedOver) {
+        gHandedOver = true;
+        vote(0, 0);  // the DSP holds its own votes now
+    }
+}
+
+void pumpSends() {
+    for (unsigned i = 0; i < gClientCount; ++i) {
+        ShengAdspChannel &c = gClients[i];
+        if (!c.glink || !c.glink->up) continue;
+        for (;;) {
+            IOLockLock(gClientLock);
+            if (!c.count) {IOLockUnlock(gClientLock); break;}
+            Message *m = &c.queue[c.head];
+            IOLockUnlock(gClientLock);
+            if (qcom_glink_send(&gGlink, c.glink, m->data, m->length) != QcomGlinkOk) break;
+            IOLockLock(gClientLock);
+            c.head = (c.head + 1) % kQueue;
+            c.count--;
+            IOLockUnlock(gClientLock);
+        }
+    }
+}
+void serviceDspGlink() {
+    if (!gGlinkStarted) return;
+    if (!gGlink.rx.data) {
+        uint32_t size = 0;
+        if (volatile uint8_t *rx = dspItem(kItemGlinkRx, &size)) qcom_glink_set_rx(&gGlink, rx, size);
+    }
+    qcom_glink_poll(&gGlink);
+    pumpSends();
+    uint32_t up = 0;
+    for (unsigned i = 0; i < gClientCount; ++i) if (gClients[i].glink && gClients[i].glink->up) up |= 1u << i;
+    native_adsp_stats[9] = (int32_t)gGlink.rx_messages;
+    native_adsp_stats[10] = (int32_t)gGlink.tx_messages;
+    native_adsp_stats[11] = (int32_t)(up | (uint32_t)gGlink.version_agreed << 14 | (uint32_t)gGlink.broken << 15);
+    native_adsp_stats[12] = (int32_t)gGlink.unknown_opens;
+    if (gGlink.unknown_opens && strncmp(native_adsp_text, "crash: ", 7)) note("open: ", gGlink.unknown_names);
+    if (gGlink.version_agreed && native_adsp_stats[0] >= DsReady && native_adsp_stats[0] < DsGlink) dspStage(DsGlink);
+    if (up && native_adsp_stats[0] >= DsGlink) dspStage(DsChannel);
+}
+void clientState(void *context, QcomGlinkChannel *, int up) {
+    ShengAdspChannel *c = static_cast<ShengAdspChannel *>(context);
+    if (c->client.state) c->client.state(c->context, up);
+}
+void clientReceive(void *context, QcomGlinkChannel *, const uint8_t *data, uint32_t length) {
+    ShengAdspChannel *c = static_cast<ShengAdspChannel *>(context);
+    if (c->client.receive) c->client.receive(c->context, data, length);
+}
+void applyClients() {
+    if (!gGlinkStarted || !gClientLock) return;
+    const QcomGlinkClient glue = {clientState, clientReceive};
+    IOLockLock(gClientLock);
+    for (unsigned i = 0; i < gClientCount; ++i) {
+        ShengAdspChannel &c = gClients[i];
+        if (!c.glink) c.glink = qcom_glink_channel(&gGlink, c.name, c.intent_size, c.intent_count, c.storage, &glue, &c, c.initiator);
+    }
+    IOLockUnlock(gClientLock);
+}
+
+int openImage(Image &image, const char *path) {
+    bzero(&image, sizeof image);
+    int rc = sheng_fw_open(path, &image.file, &image.size);
+    if (rc) {image.file = nullptr; return rc;}
+    rc = qcom_mdt_parse(&image.mdt, image.size, fileRead, image.file);
+    if (rc) {release(image); return 1000 - rc;}
+    return 0;
+}
+void shutdownDsp(bool dtb, bool adsp) {
+    if (adsp) scm(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasAdsp, 0, 0);
+    if (dtb) scm(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasDtb, 0, 0);
+}
+// Called after the IPCC lines, the AOSS link and the command DB are up (the WPSS needs the same three).
+bool dspStart() {
+    Image *pair = static_cast<Image *>(IOMallocData(2 * sizeof(Image)));
+    if (!pair) {dspFail(DsFirmware, -12); return false;}
+    Image &dtb = pair[0], &adsp = pair[1];
+    auto give = [&](bool ok) {release(dtb); release(adsp); IOFreeData(pair, 2 * sizeof(Image)); return ok;};
+    int rc = openImage(dtb, "modem:adsp_dtb");
+    if (rc) {note("fw: ", "adsp_dtb"); dspFail(DsFirmware, rc); IOFreeData(pair, 2 * sizeof(Image)); return false;}
+    if ((rc = openImage(adsp, "modem:adsp"))) {note("fw: ", "adsp"); dspFail(DsFirmware, rc); return give(false);}
+    native_adsp_stats[7] = (int32_t)(adsp.size >> 10);
+    dspStage(DsFirmware);
+    if (native_adsp_stats[3] > 0) {dspFail(DsFirmware, -114); return give(false);}  // running already: left alone
+
+    if (qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_APPS, kRemotePid, &gPart)) {dspFail(DsSmp2p, -2); return give(false);}
+    if (!lockedAlloc(gPart, kItemOut, QCOM_SMP2P_ITEM_BYTES)) {dspFail(DsSmp2p, -16); return give(false);}
+    qcom_smp2p_init_out(&gP2p, reinterpret_cast<volatile uint32_t *>(dspItem(kItemOut, nullptr)), 0, kRemotePid);
+    gStopEntry = qcom_smp2p_add_entry(&gP2p, "master-kernel");
+    dspStage(DsSmp2p);
+    kickSmp2p();
+    dspStage(DsDoorbells);
+
+    if (qcom_qmp_send(&gQmp, "{class: image, res: load_state, name: adsp, val: on}") < 0 ||
+        !waitUntil(1000, [] {return qcom_qmp_step(&gQmp) == QcomQmpOpen;})) {
+        qcom_qmp_abandon(&gQmp);
+        dspFail(DsLoadState, -60);
+        return give(false);
+    }
+    dspStage(DsLoadState);
+
+    uint32_t lcx = 0, lmx = 0;
+    if (qcom_cmd_db_find(gDb, kCmdDbSize, "lcx.lvl", &gLcx) || qcom_cmd_db_find(gDb, kCmdDbSize, "lmx.lvl", &gLmx) ||
+        qcom_rpmh_level_index(&gLcx, 0xffffffffu, &lcx) || qcom_rpmh_level_index(&gLmx, 0xffffffffu, &lmx)) {
+        dspFail(DsRails, -2);
+        return give(false);
+    }
+    if ((rc = vote(lcx, lmx))) {dspFail(DsRails, rc); return give(false);}
+    dspStage(DsRails);
+
+    if ((rc = authenticateHeader(dtb, kPasDtb, kDtbBase)) || (rc = loadSegments(dtb, kDtbBase, kDtbSize)) ||
+        (rc = scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasDtb, 0, 0)) ? 0 : -3)) {
+        dspFail(DsDtb, rc); vote(0, 0); return give(false);
+    }
+    dspStage(DsDtb);
+    if ((rc = authenticateHeader(adsp, kPasAdsp, kAdspBase)) || (rc = loadSegments(adsp, kAdspBase, kAdspSize))) {
+        dspFail(DsLoaded, rc); shutdownDsp(true, false); vote(0, 0); return give(false);
+    }
+    dspStage(DsLoaded);
+    const uint64_t began = mach_absolute_time();
+    if (!scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasAdsp, 0, 0))) {
+        dspFail(DsStarted, -3); shutdownDsp(true, false); vote(0, 0); return give(false);
+    }
+    dspStage(DsStarted);
+    const bool ready = waitUntil(5000, [] {return (gSlave & (kReady | kFatal)) != 0;});
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+    native_adsp_stats[8] = (int32_t)(ns / 1000000);
+    give(true);   // the metadata may go once the images are authenticated
+    if (!ready || (gSlave & kFatal)) {
+        readCrashReason();
+        dspFail(DsReady, ready ? -5 : -60);
+        shutdownDsp(true, true);
+        if (!gHandedOver) vote(0, 0);
+        return false;
+    }
+    dspStage(DsReady);
+    return true;
+}
+bool dspGlink() {
+    uint32_t size = 0;
+    if (!lockedAlloc(gPart, kItemGlinkDesc, 32) || !lockedAlloc(gPart, kItemGlinkTx, kGlinkFifo)) {dspFail(DsGlink, -16); return false;}
+    volatile uint8_t *desc = dspItem(kItemGlinkDesc, nullptr), *txf = dspItem(kItemGlinkTx, &size);
+    if (!desc || !txf) {dspFail(DsGlink, -2); return false;}
+    volatile uint32_t *d = reinterpret_cast<volatile uint32_t *>(desc);
+    // Descriptor words: our FIFO's tail and head, then the DSP's FIFO's tail and head.
+    const QcomGlinkFifo tx = {&d[1], &d[0], txf, size}, rx = {&d[3], &d[2], nullptr, 0};
+    qcom_glink_init(&gGlink, tx, rx, kickGlink, nullptr);
+    gGlinkStarted = true;
+    applyClients();
+    serviceDspGlink();
+    return true;
+}
+
 // ---- the thread ----
 bool attachIrqs() {
     unsigned poll = 0;
@@ -300,6 +607,10 @@ bool attachIrqs() {
     }
     amethyst_wpss_remote_stats[7] = gPoll;
     wr(gIpcc, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP));
+    if (gAdspMode >= 2) {
+        wr(gIpcc, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P));
+        wr(gIpcc, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP));
+    }
     return true;
 }
 
@@ -326,11 +637,18 @@ void remoteThread(void *, wait_result_t) {
     if (!readCmdDb()) {fail(StCmdDb, -12); return;}
     stage(StCmdDb);
 
+    if (gAdspMode) {
+        dspSurvey();
+        dspStage(DsSurveyed);
+        if (gAdspMode >= 2 && dspStart()) dspGlink();
+    }
     asteroids_wpss_run();  // WpssProbe.cpp: with wifi=2 or more, the WPSS and its GLINK edge; returns at once without it
     stage(StRunning);
     for (;;) {
+        bool sends = false;
+        for (unsigned i = 0; i < gClientCount; ++i) sends |= gClients[i].count != 0;
         const bool pending = asteroids_wpss_pending() != 0;
-        service(waitEvents(pending ? 1000 : 3600u * 1000u) | (pending ? kEvWpss : 0));
+        service(waitEvents(pending || sends ? 1000 : 3600u * 1000u) | (pending ? kEvWpss : 0) | (sends ? kEvSend : 0));
     }
 }
 }  // namespace
@@ -402,9 +720,54 @@ void wakeWpss() {wake(kEvWpss);}
 // Started once, from the touch snapshot's late round (as the old probe was): only with wifi=2 or more (WpssProbe.cpp's modes).
 extern "C" void amethyst_wpss_remote_start(void) {
     unsigned mode = 0;
-    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || mode < 2 || amethyst_wpss_remote_stats[0]) return;
+    PE_parse_boot_argn("wifi", &mode, sizeof mode);
+    PE_parse_boot_argn("adsp", &gAdspMode, sizeof gAdspMode);
+    if ((mode < 2 && !gAdspMode) || amethyst_wpss_remote_stats[0]) return;
+    if (gAdspMode >= 2) {
+        gClientLock = IOLockAlloc();
+        if (!gClientLock) gAdspMode = 1;
+        else sheng_qrtr_start();   // the router link registers before the DSP can open it
+    }
     stage(-100);   // claimed; the thread writes its own stage
     thread_t thread = nullptr;
     if (kernel_thread_start(remoteThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
     thread_deallocate(thread);
+}
+
+extern "C" ShengAdspChannel *sheng_adsp_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
+                                                const ShengAdspClient *client, void *context) {
+    if (!gClientLock || !name || !client || !intent_size || !intent_count || intent_count > QCOM_GLINK_MAX_LOCAL_INTENTS) return nullptr;
+    uint8_t *storage = static_cast<uint8_t *>(IOMallocData((vm_size_t)intent_size * intent_count));
+    Message *queue = static_cast<Message *>(IOMallocData(sizeof(Message) * kQueue));
+    IOLockLock(gClientLock);
+    ShengAdspChannel *c = gClientCount < kClients && storage && queue ? &gClients[gClientCount] : nullptr;
+    if (c) {
+        bzero(c, sizeof *c);
+        strlcpy(c->name, name, sizeof c->name);
+        c->intent_size = intent_size; c->intent_count = intent_count; c->initiator = initiator;
+        c->client = *client; c->context = context; c->storage = storage; c->queue = queue;
+        __atomic_store_n(&gClientCount, gClientCount + 1, __ATOMIC_RELEASE);
+    }
+    IOLockUnlock(gClientLock);
+    if (!c) {
+        if (storage) IOFreeData(storage, (vm_size_t)intent_size * intent_count);
+        if (queue) IOFreeData(queue, sizeof(Message) * kQueue);
+        return nullptr;
+    }
+    wake(kEvSend);
+    return c;
+}
+
+extern "C" int sheng_adsp_send(ShengAdspChannel *c, const void *data, uint32_t length) {
+    if (!c || !data || !length) return -2;
+    if (length > SHENG_ADSP_MAX_MESSAGE) return -1;
+    IOLockLock(gClientLock);
+    if (c->count == kQueue) {IOLockUnlock(gClientLock); return -1;}
+    Message &m = c->queue[(c->head + c->count) % kQueue];
+    memcpy(m.data, data, length);
+    m.length = length;
+    c->count++;
+    IOLockUnlock(gClientLock);
+    wake(kEvSend);
+    return 0;
 }

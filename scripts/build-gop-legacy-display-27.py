@@ -540,7 +540,15 @@ llvm_wifi = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
 run([llvm_wifi / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp',
      OUT / 'WifiNet.o', OUT / 'WifiNet.late.o'])
 touch_objects.append(OUT / 'WifiNet.late.o')
-for stem in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomSmem', 'QcomSmp2p', 'ActivityRecorder'):
+# The audio DSP's battery manager (adsp=2; asteroids 1913e0d): the router's service locator (ShengQrtr.c), the PMIC GLINK client
+# (ShengBattmgr.c), the probe (BatteryProbe.cpp) and the IOPMPowerSource (ShengBattery.cpp, registered under the kext lock by the probe).
+compile_cpp(WIFI_KIT / 'BatteryProbe.cpp', OUT / 'BatteryProbe.o', wifi_flags + touch_cpp_kept)
+touch_objects.append(OUT / 'BatteryProbe.o')
+compile_cpp(WIFI_KIT / 'ShengBattery.cpp', OUT / 'ShengBattery.o', wifi_flags + touch_cpp_kept)
+run([llvm_wifi / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_ShengBattery.cpp',
+     OUT / 'ShengBattery.o', OUT / 'ShengBattery.late.o'])
+touch_objects.append(OUT / 'ShengBattery.late.o')
+for stem in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomSmem', 'QcomSmp2p', 'ActivityRecorder', 'ShengQrtr', 'ShengBattmgr'):
     compile_c(WIFI_KIT / (stem + '.c'), OUT / (stem + '.o'), wifi_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
 compile_c(WIFI_KIT / 'AsteroidsWifiFiles.c', OUT / 'AsteroidsWifiFiles.bsd.o', wifi_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))

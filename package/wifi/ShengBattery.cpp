@@ -136,6 +136,10 @@ class ShengBattery : public IOPMPowerSource {
         if (s.cycles > 0) setCycleCount((unsigned)s.cycles);
         setTimeRemaining(s.charging ? (s.time_to_full_min >= 0 ? s.time_to_full_min : 0xffff)
                                     : (s.time_to_empty_min >= 0 ? s.time_to_empty_min : 0xffff));
+        // amethyst: powerd on iOS takes "plugged in" from AppleRawExternalConnected (kIOPMPSRawExternalConnectedKey), not
+        // ExternalConnected, and while it reads false it never lets the percentage rise (kernelPowerSourcesDidChange): gpu41c showed
+        // the boot percentage all along while charging 51 -> 62 %.
+        flag("AppleRawExternalConnected", s.external);
         flag("FullyCharged", s.fully_charged);
         number("InstantAmperage", s.current_ma);
         if (s.temperature_valid) number("Temperature", s.temperature);

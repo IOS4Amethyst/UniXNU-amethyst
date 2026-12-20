@@ -9,33 +9,37 @@
  * 4, input current limit 5, type 6, adapter type 7. Opcode 0x50 is OEM_GET_LOG_BUFFER on this firmware, not sheng's board properties, so
  * sheng's board fields (fuel gauges, authentication, PD, input suspend, adapter watts) are left out: opcode 0 marks a field this board
  * does not have, and the request cycle skips it. With one fuel gauge, the charge comes from capacity (property 4). */
+/* amethyst (gpu41c log): the Redmi's ADSP firmware numbers battery properties as sheng's Xiaomi board does, one more after 11 than the
+ * common list. With the common list, 12 read 2000000 (the charge current, 2 A) as the temperature and 15 read 2882000 (the charge
+ * counter, uAh) as the cycle count. So: charge current 12, temperature 13, charge counter 15, cycles 16, design 17, full 18, time to full
+ * 20, time to empty 21. The board opcode (0x50) fields stay off until they are checked on this firmware. */
 static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmStatus] = {SHENG_BATTMGR_OP_BATTERY_GET, 0, 0},
     [BmPresent] = {SHENG_BATTMGR_OP_BATTERY_GET, 2, 0},
     [BmCapacity] = {SHENG_BATTMGR_OP_BATTERY_GET, 4, 0},
     [BmVoltage] = {SHENG_BATTMGR_OP_BATTERY_GET, 7, 0},
     [BmCurrent] = {SHENG_BATTMGR_OP_BATTERY_GET, 9, 0},
-    [BmTemperature] = {SHENG_BATTMGR_OP_BATTERY_GET, 12, 0},
-    [BmCharge] = {SHENG_BATTMGR_OP_BATTERY_GET, 14, 0},
+    [BmTemperature] = {SHENG_BATTMGR_OP_BATTERY_GET, 13, 0},
+    [BmCharge] = {SHENG_BATTMGR_OP_BATTERY_GET, 15, 0},
     [BmUsbOnline] = {SHENG_BATTMGR_OP_USB_GET, 0, 0},
     [BmUsbType] = {SHENG_BATTMGR_OP_USB_GET, 6, 0},
     [BmUsbVoltage] = {SHENG_BATTMGR_OP_USB_GET, 1, 0},
     [BmUsbCurrent] = {SHENG_BATTMGR_OP_USB_GET, 3, 0},
-    [BmTimeToEmpty] = {SHENG_BATTMGR_OP_BATTERY_GET, 20, 0},
-    [BmTimeToFull] = {SHENG_BATTMGR_OP_BATTERY_GET, 19, 0},
+    [BmTimeToEmpty] = {SHENG_BATTMGR_OP_BATTERY_GET, 21, 0},
+    [BmTimeToFull] = {SHENG_BATTMGR_OP_BATTERY_GET, 20, 0},
     [BmGauge1Remaining] = {0, 0, 0},
     [BmGauge1Full] = {0, 0, 0},
     [BmGauge2Remaining] = {0, 0, 0},
     [BmGauge2Full] = {0, 0, 0},
-    [BmFull] = {SHENG_BATTMGR_OP_BATTERY_GET, 17, 1},
-    [BmDesign] = {SHENG_BATTMGR_OP_BATTERY_GET, 16, 1},
-    [BmCycles] = {SHENG_BATTMGR_OP_BATTERY_GET, 15, 1},
+    [BmFull] = {SHENG_BATTMGR_OP_BATTERY_GET, 18, 1},
+    [BmDesign] = {SHENG_BATTMGR_OP_BATTERY_GET, 17, 1},
+    [BmCycles] = {SHENG_BATTMGR_OP_BATTERY_GET, 16, 1},
     [BmUsbAdapter] = {SHENG_BATTMGR_OP_USB_GET, 7, 0},
     [BmUsbLimit] = {SHENG_BATTMGR_OP_USB_GET, 5, 0},
     [BmUsbMax] = {SHENG_BATTMGR_OP_USB_GET, 4, 0},
     [BmChargeType] = {SHENG_BATTMGR_OP_BATTERY_GET, 3, 0},
     [BmThermalLevel] = {SHENG_BATTMGR_OP_BATTERY_GET, 10, 0},
-    [BmChargeCurrent] = {0, 0, 0},
+    [BmChargeCurrent] = {SHENG_BATTMGR_OP_BATTERY_GET, 12, 0},
     [BmRealType] = {0, 0, 0},
     [BmPowerMax] = {0, 0, 0},
     [BmPdVerified] = {0, 0, 0},

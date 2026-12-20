@@ -99,8 +99,8 @@ DoNotUseSEP = 1
 
 
 ["adt"."product"."u32"]
-# 1320x2868 pixels, 440x956 points at @3x.
-"artwork-device-subtype" = 2868
+# amethyst panel 1220x2712 (406.67x904 pt) is laid out as 2622 (iPhone 16 Pro, 402x874 pt), not D94 2868 (440x956 pt).
+"artwork-device-subtype" = 2622
 "artwork-scale-factor" = 3
 # amethyst panel, not D94: bottom of the hole-punch cutout in pixels (Android config_mainBuiltInDisplayCutout
 # "M 0,0 H -33 V 104 H 33 V 0 H 0 Z"); D94's island ends at 144.

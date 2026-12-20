@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host check of the typing behaviour of package/touch/GoodixBerlinDiff.h (build with -I package/touch; scripts/test-goodix-typing.py
+// Host check of the typing behaviour of package/touch/GoodixBerlinDiff.h (build with -I package/touch; scripts/test-touch-typing.py
 // does that). Finger shapes as in scripts/log/check-goodix-diff.c: a 3x3 blob, centre about -1300, ring at half depth.
 //  - a tap ends after tune.tapRelease weak frames, a swipe after tune.release;
 //  - rollover: a second finger on a tap, far enough away and a separate blob, ends the tap and becomes its own press after

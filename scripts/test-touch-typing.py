@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Host checks of the iOS 27 touch detector (package/touch/GoodixBerlinDiff.h): the general detector check
-(scripts/log/check-goodix-diff.c) and the typing check (scripts/check-goodix-typing.c), both built against package/touch.
+(scripts/log/check-goodix-diff.c) and the typing check (scripts/touch-typing-check.c), both built against package/touch.
 
 check-goodix-diff.c is copied into a temporary directory first: a quoted include searches the source file's own directory
 before -I, so building it in place would test the older copy in scripts/log instead."""
@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOUCH = ROOT / 'package/touch'
-CHECKS = (ROOT / 'scripts/log/check-goodix-diff.c', ROOT / 'scripts/check-goodix-typing.c')
+CHECKS = (ROOT / 'scripts/log/check-goodix-diff.c', ROOT / 'scripts/touch-typing-check.c')
 
 
 def main() -> int:

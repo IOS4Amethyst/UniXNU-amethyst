@@ -24,10 +24,13 @@ binding, = [x for x in scope['f']['functions'] if x['original'] == '0xfffffff00a
 assert binding['native_symbol'] == '_absolutetime_to_microtime'
 additions = json.loads((root / 'scripts/d94-reviewed-additions.json').read_text())
 assert additions['inputs']['kernelcache_sha256'] == profile['kernel']['prelink']['kernelcache_sha256']
-for name in ('ios27-kernel.yml', 'ios27-root-policies.yml'):
-    text = (root / '.github/workflows' / name).read_text()
-    assert 'options: [d94ap]' in text and 'default: d94ap' in text
-    assert 'OS_PROFILE: ios-27.0.1-24A446-d94ap' in text
+text = (root / '.github/workflows/ios27-kernel.yml').read_text()
+assert 'options: [d94ap]' in text and 'default: d94ap' in text
+assert 'OS_PROFILE: ios-27.0.1-24A446-d94ap' in text
+# The root-policy workflow also offers the parked 24B156 (v54ap) donor; D94 stays the default.
+text = (root / '.github/workflows/ios27-root-policies.yml').read_text()
+assert 'options: [d94ap, v54ap]' in text and 'default: d94ap' in text
+assert "OS_PROFILE: ${{ inputs.donor == 'v54ap' && 'ios-27.2.1-24B156-v54ap' || 'ios-27.0.1-24A446-d94ap' }}" in text
 seed = (root / '.github/workflows/ios27-data-seed.yml').read_text()
 assert "product='iPhone17,2'" in seed and "'--gib', '3'" in seed
 assert 'set-ram-data-role.py' in seed and "assert report['bytes'] == 2 * 1024**3" in seed

@@ -146,7 +146,7 @@ int main(void) {
         fill(10640); for (unsigned f = 0; f < 5; ++f) goodix_diff_frame(&s, grid);
         unsigned before = s.presses;
         for (unsigned c = 30; c >= 10; --c) { fill(10640); blob(9, c, -1300); goodix_diff_frame(&s, grid); }
-        for (unsigned f = 0; f < 600; ++f) goodix_diff_frame(&s, grid);   // held 600 frames at the new spot
+        for (unsigned f = 0; f < GoodixDiffStuckFrames - 100; ++f) goodix_diff_frame(&s, grid);   // held at the new spot, short of stuck
         CHECK(s.pressed && s.presses == before + 1 && s.live.index == 9 * C + 10);
         fill(10640); blob(9, 10, -250); goodix_diff_frame(&s, grid);       // one weak frame mid-press:
         CHECK(s.pressed && s.live.index == 9 * C + 10);                    // still down, position kept

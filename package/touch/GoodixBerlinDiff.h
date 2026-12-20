@@ -63,14 +63,32 @@ enum {
                                     // a press never starts deeper than this
     GoodixDiffNoiseNodes = 40,      // a fingertip is ~9 nodes at or below -release, a flat thumb ~20: more is panel noise
     GoodixDiffRelearnFrames = 90,   // that many noisy frames in a row with no press: the baseline is taken again
+    GoodixDiffTapReleaseFrames = 2, // a press still inside its slop (a tap, a key) ends after this many weak frames; a moving
+                                    // press keeps GoodixDiffReleaseFrames. iOS commits a keyboard key on lift, so the lift
+                                    // debounce is added to every keystroke
+    GoodixDiffRollApart = 4,        // a second finger this many nodes (Chebyshev) or more from a tap's own finger, with a
+                                    // shallower node half-way between them, is a second contact, not the first one sliding
     GoodixDiffSupport = 150,        // adjacent-line neighbour depth that backs a dip (an edge
                                     // tap in V20: -1124 on the edge line, -200..-245 next to it)
+};
+
+// Tunables (goodix_diff_reset sets the defaults; AmethystTouchEvents.cpp reads boot arguments over them).
+struct GoodixDiffTuning {
+    unsigned hold;          // frames at or below -GoodixDiffPress that start a press (GoodixDiffHold)
+    unsigned release;       // weak frames that end a moving press (GoodixDiffReleaseFrames)
+    unsigned tapRelease;    // weak frames that end a press still inside its slop (GoodixDiffTapReleaseFrames)
+    unsigned rollover;      // 1: a second finger on a tap ends the tap and starts its own press (typing with two thumbs)
 };
 
 struct GoodixDiffPress { uint16_t index; int16_t value; uint16_t row16, col16; };
 struct GoodixDiffState {
     unsigned nodes, rows, cols, learned, frames, active, presses, candidate, held, stuck, isolated, weak, shorts;
     unsigned noisy, toodeep, relearn, noisyRun;    // iOS 27 b31: frames refused as noise / too deep, baseline retakes
+    struct GoodixDiffTuning tune;
+    // Rollover (typing): a second finger seen while a tap is down. rollAt is its deepest node, rollFrames how many frames in a
+    // row it has been finger-deep; ghost is the node of a tap that a rollover ended while its finger was still down, kept out
+    // of every search until that finger lifts so it neither restarts nor pulls the new press back.
+    unsigned rollAt, rollFrames, rollovers, ghost, ghostActive;
     int32_t sum[GoodixDiffMaxNodes];
     int32_t base[GoodixDiffMaxNodes];
     int32_t d[GoodixDiffMaxNodes];              // this frame's difference, line shift removed
@@ -86,6 +104,8 @@ struct GoodixDiffState {
 
 static inline void goodix_diff_reset(struct GoodixDiffState *s, unsigned rows, unsigned cols) {
     memset(s, 0, sizeof *s);
+    s->tune.hold = GoodixDiffHold; s->tune.release = GoodixDiffReleaseFrames;
+    s->tune.tapRelease = GoodixDiffTapReleaseFrames; s->tune.rollover = 1;
     if (rows * cols <= GoodixDiffMaxNodes) { s->rows = rows; s->cols = cols; s->nodes = rows * cols; }
 }
 static inline int16_t goodix_grid_value(const uint8_t *grid, unsigned i) {
@@ -156,6 +176,45 @@ static inline int goodix_diff_supported(const struct GoodixDiffState *s, const u
     return 0;
 }
 
+// Chebyshev distance in nodes between two grid indices.
+static inline int goodix_diff_apart(const struct GoodixDiffState *s, unsigned a, unsigned b) {
+    const int dr = (int)(a / s->cols) - (int)(b / s->cols), dc = (int)(a % s->cols) - (int)(b % s->cols);
+    const int ar = dr < 0 ? -dr : dr, ac = dc < 0 ? -dc : dc;
+    return ar > ac ? ar : ac;
+}
+// A node under the finger of a tap that a rollover ended (still down): no search takes it.
+static inline int goodix_diff_ghosted(const struct GoodixDiffState *s, unsigned i) {
+    return s->ghostActive && goodix_diff_apart(s, i, s->ghost) <= GoodixDiffStep;
+}
+// The ghost follows its finger (deepest node within GoodixDiffStep) and ends once nothing there is at or below -release.
+static inline void goodix_diff_ghost_track(struct GoodixDiffState *s) {
+    if (!s->ghostActive) return;
+    int32_t deepest = 0; unsigned deepestAt = s->ghost;
+    for (unsigned i = 0; i < s->nodes; ++i)
+        if (goodix_diff_apart(s, i, s->ghost) <= GoodixDiffStep && s->d[i] < deepest) { deepest = s->d[i]; deepestAt = i; }
+    if (deepest > -GoodixDiffRelease) s->ghostActive = 0;
+    else s->ghost = deepestAt;
+}
+// Typing with two thumbs: the next key goes down before the last one is up. With one contact, the old detector either let the
+// press jump to the new finger (iOS saw the first key slide onto the second and typed one letter) or ignored it until the first
+// lifted (a short second tap was lost). While a press is still a tap, a second finger-deep, supported dip at least
+// GoodixDiffRollApart nodes from it, with a shallower node half-way between (two blobs, not one wide thumb), is tracked; after
+// tune.hold frames it ends the tap and becomes a press of its own. Returns its node, or s->nodes when there is none.
+static inline unsigned goodix_diff_second(const struct GoodixDiffState *s, const uint8_t *grid) {
+    const unsigned own = s->live.index;
+    int32_t best = 0; unsigned bestAt = s->nodes;
+    for (unsigned i = 0; i < s->nodes; ++i) {
+        const int32_t d = s->d[i];
+        if (d > -GoodixDiffPress || d >= best || d < -GoodixDiffMaxDepth) continue;
+        if (goodix_diff_apart(s, i, own) < GoodixDiffRollApart || goodix_diff_ghosted(s, i)) continue;
+        if (!goodix_diff_supported(s, grid, i)) continue;
+        const unsigned mr = (i / s->cols + own / s->cols) / 2, mc = (i % s->cols + own % s->cols) / 2;
+        if (s->d[mr * s->cols + mc] <= -GoodixDiffPress) continue;   // one blob from here to there
+        best = d; bestAt = i;
+    }
+    return bestAt;
+}
+
 // Returns 1 when this frame started a new press.
 static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *grid) {
     if (!s->nodes || !grid) return 0;
@@ -167,10 +226,12 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
         return 0;
     }
     goodix_diff_compute(s, grid);
+    goodix_diff_ghost_track(s);
     int32_t low = 0; unsigned at = 0, lone = 0, deep = 0;
     for (unsigned i = 0; i < s->nodes; ++i) {
         int32_t d = goodix_diff_at(s, grid, i);
         if (d <= -GoodixDiffRelease) ++deep;
+        if (goodix_diff_ghosted(s, i)) continue;
         if (d < low && d <= -GoodixDiffRelease && !goodix_diff_supported(s, grid, i)) {
             lone = 1;                                       // lone dip: not a finger
             continue;
@@ -194,12 +255,23 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
     } else s->noisyRun = 0;
     // While pressed, only the finger's own neighbourhood counts: the deepest supported node within
     // GoodixDiffFollow of the live position. A far dip neither moves the press nor keeps it alive.
+    // A second finger on a tap (rollover): tracked here, and kept out of the tap's own search below so it cannot pull the tap.
+    if (s->pressed && s->tune.rollover && !s->moving && !noisy) {
+        const unsigned second = goodix_diff_second(s, grid);
+        if (second == s->nodes) s->rollFrames = 0;
+        else {
+            s->rollFrames = s->rollFrames && goodix_diff_apart(s, second, s->rollAt) <= GoodixDiffStep ? s->rollFrames + 1 : 1;
+            s->rollAt = second;
+        }
+    } else s->rollFrames = 0;
     if (s->pressed) {
         const int lr = (int)(s->live.index / s->cols), lc = (int)(s->live.index % s->cols);
         int32_t near = 0; unsigned nearAt = s->live.index;
         for (unsigned i = 0; i < s->nodes; ++i) {
             const int r = (int)(i / s->cols), c = (int)(i % s->cols);
             if (r < lr - GoodixDiffFollow || r > lr + GoodixDiffFollow || c < lc - GoodixDiffFollow || c > lc + GoodixDiffFollow) continue;
+            if (goodix_diff_ghosted(s, i)) continue;
+            if (s->rollFrames && goodix_diff_apart(s, i, s->rollAt) <= GoodixDiffStep) continue;
             int32_t d = goodix_diff_at(s, grid, i);
             if (d < near && d <= -GoodixDiffRelease && !goodix_diff_supported(s, grid, i)) continue;
             // Farther than GoodixDiffStep a node must be finger-deep: a lifting finger fades, and the
@@ -211,17 +283,30 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
         low = near < INT16_MIN ? INT16_MIN : near; at = nearAt;
     }
     int started = 0;
-    if (!s->pressed) {
+    if (s->pressed && s->rollFrames >= s->tune.hold) {
+        // Rollover: the tap ends here (its key commits) and the second finger is the new press, in the same frame, so iOS gets
+        // one report with the new contact down and the old one up. A finger still on the old spot becomes the ghost.
+        if (low <= -GoodixDiffRelease) { s->ghost = at; s->ghostActive = 1; }
+        if (s->held < GoodixDiffShort) ++s->shorts;
+        at = s->rollAt; low = s->d[at] < INT16_MIN ? INT16_MIN : s->d[at];
+        s->pressed = 1; started = 1; ++s->presses; ++s->rollovers;
+        s->candidate = 0; s->weak = 0; s->held = 0; s->rollFrames = 0;
+        s->current.index = (uint16_t)at; s->current.value = (int16_t)low;
+        goodix_diff_centroid(s, grid, at, &s->current);
+    } else if (!s->pressed) {
         s->candidate = !noisy && low <= -GoodixDiffPress ? s->candidate + 1 : 0;
-        if (s->candidate >= GoodixDiffHold) {
+        if (s->candidate >= s->tune.hold) {
             s->pressed = 1; started = 1; ++s->presses; s->candidate = 0;
             s->current.index = (uint16_t)at; s->current.value = (int16_t)low;
             goodix_diff_centroid(s, grid, at, &s->current);
         }
     } else if (low > -GoodixDiffRelease) {
-        if (++s->weak >= GoodixDiffReleaseFrames) {       // debounced: a moving finger dips briefly
+        // Debounced: a moving finger dips briefly. A tap (still inside its slop) needs fewer weak frames: iOS types a key on lift.
+        if (++s->weak >= (s->moving ? s->tune.release : s->tune.tapRelease)) {
             if (s->held < GoodixDiffShort) ++s->shorts;
             s->pressed = 0; s->weak = 0;
+            // A second finger already down when the tap lifted keeps the frames it has been seen for.
+            if (s->rollFrames) { s->candidate = s->rollFrames; s->rollFrames = 0; }
         }
     } else if (s->weak = 0, low < s->current.value) {
         s->current.index = (uint16_t)at; s->current.value = (int16_t)low;

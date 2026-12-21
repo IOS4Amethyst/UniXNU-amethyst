@@ -196,6 +196,7 @@ extern volatile int32_t native_mic_capture[8] __attribute__((weak_import));
 extern const ShengAudioDiag *sheng_audio_diag(void) __attribute__((weak_import));
 extern volatile uint64_t native_audio_pa __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_ioa2[8] __attribute__((weak_import));
+extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
@@ -1595,6 +1596,17 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                native_charger_stats[15]);
       at = put(out, at, cap, row, sizeof row);
     }
+  }
+  // Vibration motor (audio/AmethystHapticsProbe.cpp, amethyst-haptics=1 with amethyst-audio publishing): stage (70 ready; negative: the
+  // failing step), part (1 AW8697, 2 AW86927, 3 SIH6887) and its id, library bytes in the part's RAM (-10 no aw8697_haptic.bin in the
+  // add-on, -11 bad checksum, -3/-4 upload or read-back failed), loops started, envelope samples, last gain, bus failures << 16 |
+  // standby timeouts.
+  if (&amethyst_haptics_stats && amethyst_haptics_stats[0]) {
+    char row[160];
+    snprintf(row, sizeof row, "[haptics] st=%d part=%d id=%x ram=%d plays=%d samples=%d gain=%d fail=%x",
+             amethyst_haptics_stats[0], amethyst_haptics_stats[1], amethyst_haptics_stats[2], amethyst_haptics_stats[3],
+             amethyst_haptics_stats[4], amethyst_haptics_stats[5], amethyst_haptics_stats[6], amethyst_haptics_stats[7]);
+    at = put(out, at, cap, row, sizeof row);
   }
   // Speaker playback (audio/AmethystAudioProbe.cpp, amethyst-audio=3): stage (60 serving; negative: the failing step), last DSP status,
   // DSP answers, buffer map handle, periods sent and returned, amplifiers identified / powered / failed (bit per amplifier), SMMU result,

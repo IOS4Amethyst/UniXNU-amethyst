@@ -611,10 +611,13 @@ audio_flags = ('-I', str(AUDIO_KIT), '-I', str(WIFI_KIT), '-I', str(TOUCH), '-I'
 compile_cpp(AUDIO_KIT / 'AmethystAudioProbe.cpp', OUT / 'AmethystAudioProbe.o', audio_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
 touch_objects += [IOA2_OUT / 'NativeIOA2Core.o', IOA2_OUT / 'NativeIOA2Audio.late.o', IOA2_OUT / 'IOAudio2Bindings-d94.o',
                   OUT / 'AmethystAudioProbe.o']
-for stem in ('GeniI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps'):
+# The vibration motor (amethyst-haptics; AmethystHapticsProbe.cpp): the Actuator's operations for the AW8697 / AW86927 / SIH6887.
+compile_cpp(AUDIO_KIT / 'AmethystHapticsProbe.cpp', OUT / 'AmethystHapticsProbe.o', audio_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
+touch_objects.append(OUT / 'AmethystHapticsProbe.o')
+for stem in ('GeniI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps', 'AmethystHaptics'):
     compile_c(AUDIO_KIT / (stem + '.c'), OUT / (stem + '.o'), audio_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
-print('Audio: NativeIOA2Audio bound to the D94 IOAudio2Family, speaker path built')
+print('Audio: NativeIOA2Audio bound to the D94 IOAudio2Family, speaker path and haptics built')
 # AmethystBacklight registers under the kext lock (AmethystPanel.cpp OSKextRegisterBoardClasses) and runs its globalized initializer there.
 backlight_late = OUT / 'AmethystBacklight.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystBacklight.cpp',
@@ -638,7 +641,8 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
 sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
             ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h', ROOT / 'drivers/GopFramebuffer/NativeGpuTrace.h', source,
-           ROOT / 'scripts' / ABI_PATH.name, AUDIO_KIT / 'AmethystAudioProbe.cpp', AUDIO_KIT / 'AmethystAmps.c']
+           ROOT / 'scripts' / ABI_PATH.name, AUDIO_KIT / 'AmethystAudioProbe.cpp', AUDIO_KIT / 'AmethystAmps.c',
+           AUDIO_KIT / 'AmethystHapticsProbe.cpp', AUDIO_KIT / 'AmethystHaptics.c']
 (OUT / 'build-report.json').write_text(json.dumps(dict(
     source_sha256={str(p.relative_to(ROOT)): sha(p) for p in sources}, generated_abi_sha256=sha(OUT / 'OriginalLegacyFramebufferABI.h'),
     kernelcache_sha256=abi['kernelcache_sha256'], compiled_object_sha256=sha(obj), archive_sha256=sha(archive),

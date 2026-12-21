@@ -77,8 +77,9 @@ int amp_identify(const AmpBus *bus, Amp *amp)
     amp->family = AmpNone;
     amp->aw = 0;
     amp->error = AmpOk;
-    if (rd(bus, amp, AW_REG_ID, &id)) return AmpErrBus;
-    for (unsigned i = 0; i < sizeof amp_aw_variants / sizeof *amp_aw_variants; ++i) {
+    /* aw882xx_i2c_probe: a failed Awinic ID read still goes on to the FS1945 ID read (stock order). */
+    const int awFailed = rd(bus, amp, AW_REG_ID, &id);
+    for (unsigned i = 0; !awFailed && i < sizeof amp_aw_variants / sizeof *amp_aw_variants; ++i) {
         if (amp_aw_variants[i].id == id) {amp->family = AmpAw882xx; amp->id = id; amp->aw = &amp_aw_variants[i]; return AmpOk;}
     }
     if (rd(bus, amp, FS_REG_CHIPID, &id)) return AmpErrBus;

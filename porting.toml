@@ -266,6 +266,7 @@ procedure = [
 ]
 findings = [
   "build-gop-legacy-display-27.py, which builds the board objects of the iOS 27 kernel, also builds the audio objects: NativeIOA2Audio with D94 bindings from gen-ioa2-bindings-d94.py, and package/audio (the audio area).",
+  "It also builds the vibration motor's objects (package/audio/AmethystHaptics.c and AmethystHapticsProbe.cpp, the audio area) into the same archive; the audio driver finds them through the weak amethyst_haptics_ops.",
   "The D94 display reaches the UI with the board backlight and GPU copy presenter; physical cadence remains unverified. The swap timeline reports an unobserved offer as missing rather than substituting retirement time.",
   "NativeLegacyDisplay rejects pipeline-disabled swaps and keeps accepted requests in its tracking table.",
   "validateSwap accepts plain BGRA or one-plane &BGA only; Apple-compressed two-plane framebuffers are refused, so the Data seed disables CA framebuffer compression.",
@@ -538,6 +539,7 @@ paths = [
   "scripts/*adsp*",
   "scripts/*audio*",
   "scripts/*gpr*",
+  "scripts/*haptics*",
   "scripts/*ioa2*",
   "scripts/log/ShengAudioAbi.h",
 ]
@@ -546,13 +548,17 @@ inputs = [
   "Speakers: two smart amplifiers on QUPv3 SE12 (0x894000, gpio55/56), top 0x34 (reset gpio54, earpiece switch gpio35) and bottom 0x35 (reset gpio146, an eGPIO), fed by the senary port on the LPASS LPI pins gpio10-13 (stock dtbo amethyst-audio-amp.dtsi, amethyst-audio-codec.dtsi). Xiaomi fits Awinic AW882xx or FourSemi FS1945 parts (aw882xx_dlkm probes both).",
   "FS1945 parts need the phone's /vendor/firmware/fs19xx.fsm in the GPU add-on (scripts/bringup-24A446/addon-trustcache.py addfiles).",
   "breezeczz/NativeIOA2Audio b96ef3d (BSD-2-Clause-Patent), vendored in drivers/NativeIOA2Audio.",
+  "Vibration motor: one part on QUPv3 SE7 (wrapper 1 SE0, 0x880000, gpio32/33), reset gpio125, interrupt gpio124 (stock dtbo amethyst-haptics.dtsi): Awinic AW8697 or AW86927 at 0x5A, or SI SIH6887 at 0x6B. Its waveform library is the phone's /vendor/firmware/aw8697_haptic.bin, which must be in the GPU add-on (addon-trustcache.py addfiles).",
 ]
 configuration = [
   "amethyst-audio bits: 1 publishes the NativeIOA2Audio endpoints (silent alone), 2 plays the Speaker through the DSP and amplifiers (needs adsp=2), 4 plays a 750 Hz tone at boot. 0 or absent: nothing runs.",
+  "amethyst-haptics: 1 offers the Actuator endpoint to NativeIOA2Audio (so amethyst-audio must publish: any of 1, 3, 7), 3 also buzzes 200 ms at half strength once the motor is up (package/audio/AmethystHapticsProbe.cpp).",
   "amethyst-audio-bus picks the port (0: I2S 2 x 32 bits on data line 0 for AW882xx parts, TDM 4 x 16-bit slots for FS19xx parts); amethyst-audio-atten (default 6 dB), amethyst-audio-fs-vol, amethyst-audio-lag, amethyst-audio-prm, amethyst-audio-pa, amethyst-audio-tone-ms and -tone-atten tune it (package/audio/AmethystAudioProbe.cpp).",
 ]
 procedure = [
   "Boot with adsp=2 amethyst-audio=7 and read the [adsp], [audio], [amps] and [audio-ioa2] rows: stage 60 is serving, amps= the parts found, [amps] family << 16 | id per part, [audio-ioa2] pub=1 when the endpoints are published.",
+  "For the motor, boot with amethyst-audio=1 amethyst-haptics=3 (aw8697_haptic.bin in the add-on) and read [haptics]: st=70 is ready, part= 1 AW8697, 2 AW86927, 3 SIH6887, ram= the library bytes in the part, plays= and samples= grow when iOS vibrates.",
+  "Run python3 scripts/check-amethyst-haptics-host.py (and --kernel <android_kernel_xiaomi_sm7635> for the register addresses) after changing AmethystHaptics.c.",
   "Run python3 scripts/check-amethyst-audio-host.py (and --modules <android_kernel_xiaomi_sm7635-modules> for the AW register table) and python3 scripts/test-ioa2-bindings-d94.py after changing the amplifier code, the AudioReach packets or the bindings generator.",
 ]
 findings = [
@@ -560,6 +566,7 @@ findings = [
   "The stock machine driver links the amplifiers to the senary back ends, MI2S-LPAIF_WSA-RX-PRIMARY and TDM-LPAIF_WSA-RX-PRIMARY (4 slots, 32-bit or 16-bit for FS19xx; asoc/pineapple.c, msm_common.c): in AudioReach that is LPAIF type 2 (WSA), interface 0. The PRM bit clocks are CLOCK_ID_SEN_MI2S_IBIT 0x10b and CLOCK_ID_SEN_TDM_IBIT 0x20b (TDM attribute 4, invert couple no).",
   "AW882xx parts (ids 0x1852, 0x2013, 0x2032, 0x2055, 0x2071, 0x2113) reset to 48 kHz, 64 fs, 32-bit I2S; the probe sets only the channel and runs the stock start order without the vendor's register container (aw882xx_acf.bin), so there is no speaker protection tuning; amethyst-audio-atten keeps 6 dB of headroom by default.",
   "FS1945 parts answer 0x2900 at register 0x03. Their register tables come only from the vendor preset (fs19xx.fsm); the probe validates its CRC-16/ARC and writes the common and music tables for the part's address, as fs19xx_reg_init does.",
+  "The three motor drivers share one library (aw8697_haptic.bin: checksum, RAM base, image) and one effect numbering: vib_effect_id_boundary is 10 on every node, and a timed or constant vibration loops wave 11 in RAM loop mode with the boost bypassed (aw8697_haptic_play_effect_seq, aw86927_haptic_play_effect_seq, si_haptic haptic.c). AmethystHaptics.c plays iOS's Actuator envelope that way, its gain (0..0x80 on all three parts) following the envelope.",
   "Not run on hardware: the senary port settings, the amplifier start sequences and the D94 bindings are checked on the host only.",
 ]
 completion = [
@@ -568,9 +575,11 @@ completion = [
 limits = [
   "Untested on the phone. Speaker only: no earpiece (Receiver), microphone or headphone route.",
   "AW882xx parts run without the vendor's tuning container.",
+  "Haptics: one long wave with a gain envelope, no short effects (waves 1-10), no RTP streaming, no f0 calibration (the parts keep their efuse trim) and no battery-voltage gain compensation.",
 ]
 next_action = [
   "Boot adsp=2 amethyst-audio=7 and read the [audio], [amps] and [audio-ioa2] rows; if the tone is silent, try amethyst-audio-bus=0x21 (I2S on data line 1) or =2 (TDM).",
+  "Boot amethyst-audio=1 amethyst-haptics=3 with aw8697_haptic.bin in the add-on: the 200 ms buzz and [haptics] st=70 show the motor path; then check that iOS vibrations reach it (plays= grows).",
 ]
 [[area.evidence]]
 kind = "host"
@@ -578,6 +587,13 @@ reference = "scripts/check-amethyst-audio-host.py"
 result = "PASS: AW882xx (6 variants), FS19xx preset and power, AudioReach TDM and WSA I2S packets; the AW variant table matches Xiaomi's aw882xx_pid_*_reg.h (with --modules)."
 command = "python3 scripts/check-amethyst-audio-host.py --modules ../android_kernel_xiaomi_sm7635-modules"
 revision = "66b88f07ee8153da3c54388a090170260482e750"
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-amethyst-haptics-host.py"
+result = "PASS: AW8697, AW86927 and SIH6887 register model (identification, DT settings, library upload and read-back, loop play, gain, stop); 55 register addresses match the stock drivers' headers (with --kernel)."
+command = "python3 scripts/check-amethyst-haptics-host.py --kernel ../android_kernel_xiaomi_sm7635"
+revision = "4b13b80654a51e7cdfeabf04b0629f0ef9f0c3c5"
 
 [[area.evidence]]
 kind = "host"
@@ -667,6 +683,7 @@ procedure = [
 ]
 findings = [
   "The iOS 27 board archive (build-gop-legacy-display-27.py) carries the audio objects too; the audio endpoints and speaker path stay off unless amethyst-audio is set.",
+  "The same archive carries the vibration motor objects (AmethystHaptics.c, AmethystHapticsProbe.cpp); they stay off unless amethyst-haptics is set and amethyst-audio publishes.",
   "D94 images are packed for RAM-only boot with volatile Data and extracted to verify their actual contents.",
   "D94 GPU qualification checks pristine source revisions before applying the board recovery patch.",
   "The qualification recipe applies the no-replay-on-context-fault patch after the original recovery-isolation patch.",
@@ -737,6 +754,7 @@ procedure = [
 ]
 findings = [
   "BootLog.c prints [audio-ioa2] beside [audio] and [amps]: whether the NativeIOA2Audio endpoints were published, which, the Speaker starts and periods taken from its ring, the port and the FS19xx preset size (audio/AmethystAudioProbe.cpp).",
+  "BootLog.c prints [haptics] when amethyst-haptics is set: the motor bring-up stage, which part answered, the library bytes in its RAM, loops started, envelope samples from iOS, the last gain and bus failures.",
   "D94 adds current-boot GPU and display logs, prelink checks and host fixtures for the D94 ABI and timing. Swap logs distinguish missing offer timestamps from observed retirements.",
   "The D94 GPU log places per-client pacing counters alongside global display-copy totals without treating the copies as app-specific.",
   "scripts/log/analyze-swap-stages.py joins swap timelines across slots by swap number and compares head-of-ring fence durations in slow and fast slot intervals.",

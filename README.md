@@ -64,6 +64,7 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 | Lock screen / Setup | ✅ Working | Setup skipped in-kernel; swipe up to the home screen |
 | Persistence | ⏳ Not started | |
 | Speaker | ⏳ Untested | `adsp=2 amethyst-audio=7`: NativeIOA2Audio endpoints, DSP and amplifiers (porting.toml audio) |
+| Haptics | ⏳ Untested | `amethyst-audio=1 amethyst-haptics=3` with `aw8697_haptic.bin` in the add-on: the motor as the iOS Actuator (porting.toml audio) |
 | Wi-Fi, Bluetooth, cellular, cameras, sensors | ⏳ Not started | |
 
 The per-build record (CI runs, kernel hashes, boot arguments, log evidence) is in

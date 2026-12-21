@@ -562,7 +562,7 @@ procedure = [
   "Run python3 scripts/check-amethyst-audio-host.py (and --modules <android_kernel_xiaomi_sm7635-modules> for the AW register table) and python3 scripts/test-ioa2-bindings-d94.py after changing the amplifier code, the AudioReach packets or the bindings generator.",
 ]
 findings = [
-  "NativeIOA2Audio's thunks (drivers/NativeIOA2Audio/abi/ios27-24A446/IOAudio2Bindings.S) are iPad fileset addresses. scripts/gen-ioa2-bindings-d94.py finds the same 46 targets in the iPhone17,2 kernelcache by content during the kernel build: the IOAudio2Device vtable by the compiled vtable's 197 diversities, each method at its slot, D2 at slot 0, C2 as the function that calls IOService's constructor and stores the vtable.",
+  "NativeIOA2Audio's thunks (drivers/NativeIOA2Audio/abi/ios27-24A446/IOAudio2Bindings.S) are iPad fileset addresses. scripts/gen-ioa2-bindings-d94.py finds the same 46 targets in the iPhone17,2 kernelcache by content during the kernel build: the IOAudio2Device vtable by the compiled vtable's 197 diversities, each method at its slot, D2 at slot 0, C2 as the function that calls IOService's constructor and stores the vtable. The D94 kernelcache has two runs with those diversities (a subclass that adds no virtual method); only IOAudio2Device's has a constructor that calls IOService's, and the iPad offsets break any remaining tie.",
   "The stock machine driver links the amplifiers to the senary back ends, MI2S-LPAIF_WSA-RX-PRIMARY and TDM-LPAIF_WSA-RX-PRIMARY (4 slots, 32-bit or 16-bit for FS19xx; asoc/pineapple.c, msm_common.c): in AudioReach that is LPAIF type 2 (WSA), interface 0. The PRM bit clocks are CLOCK_ID_SEN_MI2S_IBIT 0x10b and CLOCK_ID_SEN_TDM_IBIT 0x20b (TDM attribute 4, invert couple no).",
   "AW882xx parts (ids 0x1852, 0x2013, 0x2032, 0x2055, 0x2071, 0x2113) reset to 48 kHz, 64 fs, 32-bit I2S; the probe sets only the channel and runs the stock start order without the vendor's register container (aw882xx_acf.bin), so there is no speaker protection tuning; amethyst-audio-atten keeps 6 dB of headroom by default.",
   "FS1945 parts answer 0x2900 at register 0x03. Their register tables come only from the vendor preset (fs19xx.fsm); the probe validates its CRC-16/ARC and writes the common and music tables for the part's address, as fs19xx_reg_init does.",
@@ -599,9 +599,9 @@ revision = "4b13b80654a51e7cdfeabf04b0629f0ef9f0c3c5"
 [[area.evidence]]
 kind = "host"
 reference = "scripts/test-ioa2-bindings-d94.py"
-result = "PASS: on a synthetic kernel image the generator finds the vtable, C2, D2 and all 46 thunk targets and writes the bindings."
+result = "PASS: on a synthetic kernel image with a second, subclass vtable of the same layout, the generator finds IOAudio2Device's vtable, C2, D2 and all 46 thunk targets and writes the bindings."
 command = "python3 scripts/test-ioa2-bindings-d94.py"
-revision = "66b88f07ee8153da3c54388a090170260482e750"
+revision = "f1562e0d4f7f62d303e94b74e023e9f6f1b6776a"
 
 [[area]]
 id = "power"

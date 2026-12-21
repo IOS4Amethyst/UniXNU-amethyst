@@ -5,9 +5,10 @@ drivers/NativeIOA2Audio/abi/ios27-24A446/IOAudio2Bindings.S jumps to fixed addre
 iPhone17,2 fileset places IOAudio2Family elsewhere, so each target is found again here by content, as gen-hid27-abi-d94.py finds
 IOHIDDevice:
 
-- the IOAudio2Device vtable is the only run of authenticated pointers whose diversities are, slot for slot, the 197 of the compiled
+- the IOAudio2Device vtable is a run of authenticated pointers whose diversities are, slot for slot, the 197 of the compiled
   NativeIOA2Device vtable (diversities come from the method names, so they do not depend on the build) and whose next word is not an
-  authenticated pointer;
+  authenticated pointer; a subclass adding no virtual method has such a run too (the D94 kernelcache has two), so the run kept is the one
+  whose constructor calls IOService's (below), and if that still leaves more than one, the one whose targets sit at the iPad offsets;
 - each IOAudio2Device method the driver calls is the D94 vtable's entry at the slot where the compiled vtable has the same method
   (by its mangled name without the class);
 - the base destructor (D2) is slot 0 (Darwin aliases D1 to D2);
@@ -88,19 +89,49 @@ def bindings_assembly(targets):
     return '\n'.join(out) + '\n'
 
 
+def ipad_offset_matches(targets, c2, ipad):
+    """How many targets sit at the iPad thunk's offset from the iPad constructor."""
+    ipad_c2 = dict(ipad)['__ZN14IOAudio2DeviceC2EPK11OSMetaClass']
+    return sum(1 for (_, va), (_, iva) in zip(targets, ipad) if va - c2 == iva - ipad_c2)
+
+
 def resolve(image, raw, compiled, ipad, hid_c2):
-    """The D94 address of every iPad thunk symbol; raises on any doubt."""
+    """The D94 address of every iPad thunk symbol; raises on any doubt.
+
+    Several runs can carry the 197 diversities: a subclass that adds no virtual method has IOAudio2Device's layout. Each run is tried;
+    a subclass's constructor calls IOAudio2Device's, not IOService's, so only IOAudio2Device's run yields a constructor. If more than
+    one run still resolves, the one whose targets sit at the iPad offsets from the constructor (same IOAudio2Family build) wins, and
+    only with a clear majority."""
     auth = {a: v for a, v in image.fixups().items() if v[1] == 1}
-    word = lambda a: struct.unpack_from('<I', raw, image.offset(a, 4))[0]
     divs = [d for _, d in compiled]
     if len(divs) != SLOTS:
         raise SystemExit(f'{VTABLE}: {len(divs)} authenticated entries, expected {SLOTS}')
     found = [a for a in sorted(auth)
              if auth[a][3] == divs[0] and all((a + 8 * i) in auth and auth[a + 8 * i][3] == divs[i] for i in range(SLOTS))
              and (a + 8 * SLOTS) not in auth]
-    if len(found) != 1:
-        raise SystemExit(f'IOAudio2Device vtable: {len(found)} candidates {[hex(a) for a in found]}')
-    vt = found[0]
+    if not found:
+        raise SystemExit('IOAudio2Device vtable: no candidate')
+    resolved, reasons = [], []
+    for vt in found:
+        try:
+            resolved.append(resolve_vtable(image, raw, compiled, ipad, hid_c2, auth, vt))
+        except SystemExit as e:
+            reasons.append(f'{vt:#x}: {e}')
+    if len(resolved) == 1:
+        return resolved[0]
+    if not resolved:
+        raise SystemExit('IOAudio2Device vtable: no candidate resolves (' + '; '.join(reasons) + ')')
+    scored = sorted(((ipad_offset_matches(r[3], r[1], ipad), r) for r in resolved), key=lambda x: -x[0])
+    best, second = scored[0][0], scored[1][0]
+    if best * 3 < len(scored[0][1][3]) * 2 or best == second:
+        raise SystemExit('IOAudio2Device vtable: ambiguous ' +
+                         ', '.join(f'{r[0]:#x} (C2 {r[1]:#x}, {n} at iPad offsets)' for n, r in scored))
+    return scored[0][1]
+
+
+def resolve_vtable(image, raw, compiled, ipad, hid_c2, auth, vt):
+    """resolve() for one candidate vtable."""
+    word = lambda a: struct.unpack_from('<I', raw, image.offset(a, 4))[0]
     slot_of = {}
     for i, (symbol, _) in enumerate(compiled):
         key = method_key(symbol)
@@ -189,8 +220,7 @@ def main():
         raise SystemExit('IOHIDDevice constructor: no call to IOService\'s at +16')
     service_c2 = hid_c2_va + 16 + ((x & 0x3ffffff) - (1 << 26) if x & 0x2000000 else x & 0x3ffffff) * 4
     vt, c2, d2, targets = resolve(image, raw, compiled, ipad, service_c2)
-    ipad_c2 = dict(ipad)['__ZN14IOAudio2DeviceC2EPK11OSMetaClass']
-    same = sum(1 for (n, va), (_, iva) in zip(targets, ipad) if va - c2 == iva - ipad_c2)
+    same = ipad_offset_matches(targets, c2, ipad)
     Path(out).write_text(bindings_assembly(targets))
     print(f'IOAudio2Device on D94: vtable {vt:#x}, C2 {c2:#x}, D2 {d2:#x}; {len(targets)} thunks, '
           f'{same}/{len(targets)} at the iPad offsets from C2')

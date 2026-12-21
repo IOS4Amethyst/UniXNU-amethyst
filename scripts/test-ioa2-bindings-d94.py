@@ -97,6 +97,22 @@ def main():
     for k, w in enumerate([BTI, PACIBSP, None, add(vt & 0xfff), RET]):
         img.put(decoy + 4 * k, adrp(decoy + 8, vt) if w is None else w)
 
+    # A subclass that adds no virtual method: the same 197 diversities, its own D2 and a few overrides, inherited entries shared. Its
+    # constructor calls IOAudio2Device's (c2), not IOService's, so the generator must not take it.
+    sub_vt = data + 0x4010
+    sub_text = text + 0x20000
+    sub_d2 = sub_text + 0x100
+    img.put(sub_d2, BTI); img.put(sub_d2 + 4, RET)
+    for i in range(gen.SLOTS):
+        target = sub_d2 if i == 0 else fn[i]
+        if i in (5, 9):
+            target = sub_text + 0x200 + 0x20 * i
+            img.put(target, BTI); img.put(target + 4, RET)
+        img.fix[sub_vt + 8 * i] = (target, 1, 0, compiled[i][1], 1)
+    sub_c2 = sub_d2 - 0x80
+    for k, w in enumerate([BTI, PACIBSP, 0xa9bf7bfd, 0xaa0003f3, bl(sub_c2 + 16, c2), adrp(sub_c2 + 20, sub_vt - 16),
+                           add(sub_vt - 16 & 0xfff), add(16), 0xf9000268, RET]):
+        img.put(sub_c2 + 4 * k, w)
     vt_found, c2_found, d2_found, targets = gen.resolve(img, bytes(img.raw), compiled, ipad, service_c2)
     assert (vt_found, c2_found, d2_found) == (vt, c2, d2), (hex(vt_found), hex(c2_found), hex(d2_found))
     by = dict(targets)
@@ -107,7 +123,7 @@ def main():
     assert by['_native_ioa2_super_getIOEngineStatus'] == by['__ZNK14IOAudio2Device17getIOEngineStatusEv']
     text_out = gen.bindings_assembly(targets)
     assert text_out.count('\nIOA2_THUNK ') == 46 and '.macro IOA2_THUNK' in text_out
-    print(f'PASS: synthetic image: vtable, C2, D2 and {len(targets)} thunks found; bindings assembly written')
+    print(f'PASS: synthetic image with a subclass vtable of the same layout: vtable, C2, D2 and {len(targets)} thunks found; bindings assembly written')
 
 
 if __name__ == '__main__':

@@ -4,6 +4,7 @@
 #include <kern/clock.h>
 #include <kern/misc_protos.h>
 #include <pexpert/pexpert.h>
+#include <string.h>
 
 extern int nprocs;
 extern void boot_process_capture(void);
@@ -31,5 +32,141 @@ void boot_process_start(void) {
   } else {
     __atomic_store_n(&started, 0, __ATOMIC_RELEASE);
     printf("sheng-log: process stack worker could not start\n");
+  }
+}
+
+// cpu-top=1: every 2 s, the CPU time (xnu's recount, user + system) each thread used since the last pass, summed per process, so the
+// log names what keeps the CPUs busy. gpu42 (2026-12-21): the keyboard froze for 2-4 s while the busiest A520 core sat at 94-99 % and,
+// during the freezes, every cluster was near full; the swap/GPU counters showed nothing submitted, so a CPU hog starves the UI.
+// Rows (log-power group): "[cpu top] <window ms> all=<% of one CPU> thr=<threads>", then "P" rows (processes) and "T" rows (threads).
+#include <kern/processor.h>
+#include <kern/task.h>
+extern queue_head_t threads;
+extern uint64_t recount_thread_time_mach(struct thread *thread);
+extern void proc_name(int pid, char *buf, int size);
+extern int task_pid(task_t task);
+enum {CpuTopSlots = 4096, CpuTopPids = 1024, CpuTopProcs = 8, CpuTopThreads = 10, CpuTopRows = 16};
+struct cpu_top_prev {uint64_t tid, cpu;};
+struct cpu_top_thread {uint64_t delta, tid; int pid; char name[28];};
+static struct cpu_top_prev cpu_top_table[2][CpuTopSlots];
+static unsigned cpu_top_side, cpu_top_started;
+static struct {int pid; uint64_t delta;} cpu_top_pid[CpuTopPids];
+static char cpu_top_text[2][CpuTopRows][120];
+static unsigned cpu_top_count[2];
+static volatile unsigned cpu_top_published;   // passes published; copy (n - 1) % 2 is the newest complete one, 0 = none yet
+
+static uint64_t cpu_top_lookup(const struct cpu_top_prev *table, uint64_t tid, int *found) {
+  for (unsigned i = (unsigned)(tid * 0x9e3779b97f4a7c15ull >> 52) % CpuTopSlots, n = 0; n < CpuTopSlots; ++n, i = (i + 1) % CpuTopSlots) {
+    if (!table[i].tid) break;
+    if (table[i].tid == tid) {*found = 1; return table[i].cpu;}
+  }
+  *found = 0; return 0;
+}
+static void cpu_top_store(struct cpu_top_prev *table, uint64_t tid, uint64_t cpu) {
+  for (unsigned i = (unsigned)(tid * 0x9e3779b97f4a7c15ull >> 52) % CpuTopSlots, n = 0; n < CpuTopSlots; ++n, i = (i + 1) % CpuTopSlots)
+    if (!table[i].tid || table[i].tid == tid) {table[i].tid = tid; table[i].cpu = cpu; return;}
+}
+static void cpu_top_pass(uint64_t window) {
+  const struct cpu_top_prev *old = cpu_top_table[cpu_top_side];
+  struct cpu_top_prev *next = cpu_top_table[cpu_top_side ^ 1];
+  memset(next, 0, sizeof cpu_top_table[0]);
+  memset(cpu_top_pid, 0, sizeof cpu_top_pid);
+  struct cpu_top_thread top[CpuTopThreads];
+  memset(top, 0, sizeof top);
+  uint64_t all = 0; unsigned count = 0;
+  thread_t thread;
+  lck_mtx_lock(&tasks_threads_lock);
+  queue_iterate(&threads, thread, thread_t, threads) {
+    ++count;
+    if (thread->state & TH_IDLE) continue;
+    const uint64_t tid = thread->thread_id, cpu = recount_thread_time_mach(thread);
+    if (!tid) continue;
+    cpu_top_store(next, tid, cpu);
+    int found = 0; const uint64_t before = cpu_top_lookup(old, tid, &found);
+    if (!found || cpu < before) continue;            // new since the last pass: no window to measure
+    const uint64_t delta = cpu - before;
+    if (!delta) continue;
+    all += delta;
+    const int pid = task_pid(get_threadtask(thread));
+    for (unsigned i = (unsigned)pid % CpuTopPids, n = 0; n < CpuTopPids; ++n, i = (i + 1) % CpuTopPids)
+      if (!cpu_top_pid[i].delta || cpu_top_pid[i].pid == pid) {cpu_top_pid[i].pid = pid; cpu_top_pid[i].delta += delta; break;}
+    if (delta > top[CpuTopThreads - 1].delta) {
+      unsigned k = CpuTopThreads - 1;
+      while (k && top[k - 1].delta < delta) {top[k] = top[k - 1]; --k;}
+      top[k].delta = delta; top[k].tid = tid; top[k].pid = pid;
+      char name[64] = {}; thread_get_thread_name(thread, name);
+      strlcpy(top[k].name, name, sizeof top[k].name);
+    }
+  }
+  lck_mtx_unlock(&tasks_threads_lock);
+  cpu_top_side ^= 1;
+  if (!window) return;
+  // The processes with the most time, then their names (proc_name takes the proc list lock: outside tasks_threads_lock).
+  struct {int pid; uint64_t delta;} procs[CpuTopProcs];
+  memset(procs, 0, sizeof procs);
+  for (unsigned i = 0; i < CpuTopPids; ++i) {
+    const uint64_t delta = cpu_top_pid[i].delta;
+    if (delta <= procs[CpuTopProcs - 1].delta) continue;
+    unsigned k = CpuTopProcs - 1;
+    while (k && procs[k - 1].delta < delta) {procs[k] = procs[k - 1]; --k;}
+    procs[k].pid = cpu_top_pid[i].pid; procs[k].delta = delta;
+  }
+  const unsigned side = cpu_top_published % 2;   // the copy the reader is not on
+  char (*rows)[120] = cpu_top_text[side];
+  unsigned n = 0;
+  uint64_t ms = 0; absolutetime_to_nanoseconds(window, &ms); ms /= NSEC_PER_MSEC;
+  snprintf(rows[n++], 120, "[cpu top] %llums all=%llu%% thr=%u", (unsigned long long)ms, (unsigned long long)(all * 100 / window), count);
+  for (unsigned i = 0; i < CpuTopProcs && procs[i].delta; i += 2) {
+    char a[20] = {}, b[20] = {};
+    proc_name(procs[i].pid, a, sizeof a);
+    if (i + 1 < CpuTopProcs && procs[i + 1].delta) proc_name(procs[i + 1].pid, b, sizeof b);
+    if (i + 1 < CpuTopProcs && procs[i + 1].delta)
+      snprintf(rows[n++], 120, "P %3llu.%llu%% %d %.19s | %3llu.%llu%% %d %.19s",
+               (unsigned long long)(procs[i].delta * 100 / window), (unsigned long long)(procs[i].delta * 1000 / window % 10), procs[i].pid, a,
+               (unsigned long long)(procs[i + 1].delta * 100 / window), (unsigned long long)(procs[i + 1].delta * 1000 / window % 10),
+               procs[i + 1].pid, b);
+    else
+      snprintf(rows[n++], 120, "P %3llu.%llu%% %d %.19s", (unsigned long long)(procs[i].delta * 100 / window),
+               (unsigned long long)(procs[i].delta * 1000 / window % 10), procs[i].pid, a);
+  }
+  for (unsigned i = 0; i < CpuTopThreads && top[i].delta && n < CpuTopRows; ++i) {
+    char process[20] = {}; proc_name(top[i].pid, process, sizeof process);
+    snprintf(rows[n++], 120, "T %3llu.%llu%% %d %.19s/%.27s t%llu", (unsigned long long)(top[i].delta * 100 / window),
+             (unsigned long long)(top[i].delta * 1000 / window % 10), top[i].pid, process, top[i].name[0] ? top[i].name : "-",
+             (unsigned long long)top[i].tid);
+  }
+  cpu_top_count[side] = n;
+  __atomic_store_n(&cpu_top_published, cpu_top_published + 1, __ATOMIC_RELEASE);
+}
+// BootLog's copy of the newest complete pass.
+unsigned boot_cpu_top_rows(char out[][120], unsigned max) {
+  const unsigned published = __atomic_load_n(&cpu_top_published, __ATOMIC_ACQUIRE);
+  if (!published) return 0;
+  const unsigned side = (published - 1) % 2, n = cpu_top_count[side] < max ? cpu_top_count[side] : max;
+  for (unsigned i = 0; i < n; ++i) memcpy(out[i], cpu_top_text[side][i], 120);
+  return n;
+}
+static void cpu_top_worker(void *argument, wait_result_t result) {
+  (void)argument; (void)result;
+  thread_set_thread_name(current_thread(), "boot_cpu_top");
+  uint64_t last = 0;
+  for (;;) {
+    const uint64_t now = mach_absolute_time();
+    cpu_top_pass(last ? now - last : 0);
+    last = now;
+    assert_wait_timeout((event_t)&cpu_top_started, THREAD_UNINT, 2000, NSEC_PER_MSEC);
+    thread_block(THREAD_CONTINUE_NULL);
+  }
+}
+void boot_cpu_top_start(void) {
+  unsigned enabled = 0;
+  if (!PE_parse_boot_argn("cpu-top", &enabled, sizeof enabled) || enabled != 1) return;
+  if (__atomic_exchange_n(&cpu_top_started, 1, __ATOMIC_ACQ_REL)) return;
+  thread_t thread;
+  if (kernel_thread_start_priority(cpu_top_worker, NULL, MINPRI_KERNEL, &thread) == KERN_SUCCESS) {
+    thread_deallocate(thread);
+    printf("sheng-log: cpu-top enabled\n");
+  } else {
+    __atomic_store_n(&cpu_top_started, 0, __ATOMIC_RELEASE);
   }
 }

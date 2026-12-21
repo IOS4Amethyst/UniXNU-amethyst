@@ -22,6 +22,8 @@ extern uint32_t boot_cache_input_ready(void) __attribute__((weak_import));
 
 #if defined(NATIVE_BOOT_PROCESS_CAPTURE) && NATIVE_BOOT_PROCESS_CAPTURE
 extern void boot_process_start(void);
+extern void boot_cpu_top_start(void) __attribute__((weak_import));
+extern unsigned boot_cpu_top_rows(char [][120], unsigned) __attribute__((weak_import));
 #endif
 
 extern int native_ufs_log_open(uint64_t *, uint64_t *, const char **) __attribute__((weak_import));
@@ -1125,6 +1127,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                &native_cpufreq_boosts ? native_cpufreq_boosts : 0, &native_cpufreq_frame ? native_cpufreq_frame[0] : 0,
                &native_cpufreq_frame ? native_cpufreq_frame[1] : 0);
       at = put(out, at, cap, row, sizeof row);
+      // cpu-top=1 (BootProcessWorker.c): what the CPU time above went to, per process and thread.
+      if (&boot_cpu_top_rows) {
+        static char top[16][120];
+        const unsigned n = boot_cpu_top_rows(top, 16);
+        for (unsigned i = 0; i < n; ++i) at = put(out, at, cap, top[i], 120);
+      }
       if (&native_cpufreq_throttle) {
         const volatile uint32_t *th = native_cpufreq_throttle;
         snprintf(row, sizeof row, "[cpu throttle] busy/throttled windows, lowest MHz: d0 %u/%u %u | d1 %u/%u %u | d2 %u/%u %u",
@@ -2164,6 +2172,7 @@ void boot_log_tick(unsigned now) {
   // boot_process_start gates itself on boot-ui-trace=1. Not tied to sheng-diag: sheng-diag=1 replaces the slot text with its
   // export, so the [stacks] rows (a log-sys section) were only ever written without it.
   boot_process_start();
+  if (&boot_cpu_top_start) boot_cpu_top_start();   // cpu-top=1: per-process/thread CPU time rows
 #endif
   thread_t thread;
   if (kernel_thread_start_priority(writer, 0, BASEPRI_KERNEL, &thread) == KERN_SUCCESS) thread_deallocate(thread);

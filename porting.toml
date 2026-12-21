@@ -567,6 +567,7 @@ findings = [
   "AW882xx parts (ids 0x1852, 0x2013, 0x2032, 0x2055, 0x2071, 0x2113) reset to 48 kHz, 64 fs, 32-bit I2S; the probe sets only the channel and runs the stock start order without the vendor's register container (aw882xx_acf.bin), so there is no speaker protection tuning; amethyst-audio-atten keeps 6 dB of headroom by default.",
   "FS1945 parts answer 0x2900 at register 0x03. Their register tables come only from the vendor preset (fs19xx.fsm); the probe validates its CRC-16/ARC and writes the common and music tables for the part's address, as fs19xx_reg_init does.",
   "The three motor drivers share one library (aw8697_haptic.bin: checksum, RAM base, image) and one effect numbering: vib_effect_id_boundary is 10 on every node, and a timed or constant vibration loops wave 11 in RAM loop mode with the boost bypassed (aw8697_haptic_play_effect_seq, aw86927_haptic_play_effect_seq, si_haptic haptic.c). AmethystHaptics.c plays iOS's Actuator envelope that way, its gain (0..0x80 on all three parts) following the envelope.",
+  "drivers/NativeIOA2Audio/.gitignore keeps build/, the output of the vendored driver's scripts/run_host_tests.sh, out of the tree.",
   "Not run on hardware: the senary port settings, the amplifier start sequences and the D94 bindings are checked on the host only.",
 ]
 completion = [

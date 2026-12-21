@@ -739,6 +739,7 @@ procedure = [
 ]
 findings = [
   "BootLog.c prints [audio-ioa2] beside [audio] and [amps]: whether the NativeIOA2Audio endpoints were published, which, the Speaker starts and periods taken from its ring, the port and the FS19xx preset size (audio/AmethystAudioProbe.cpp).",
+  "[audio] i2cfail counts every failed amplifier transfer, the stock-style retries included, so a value above zero with st past 40 means the parts answered after retrying.",
   "addon-trustcache.py addfiles stores fs19xx.fsm and aw8697_haptic.bin uncompressed, like the Wi-Fi firmware: the kernel's add-on reader (AmethystWifiAddonFiles.cpp) returns only stored blocks, so a compressed preset reads as missing ([audio-ioa2] fsm=-1, [haptics] ram=-10).",
   "addon-trustcache.py add, addfiles and adddir keep the packed bytes of every entry whose mode and data are unchanged: the ADSP firmware (adsp.*) was stored by another tool and is read in place, so recompressing it would break adsp=2 (battery and the speaker path). On the gpu42-16kc add-on, addfiles fs19xx.fsm aw8697_haptic.bin left all 126 existing entries byte-identical.",
   "D94 adds current-boot GPU and display logs, prelink checks and host fixtures for the D94 ABI and timing. Swap logs distinguish missing offer timestamps from observed retirements.",

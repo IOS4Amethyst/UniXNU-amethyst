@@ -1,0 +1,44 @@
+DarwinBoot 3c75734 (the driver in the booted amethyst firmware) with the two 16K layout fixes of upstream
+UniXNU/DarwinBoot: 65b337a (32 MiB kernel physical alignment, ARM_TT_L2_SIZE at 16 KiB pages) and the region
+alignment part of f47689c (device tree, RAM disk and trust cache on 16 KiB boundaries). 4 KiB kernels are
+unaffected (32 MiB is a multiple of 2 MiB; 16 KiB is 4 KiB aligned).
+
+Build (reproduces the shipped DarwinBoot-3c75734.efi 912a9e24... byte for byte without this patch; the assert
+strings embed the workspace path, so build in the same directory): mu_basecore cfb93724 + DarwinBootPkg and
+Test/ from DarwinBoot 3c75734 + UniXNUPkg from core, empty MdePkg/Library/MipiSysTLib/mipisyst/library/include,
+make -C BaseTools/Source/C, Conf/ from BaseTools/Conf templates, then
+  build -p DarwinBootPkg/DarwinBoot.dsc -m DarwinBootPkg/Driver/DarwinBoot.inf -a AARCH64 -t CLANGPDB -b RELEASE
+with CLANGPDB_BIN=/usr/bin/ (clang 21.1.8). With this patch: DarwinBoot.efi 8734ccc3...; patch-darwinboot.py into
+the b57 firmware (fw.fd e1750473...) gives 5eb9751d....
+
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
+index 3b6cafc..b4428b3 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -18,7 +18,9 @@
+ #include "WindowSize.h"
+ 
+ #define WINDOW_SIZE  SIZE_256MB
+-#define BLOCK_SIZE   SIZE_2MB
++// Align the physical kernel load base to 32 MiB (ARM_TT_L2_SIZE for 16 KiB pages, a multiple of 2 MiB for
++// 4 KiB pages) so TTBR1 L2 block mappings match gVirtBase (UniXNU/DarwinBoot 65b337a).
++#define BLOCK_SIZE   SIZE_32MB
+ #define MAX_SEGMENTS 64
+ 
+ typedef struct {
+@@ -722,10 +724,11 @@ Boot (
+   Status = AllocateWindow (&Kernel, WindowSize, &Address);
+   if (EFI_ERROR (Status)) { goto Fail; }
+   ArgsAddress = ALIGN_VALUE (Address + Kernel.End - Kernel.Base, SIZE_16KB);
+-  TreeAddress = ArgsAddress + EFI_PAGE_SIZE;
+-  RamdiskAddress = ALIGN_VALUE (TreeAddress + TreeSize, EFI_PAGE_SIZE);
+-  RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
+-  TrustCacheAddress = RamdiskAddress + RamdiskBytes;
++  // Every region on a 16 KiB boundary, so 16K and 4K kernels alike receive page-aligned regions (UniXNU/DarwinBoot f47689c).
++  TreeAddress = ArgsAddress + SIZE_16KB;
++  RamdiskAddress = ALIGN_VALUE (TreeAddress + TreeSize, SIZE_16KB);
++  RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, SIZE_16KB);
++  TrustCacheAddress = ALIGN_VALUE (RamdiskAddress + RamdiskBytes, SIZE_16KB);
+   AddonAddress = ALIGN_VALUE (TrustCacheAddress + TrustCacheSize, SIZE_16KB);
+   PolicyAddress = ALIGN_VALUE (AddonAddress + AddonSize, SIZE_16KB);
+   Used = ALIGN_VALUE (PolicyAddress + PolicySize, SIZE_16KB) - Address;

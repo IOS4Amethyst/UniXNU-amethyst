@@ -167,6 +167,9 @@ def compile_objects(core, device, inputs, output):
     marker = inputs / 'NativeAdreno/.amethyst-cpu-page-bytes'
     require(marker.is_file(), 'staged inputs carry no CPU page size; re-stage')
     staged_pages = int(marker.read_text())
+    (output / 'live-recipes.json').write_text(json.dumps(records, indent=2) + '\n')
+    print('d94-gpu-compile: env XNU_ARM64_16K_PAGES=%s; page defines: %s' % (env.get('XNU_ARM64_16K_PAGES'), {
+        language: [x for x in live['arguments'] if 'PAGE' in x or '16K' in x] for language, live in records.items()}))
     for language, live in records.items():
         live16 = '-DXNU_ARM64_16K_PAGES=1' in live['arguments']
         require(live16 == (staged_pages == 16384), f'{language}: live recipe and staged driver disagree on CPU pages')

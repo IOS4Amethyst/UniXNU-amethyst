@@ -31,7 +31,8 @@ def run(args, **kw):
     return subprocess.run(list(map(str, args)), check=True, **kw)
 
 
-def stage(archive, output):
+def stage(archive, output, cpu_page_bytes=4096):
+    require(cpu_page_bytes in (4096, 16384), 'CPU pages are 4096 or 16384 bytes')
     require(not output.exists(), 'staging directory must be new')
     # Python data filter rejects traversal, escaping links and special files.
     with tarfile.open(archive) as bundle:
@@ -84,6 +85,12 @@ def stage(archive, output):
                  'a810-slow-job-trace.patch', 'a810-switch-wait-busy.patch', 'a810-rp-reasons.patch',
                  'a810-unlocked-fence-poll.patch'):
         run(['git', '-C', output / 'NativeAdreno', 'apply', '--whitespace=error', patches / 'native-adreno' / name])
+    # A 16 KiB kernel (a *_16k_defconfig on a v2 core) needs the driver's whole-CPU-page memory code (NativeAdreno#1).
+    # The 4 KiB archive stays byte-for-byte what it was, so the patch is only applied for 16 KiB.
+    if cpu_page_bytes == 16384:
+        run(['git', '-C', output / 'NativeAdreno', 'apply', '--whitespace=error',
+             patches / 'native-adreno' / 'a810-16k-cpu-pages.patch'])
+    (output / 'NativeAdreno' / '.amethyst-cpu-page-bytes').write_text(str(cpu_page_bytes) + '\n')
 
 
 def source_inventory(inputs, device):
@@ -156,6 +163,15 @@ def compile_objects(core, device, inputs, output):
         private.update(arguments[i + 1].split('=')[0] for i, a in enumerate(arguments[:-1]) if a == '-D')
         require({'KERNEL_PRIVATE', 'XNU_KERNEL_PRIVATE'} <= private, language + ': missing private flags')
     args = record['arguments']
+    # The staged driver and the live XNU recipe must agree on the CPU page size: PAGE_SIZE is inlined in every object.
+    marker = inputs / 'NativeAdreno/.amethyst-cpu-page-bytes'
+    require(marker.is_file(), 'staged inputs carry no CPU page size; re-stage')
+    staged_pages = int(marker.read_text())
+    for language, live in records.items():
+        live16 = '-DXNU_ARM64_16K_PAGES=1' in live['arguments']
+        require(live16 == (staged_pages == 16384), f'{language}: live recipe and staged driver disagree on CPU pages')
+    require((staged_pages == 16384) == ('NativeAdrenoQueryCpuPages' in (inputs / 'NativeAdreno/NativeAdrenoCpu.cpp').read_text()),
+            'staged driver page code does not match its page size')
     require(any(a in ('--target=arm64e-apple-ios27.0.0', '--target=arm64e-apple-ios27.0.1',
                       'arm64e-apple-ios27.0.1', 'arm64e-apple-ios27.0') for a in args), 'wrong recipe target')
     definitions = {a[2:].split('=')[0] for a in args if a.startswith('-D') and len(a) > 2}
@@ -182,7 +198,8 @@ def compile_objects(core, device, inputs, output):
     report = {'qualification': 'isolated full inventory; not runtime-builder contract approval',
               'runtime_qualified': False, 'prelink_qualified': False, 'hardware_qualified': False,
               'bootstrap_exit': result.returncode, 'recipe': record, 'recipes': records, 'objects': {},
-              'headers': {str(p.relative_to(exports)): sha(p) for p in exports.rglob('*') if p.is_file()}}
+              'headers': {str(p.relative_to(exports)): sha(p) for p in exports.rglob('*') if p.is_file()},
+              'cpu_page_bytes': staged_pages}
     objects, tables = [], {}
     def evidence(obj):
         tables[obj.name] = builder.symbols_and_sections(obj)[1]
@@ -265,9 +282,10 @@ def main():
     p.add_argument('--inputs', type=Path)
     p.add_argument('--core', type=Path)
     p.add_argument('--output', type=Path)
+    p.add_argument('--cpu-page-bytes', type=int, default=4096, choices=(4096, 16384))
     a = p.parse_args()
     if a.mode == 'stage':
-        stage(a.archive, a.inputs)
+        stage(a.archive, a.inputs, a.cpu_page_bytes)
     elif a.mode == 'compile':
         compile_objects(a.core.resolve(), Path(__file__).resolve().parents[1], a.inputs.resolve(), a.output.resolve())
     else:

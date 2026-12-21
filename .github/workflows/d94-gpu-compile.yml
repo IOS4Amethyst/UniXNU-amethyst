@@ -19,6 +19,11 @@ on:
         description: SHA256 of encrypted d94-gpu-inputs.tar.gz.enc
         required: true
         type: string
+      page_size:
+        description: "CPU pages: 4k (core e6795bfe, amethyst_defconfig) or 16k (v2 core c161c9be, amethyst_16k_defconfig + a810-16k-cpu-pages.patch)"
+        type: choice
+        options: [4k, 16k]
+        default: 4k
 
 permissions:
   contents: read
@@ -43,8 +48,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: IOS4Amethyst/UniXNU
-          ref: e6795bfe7ae4ef1825cd0be7201a4cc572c6b2cb
+          # 16K needs the v2 core's page-size option; it is the core the 16K kernel links on (ios27-kernel.yml).
+          ref: ${{ inputs.page_size == '16k' && 'c161c9be15526681c1f6b651d88464ea4fedac8d' || 'e6795bfe7ae4ef1825cd0be7201a4cc572c6b2cb' }}
           path: unixnu-core
+      - name: Keep pre-v2 GopFramebuffer, RamBlock and AppleKeyStoreState
+        if: inputs.page_size == '16k'
+        # As ios27-kernel.yml does for the v2 core (see the reasons there).
+        run: |
+          git -C unixnu-core update-index --cacheinfo 160000,e47c1b8de169cd2bd0b885c7d85e433010e3cdf2,drivers/GopFramebuffer
+          git -C unixnu-core update-index --cacheinfo 160000,4be2d7eb05ef5a98126c91e0302c149140c0e3e1,drivers/RamBlock
+          git -C unixnu-core update-index --cacheinfo 160000,42ff83e08b2265fe741d4adaf084bebe003452ba,drivers/AppleKeyStoreState
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -55,6 +68,7 @@ jobs:
           INPUT_ARTIFACT: ${{ inputs.input_artifact }}
           INPUT_RELEASE: ${{ inputs.input_release }}
           INPUT_SHA: ${{ inputs.input_sha256 }}
+          PAGE_SIZE: ${{ inputs.page_size }}
           ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
         run: |
           set -euo pipefail
@@ -82,7 +96,9 @@ jobs:
           PY
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:ARTIFACT_PASSPHRASE \
             -in "$INPUT_FILE" -out "$RUNNER_TEMP/inputs.tar.gz"
-          python3 scripts/d94-gpu-compile.py stage --archive "$RUNNER_TEMP/inputs.tar.gz" --inputs "$RUNNER_TEMP/gpu-inputs"
+          pages=4096; test "$PAGE_SIZE" = 16k && pages=16384
+          python3 scripts/d94-gpu-compile.py stage --archive "$RUNNER_TEMP/inputs.tar.gz" --inputs "$RUNNER_TEMP/gpu-inputs" \
+            --cpu-page-bytes "$pages"
       - name: Install native build tools
         run: |
           brew install llvm lld mtools dtc
@@ -92,10 +108,25 @@ jobs:
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
           fi
       - name: Prepare disposable D94 source configuration
+        env:
+          DEFCONFIG: ${{ inputs.page_size == '16k' && 'amethyst_16k_defconfig' || 'amethyst_defconfig' }}
         run: |
           git -C unixnu-core submodule update --init --recursive kits/XnuPrelink
           python3 scripts/prepare-d94-build.py --core unixnu-core --device .
-          unixnu-core/unixnu defconfig amethyst_defconfig --os ios-27.0.1-24A446-d94ap -D "$GITHUB_WORKSPACE"
+          if test "$DEFCONFIG" != amethyst_defconfig; then
+            python3 scripts/check-page-size.py core --core unixnu-core --defconfig "$DEFCONFIG" --os ios-27.0.1-24A446-d94ap
+            # Explicit --os reselects package.defconfig: point this disposable checkout's mapping at the 16K config.
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path('board.toml')
+          text = p.read_text()
+          old = '"ios-27.0.1-24A446-d94ap" = "amethyst_defconfig"'
+          assert text.count(old) == 1
+          p.write_text(text.replace(old, '"ios-27.0.1-24A446-d94ap" = "' + os.environ['DEFCONFIG'] + '"'))
+          PY
+          fi
+          unixnu-core/unixnu defconfig "$DEFCONFIG" --os ios-27.0.1-24A446-d94ap -D "$GITHUB_WORKSPACE"
       - name: Bootstrap real exports and compile qualification objects
         env:
           GITHUB_TOKEN: ${{ github.token }}

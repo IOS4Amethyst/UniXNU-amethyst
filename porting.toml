@@ -265,6 +265,7 @@ procedure = [
   "pack-log.py --display-probe --display-pm --display-unit-scale 2 --display-validate --display-cpu-present, then boot.",
 ]
 findings = [
+  "build-gop-legacy-display-27.py, which builds the board objects of the iOS 27 kernel, also builds the audio objects: NativeIOA2Audio with D94 bindings from gen-ioa2-bindings-d94.py, and package/audio (the audio area).",
   "The D94 display reaches the UI with the board backlight and GPU copy presenter; physical cadence remains unverified. The swap timeline reports an unobserved offer as missing rather than substituting retirement time.",
   "NativeLegacyDisplay rejects pipeline-disabled swaps and keeps accepted requests in its tracking table.",
   "validateSwap accepts plain BGRA or one-plane &BGA only; Apple-compressed two-plane framebuffers are refused, so the Data seed disables CA framebuffer compression.",
@@ -328,6 +329,7 @@ procedure = [
   "pack-log.py --touch-snapshot --touch-goodix --touch-frames --touch-hid --buttons, boot, read the AmethystTouch and AmethystHid rows in the pulled log.",
 ]
 findings = [
+  "The touch snapshot loop also starts the audio probe once (amethyst_audio_probe, weak): it returns at once without amethyst-audio.",
   "The D94 Goodix path publishes HID touch and buttons and restores digitizer usages after DriverKit resets them.",
   "The grid starts 20 bytes after head+attr+log; the 18 axis is screen x (0 left), the 40 axis screen y (0 top).",
   "Boot UI animation shifts whole drive lines by +-500 counts; the detector removes each line's shift and needs an adjacent-line neighbour, which removed all false presses.",
@@ -570,7 +572,19 @@ limits = [
 next_action = [
   "Boot adsp=2 amethyst-audio=7 and read the [audio], [amps] and [audio-ioa2] rows; if the tone is silent, try amethyst-audio-bus=0x21 (I2S on data line 1) or =2 (TDM).",
 ]
-evidence = []
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-amethyst-audio-host.py"
+result = "PASS: AW882xx (6 variants), FS19xx preset and power, AudioReach TDM and WSA I2S packets; the AW variant table matches Xiaomi's aw882xx_pid_*_reg.h (with --modules)."
+command = "python3 scripts/check-amethyst-audio-host.py --modules ../android_kernel_xiaomi_sm7635-modules"
+revision = "66b88f07ee8153da3c54388a090170260482e750"
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/test-ioa2-bindings-d94.py"
+result = "PASS: on a synthetic kernel image the generator finds the vtable, C2, D2 and all 46 thunk targets and writes the bindings."
+command = "python3 scripts/test-ioa2-bindings-d94.py"
+revision = "66b88f07ee8153da3c54388a090170260482e750"
 
 [[area]]
 id = "power"
@@ -652,6 +666,7 @@ procedure = [
   "For test images: compile -> link -> prelink -> scripts/log/pack-log.py.",
 ]
 findings = [
+  "The iOS 27 board archive (build-gop-legacy-display-27.py) carries the audio objects too; the audio endpoints and speaker path stay off unless amethyst-audio is set.",
   "D94 images are packed for RAM-only boot with volatile Data and extracted to verify their actual contents.",
   "D94 GPU qualification checks pristine source revisions before applying the board recovery patch.",
   "The qualification recipe applies the no-replay-on-context-fault patch after the original recovery-isolation patch.",
@@ -721,6 +736,7 @@ procedure = [
   "Boot the image, reboot to recovery, run python3 scripts/log/pull-log.py --out <dir> --serial <serial>, read latest.txt, slots.txt and msgbuf.txt.",
 ]
 findings = [
+  "BootLog.c prints [audio-ioa2] beside [audio] and [amps]: whether the NativeIOA2Audio endpoints were published, which, the Speaker starts and periods taken from its ring, the port and the FS19xx preset size (audio/AmethystAudioProbe.cpp).",
   "D94 adds current-boot GPU and display logs, prelink checks and host fixtures for the D94 ABI and timing. Swap logs distinguish missing offer timestamps from observed retirements.",
   "The D94 GPU log places per-client pacing counters alongside global display-copy totals without treating the copies as app-specific.",
   "scripts/log/analyze-swap-stages.py joins swap timelines across slots by swap number and compares head-of-ring fence durations in slow and fast slot intervals.",

@@ -28,6 +28,20 @@ def pad8(n):
     return (n + 7) & ~7
 
 
+def addon_packed(blob):
+    """{name: (mode, size, zlib bytes)} as packed in the addon, for carrying unchanged entries over byte for byte."""
+    count = struct.unpack_from('<I', blob, 8)[0]
+    at, packed_of = 24, {}
+    for _ in range(count):
+        name_len, mode, size, packed = struct.unpack_from('<IIQQ', blob, at)
+        at += 24
+        name = blob[at:at + name_len - 1].decode()
+        at += pad8(name_len)
+        packed_of[name] = (mode, size, blob[at:at + packed])
+        at += pad8(packed)
+    return packed_of
+
+
 def addon_files(blob):
     assert blob[:8] == b'NGPUADD2', 'not an NGPUADD2 addon'
     count, _, total = struct.unpack_from('<IIQ', blob, 8)
@@ -110,11 +124,17 @@ STORED = ('wpss.', 'bdwlan.', 'regdb.bin', 'board.bin',   # read in place by the
           'fs19xx.fsm', 'aw8697_haptic.bin')   # audio/haptics presets: AmethystWifiAddonFiles.cpp load() refuses non-stored data
 
 
-def build_addon(files):
+def build_addon(files, keep=None):
+    """keep: addon_packed() of the source addon. Entries whose mode and data are unchanged keep their packed bytes, so files another
+    tool stored in place (e.g. the ADSP firmware adsp.*, read without inflating) are not recompressed."""
     body = b''
     for name, (mode, data) in files.items():
         raw = name.encode() + b'\0'
-        packed = zlib.compress(data, 0 if name.startswith(STORED) else 9)
+        old = (keep or {}).get(name)
+        if old and old[0] == mode and old[1] == len(data) and zlib.decompress(old[2]) == data:
+            packed = old[2]
+        else:
+            packed = zlib.compress(data, 0 if name.startswith(STORED) else 9)
         body += struct.pack('<IIQQ', len(raw), mode, len(data), len(packed))
         body += raw + bytes(pad8(len(raw)) - len(raw)) + packed + bytes(pad8(len(packed)) - len(packed))
     return b'NGPUADD2' + struct.pack('<IIQ', len(files), 0, 24 + len(body)) + body
@@ -141,7 +161,9 @@ def main():
         # supplicant's wifi-bin/, etc/wifi/, daemons/ and xpc/). Existing names are replaced; the *.publish markers stay last.
         import os
         from pathlib import Path
-        files = addon_files(open(sys.argv[2], 'rb').read())
+        source = open(sys.argv[2], 'rb').read()
+        files = addon_files(source)
+        keep = addon_packed(source)
         added = {}
         pairs = sys.argv[4:]
         assert pairs and len(pairs) % 2 == 0, 'PREFIX DIR pairs'
@@ -152,7 +174,7 @@ def main():
         assert added, 'no files'
         files = {**{k: v for k, v in files.items() if not k.endswith('.publish') and k not in added}, **added,
                  **{k: v for k, v in files.items() if k.endswith('.publish')}}
-        out = build_addon(files)
+        out = build_addon(files, keep)
         assert addon_files(out) == files
         assert len(out) <= 64 << 20, 'DarwinBoot caps the addon at 64 MiB'
         open(sys.argv[3], 'wb').write(out)
@@ -182,11 +204,13 @@ def main():
         return
     if sys.argv[1] == 'addfiles':
         import os
-        files = addon_files(open(sys.argv[2], 'rb').read())
+        source = open(sys.argv[2], 'rb').read()
+        files = addon_files(source)
+        keep = addon_packed(source)
         added = {os.path.basename(f): (0o644, open(f, 'rb').read()) for f in sys.argv[4:]}
         files = {**{k: v for k, v in files.items() if not k.endswith('.publish') and k not in added}, **added,
                  **{k: v for k, v in files.items() if k.endswith('.publish')}}
-        out = build_addon(files)
+        out = build_addon(files, keep)
         assert addon_files(out) == files
         assert len(out) <= 64 << 20, 'DarwinBoot caps the addon at 64 MiB'
         open(sys.argv[3], 'wb').write(out)
@@ -194,12 +218,13 @@ def main():
         return
     if sys.argv[1] == 'add':
         blob = open(sys.argv[2], 'rb').read()
+        keep = addon_packed(blob)
         files = addon_files(blob)
         # Before the *.publish markers, which the plugin's install treats as the last step.
         added = {sys.argv[3]: (0o644, sys.argv[4].encode() + b'\n')}
         files = {**{k: v for k, v in files.items() if not k.endswith('.publish')}, **added,
                  **{k: v for k, v in files.items() if k.endswith('.publish')}}
-        out = build_addon(files)
+        out = build_addon(files, keep)
         assert addon_files(out) == files
         open(sys.argv[5], 'wb').write(out)
         print(f'{len(files)} files, {len(out)} bytes', hashlib.sha256(out).hexdigest())

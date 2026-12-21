@@ -1,0 +1,17 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 985370e..c8a368c 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1311,7 +1311,11 @@ arm_vm_prot_init(__unused boot_args * args)
+ 					segSizeEXTRADATA = trustCacheRange->length;
+ 				}
+ 			}
+-#if !(DEVELOPMENT || DEBUG)
++/*
++ * DarwinBoot places the trust cache above the kernel collection. A DEVELOPMENT kernel records it and
++ * goes on; the 4K D94 kernel gets that by a post-link branch (prepare-d94-kernel.py), the 16K one here.
++ */
++#if !(DEVELOPMENT || DEBUG) && !(defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES)
+ 			else {
+ 				panic("TrustCache region is in an unexpected place: %#lx > %#lx", trustCacheRegion, segLOWEST);
+ 			}

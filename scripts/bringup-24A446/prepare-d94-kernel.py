@@ -45,7 +45,10 @@ def segments(b):
 
 class Build:
     def __init__(self, root):
-        base = Path(root) / SUB
+        # ios27_data (4K) or ios27_data_16k: exactly one D94 output per artifact.
+        found = sorted((Path(root) / SUB).parent.glob('ios27_data*'))
+        assert len(found) == 1, found
+        base = found[0]
         self.kernel = (base / 'kernel/kernel.macho').read_bytes()
         native_path = base / NATIVE
         native = native_path.read_bytes()
@@ -113,14 +116,21 @@ def branch(a, t):
 
 
 def masked(code):
-    """Words with B/BL and ADRP immediates cleared: the emitter re-encodes calls and page addresses, nothing else."""
+    """Words with B/BL and ADRP immediates cleared, and the page offset of an `add xD, xD, #lo12` right after `adrp xD`
+    (the pair's low half): the linker re-encodes calls and addresses when strings or data move, nothing else."""
     out = []
+    adrp = None
     for k in range(0, len(code), 4):
         w = struct.unpack_from('<I', code, k)[0]
+        pair = adrp
+        adrp = None
         if w & 0x7c000000 == 0x14000000:
             w &= 0xfc000000
         elif w & 0x9f000000 == 0x90000000:
+            adrp = w & 31
             w &= 0x9f00001f
+        elif w & 0xffc00000 == 0x91000000 and pair is not None and w & 31 == pair and (w >> 5) & 31 == pair:
+            w &= 0xffc003ff
         out.append(w)
     return out
 
@@ -155,37 +165,21 @@ def encode_movabs(code, places, value):
         struct.pack_into('<I', code, p, (w & ~(0xffff << 5)) | (((value >> (16 * hw)) & 0xffff) << 5))
 
 
-def same_code(old, old_base, old_build, new, new_base, new_build):
-    """masked() equality, except that an ADD immediate after an ADRP of the same register may differ when both pairs address identical
-    bytes (64 compared): a string pool that moved inside its page (new constant text elsewhere in the kernel) is the same code."""
-    mo, mn = masked(old), masked(new)
-    if mo == mn:
-        return True
-    regs_old, regs_new = {}, {}
-    for k, (a, b) in enumerate(zip(mo, mn)):
-        wo, wn = struct.unpack_from('<I', old, 4 * k)[0], struct.unpack_from('<I', new, 4 * k)[0]
-        for w, base, regs in ((wo, old_base, regs_old), (wn, new_base, regs_new)):
-            if w & 0x9f000000 == 0x90000000:
-                imm = ((w >> 29) & 3) | (((w >> 5) & 0x7ffff) << 2)
-                imm -= (1 << 21) if imm & (1 << 20) else 0
-                regs[w & 31] = ((base + 4 * k) & ~0xfff) + (imm << 12)
-        if a == b:
-            continue
-        add = lambda w: w & 0xffc00000 == 0x91000000
-        if not (add(wo) and add(wn) and wo & ~(0xfff << 10) == wn & ~(0xfff << 10)):
-            return False
-        src = (wo >> 5) & 31
-        if src not in regs_old or src not in regs_new:
-            return False
-        if old_build.read(regs_old[src] + ((wo >> 10) & 0xfff), 64) != new_build.read(regs_new[src] + ((wn >> 10) & 0xfff), 64):
-            return False
-    return True
+RENDERER = 2864
 
 
 def sites(build):
     trust, trap, panic = build.emit('_arm_vm_prot_init'), build.emit('_panic_trap_to_debugger'), build.emit('_panic')
     lrvb = build.emit('_LowResetVectorBase')
-    return dict(trust=trust, trap=trap, panic=panic, renderer=lrvb - 0xc00, trampoline=lrvb - 0xc0)
+    if build.read(lrvb - 0xc00, 0xc00) == bytes(0xc00):
+        return dict(trust=trust, trap=trap, panic=panic, renderer=lrvb - 0xc00, trampoline=lrvb - 0xc0)
+    # A kernel whose code reaches closer to _LowResetVectorBase (UniXNU v2: 0xbb4 bytes of padding): the renderer (position
+    # independent: internal b/adr only, its two data addresses re-encoded below) at the first 16-byte boundary after the
+    # last code byte, the trampoline right after it. main() checks the whole span is zero and executable.
+    blob = build.read(lrvb - 0x1000, 0x1000)
+    start = (lrvb - 0x1000 + max(i for i, b in enumerate(blob) if b) + 1 + 15) & ~15
+    assert lrvb - start >= RENDERER + 16, 'no cave for the renderer before _LowResetVectorBase'
+    return dict(trust=trust, trap=trap, panic=panic, renderer=start, trampoline=start + RENDERER)
 
 
 def main():
@@ -194,6 +188,9 @@ def main():
     p.add_argument('--ref-shipped', required=True, type=Path)
     p.add_argument('--new-ci', required=True)
     p.add_argument('--out', required=True, type=Path)
+    p.add_argument('--no-trust', action='store_true',
+                   help='the new kernel accepts the trust cache in source (16K: native-d94-16k-trustcache.patch); '
+                        'carry only the panic renderer and its two branches')
     a = p.parse_args()
     ref, new = Build(a.ref_ci), Build(a.new_ci)
     shipped = a.ref_shipped.read_bytes()
@@ -229,16 +226,21 @@ def main():
             assert 0 <= target(w, k) < 0x800, hex(k)
 
     # The new kernel: the same code at every site (calls re-encoded only), zero caves, executable.
-    trust_size = new.ns['_arm_vm_prot_finalize'] - new.ns['_arm_vm_prot_init']
-    assert trust_size == ref.ns['_arm_vm_prot_finalize'] - ref.ns['_arm_vm_prot_init'] == 0x6b8
-    for name, size in (('_arm_vm_prot_init', trust_size), ('_panic', 0x80), ('_panic_trap_to_debugger', 0x80)):
+    checked = [('_panic', 0x80), ('_panic_trap_to_debugger', 0x80)]
+    if not a.no_trust:
+        trust_size = new.ns['_arm_vm_prot_finalize'] - new.ns['_arm_vm_prot_init']
+        assert trust_size == ref.ns['_arm_vm_prot_finalize'] - ref.ns['_arm_vm_prot_init'] == 0x6b8
+        checked.insert(0, ('_arm_vm_prot_init', trust_size))
+    for name, size in checked:
         old_code, new_code = ref.read(ref.emit(name), size), new.read(new.emit(name), size)
-        assert same_code(old_code, ref.emit(name), ref, new_code, new.emit(name), new), name
+        assert masked(old_code) == masked(new_code), name
         assert masked(new_code) == masked(new.native_read(name, size)), name + ': not the native code at the derived address'
     assert new.word(ns['trap'] + 4) == 0xd106c3ff and new.word(ns['panic'] + 4) == 0xd10083ff
-    assert new.read(ns['trust'] + 0x1d4, 8).hex() == '40bb00f968bf00f9'
-    assert new.read(ns['renderer'], 0xc00) == bytes(0xc00), 'renderer/trampoline padding is not zero'
-    assert new.executable(ns['renderer'], 0xc00)
+    if not a.no_trust:
+        assert new.read(ns['trust'] + 0x1d4, 8).hex() == '40bb00f968bf00f9'
+    span = ns['trampoline'] + (0 if a.no_trust else 16) - ns['renderer']
+    assert new.read(ns['renderer'], span) == bytes(span), 'renderer/trampoline padding is not zero'
+    assert new.executable(ns['renderer'], span)
     for name in ('_boot_progress_panic_text', '_vinfo'):
         assert new.emit(name) - new.data_delta == new.ns[name]
     for name, places in data.items():
@@ -246,10 +248,11 @@ def main():
         assert movabs(renderer, places[0])[0] == new.emit(name)
     trampoline = tramp[:12] + branch(ns['trampoline'] + 12, ns['trust'] + 0x1d4)
     out = bytearray(new.kernel)
-    for addr, blob in ((ns['trust'] + 0x6ac, branch(ns['trust'] + 0x6ac, ns['trampoline'])),
-                       (ns['trap'] + 4, branch(ns['trap'] + 4, ns['renderer'] + 8)),
-                       (ns['panic'] + 4, branch(ns['panic'] + 4, ns['renderer'])),
-                       (ns['renderer'], bytes(renderer)), (ns['trampoline'], trampoline)):
+    edits = [(ns['trap'] + 4, branch(ns['trap'] + 4, ns['renderer'] + 8)),
+             (ns['panic'] + 4, branch(ns['panic'] + 4, ns['renderer'])), (ns['renderer'], bytes(renderer))]
+    if not a.no_trust:
+        edits += [(ns['trust'] + 0x6ac, branch(ns['trust'] + 0x6ac, ns['trampoline'])), (ns['trampoline'], trampoline)]
+    for addr, blob in edits:
         z = new.off(addr, len(blob))
         out[z:z + len(blob)] = blob
     a.out.write_bytes(out)

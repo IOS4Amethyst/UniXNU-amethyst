@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Prepare a disposable CI checkout for a kernel-only D94 migration audit."""
+import os
 import argparse
 import hashlib
 import json
@@ -62,5 +63,9 @@ series = a.device / 'patches/xnu/series'
 text = series.read_text()
 assert 'native-kernel-stack-shift.patch' not in text
 series.write_text(text.rstrip() + '\nnative-kernel-stack-shift.patch\nnative-release-panic-hook.patch\nnative-d94-sanitizer.patch\nnative-lockdown-public-state.patch\nnative-pid1-exit-diagnostic.patch\nnative-union-root-checkdirs.patch\nnative-ui-exit-attribution.patch\nnative-ui-fault-capture.patch\nnative-d94-release-display.patch\nnative-microuptime-precision.patch\nnative-d94-ios27-shims.patch\nnative-d94-dataprotect.patch\nnative-d94-cpu-idle.patch\nnative-d94-launch-policy.patch\n')
+# 16K kernels take the trust-cache acceptance in source; 4K ones keep the post-link branch (prepare-d94-kernel.py)
+# and byte-identical code, so the patch is only in a 16K build's series.
+if os.environ.get('DEFCONFIG', '').endswith('_16k_defconfig'):
+    series.write_text(series.read_text() + 'native-d94-16k-trustcache.patch\n')
 print(f'PASS: D94 kernel-only checkout;{len(f["functions"])}function/{len(f["data"])}data anchors; SM7635/RAM-only retained')
 print('NOT PAYLOAD READY: install matching verified D94 policies and Data; phone roots require separate authorization')

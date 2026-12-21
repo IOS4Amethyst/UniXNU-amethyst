@@ -20,7 +20,9 @@ NAME = 'libAmethystAdreno.qualification.late.a'
 # PAGE_SIZE is inlined in every object, so a kernel takes only the archive compiled for its own page size.
 QUALIFICATIONS = {
     4096: ('50462646150', ENCRYPTED, ARCHIVE),
-    16384: None,   # d94-gpu-compile.yml page_size=16k on gpu/16k; pinned once it has run
+    # d94-gpu-compile.yml page_size=16k on gpu/16k 3d940af (NativeAdreno 6cde630 + overlays + a810-16k-cpu-pages).
+    16384: ('50706232254', 'a4d2ef55f58145dfb048fd72de8a3f97e7af673274ee4bd1478229acddcc75d1',
+            'b635f490da58f391459bc3e7a0b9065ac0493f5f49afbd6560ebb22f869b3a24'),
 }
 GPU_DEFCONFIGS = {'amethyst_defconfig': 4096, 'ios27_data_defconfig': 4096,
                   'amethyst_16k_defconfig': 16384, 'ios27_data_16k_defconfig': 16384}

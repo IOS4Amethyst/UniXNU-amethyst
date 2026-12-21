@@ -174,11 +174,17 @@ jobs:
         run: |
           set -euo pipefail
           # The qualification compiled for this defconfig's CPU page size (4K or 16K archive).
+          # Kept as release assets (run artifacts expire after 7 days); prepare checks the pinned SHA-256 either way.
           run=$(python3 scripts/prepare-d94-gpu-link.py run-id)
-          test "$(gh run view "$run" --json conclusion --jq .conclusion)" = success
-          gh run download "$run" -n d94-gpu-qualification-encrypted -D "$RUNNER_TEMP/gpu-download"
+          encrypted="$RUNNER_TEMP/gpu-download/d94-gpu-qualification-$run.tar.gz.enc"
+          mkdir -p "$RUNNER_TEMP/gpu-download"
+          if ! gh release download gpu-qualification-d94-20261221 -p "d94-gpu-qualification-$run.tar.gz.enc" -D "$RUNNER_TEMP/gpu-download"; then
+            test "$(gh run view "$run" --json conclusion --jq .conclusion)" = success
+            gh run download "$run" -n d94-gpu-qualification-encrypted -D "$RUNNER_TEMP/gpu-artifact"
+            mv "$RUNNER_TEMP/gpu-artifact/d94-gpu-qualification.tar.gz.enc" "$encrypted"
+          fi
           python3 scripts/prepare-d94-gpu-link.py prepare --core unixnu-core --device . \
-            --encrypted "$RUNNER_TEMP/gpu-download/d94-gpu-qualification.tar.gz.enc" --inputs "$RUNNER_TEMP/gpu-link"
+            --encrypted "$encrypted" --inputs "$RUNNER_TEMP/gpu-link"
 
       - name: Load verified D94 root policies
         if: env.OS_PROFILE == 'ios-27.0.1-24A446-d94ap'

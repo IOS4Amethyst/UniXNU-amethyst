@@ -560,6 +560,7 @@ findings = [
   "The stock machine driver links the amplifiers to the senary back ends, MI2S-LPAIF_WSA-RX-PRIMARY and TDM-LPAIF_WSA-RX-PRIMARY (4 slots, 32-bit or 16-bit for FS19xx; asoc/pineapple.c, msm_common.c): in AudioReach that is LPAIF type 2 (WSA), interface 0. The PRM bit clocks are CLOCK_ID_SEN_MI2S_IBIT 0x10b and CLOCK_ID_SEN_TDM_IBIT 0x20b (TDM attribute 4, invert couple no).",
   "AW882xx parts (ids 0x1852, 0x2013, 0x2032, 0x2055, 0x2071, 0x2113) reset to 48 kHz, 64 fs, 32-bit I2S; the probe sets only the channel and runs the stock start order without the vendor's register container (aw882xx_acf.bin), so there is no speaker protection tuning; amethyst-audio-atten keeps 6 dB of headroom by default.",
   "FS1945 parts answer 0x2900 at register 0x03. Their register tables come only from the vendor preset (fs19xx.fsm); the probe validates its CRC-16/ARC and writes the common and music tables for the part's address, as fs19xx_reg_init does.",
+  "drivers/NativeIOA2Audio/.gitignore keeps build/, the output of the vendored driver's scripts/run_host_tests.sh, out of the tree.",
   "Not run on hardware: the senary port settings, the amplifier start sequences and the D94 bindings are checked on the host only.",
 ]
 completion = [

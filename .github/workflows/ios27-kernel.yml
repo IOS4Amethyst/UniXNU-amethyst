@@ -100,6 +100,10 @@ jobs:
           git -C unixnu-core update-index --cacheinfo 160000,4be2d7eb05ef5a98126c91e0302c149140c0e3e1,drivers/RamBlock
           git -C unixnu-core update-index --cacheinfo 160000,42ff83e08b2265fe741d4adaf084bebe003452ba,drivers/AppleKeyStoreState
 
+      # On the defconfigs as committed: the GPU and storage steps below add archives to the selected one only.
+      - name: Check the 16K defconfigs match their 4K partners
+        run: python3 scripts/check-page-size.py defconfigs
+
       - name: Check out UEFI repo
         if: inputs.build_payload || inputs.build_firmware
         uses: actions/checkout@v4
@@ -235,9 +239,7 @@ jobs:
 
       # A 16K defconfig on a core without the 16K option would build a 4K kernel with the 4K hash cache.
       - name: Check the page size
-        run: |
-          python3 scripts/check-page-size.py defconfigs
-          python3 scripts/check-page-size.py core --core unixnu-core --defconfig "$DEFCONFIG" --os "$OS_PROFILE"
+        run: python3 scripts/check-page-size.py core --core unixnu-core --defconfig "$DEFCONFIG" --os "$OS_PROFILE"
 
       - name: Build kernel
         working-directory: ./unixnu-core

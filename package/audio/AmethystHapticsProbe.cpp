@@ -100,12 +100,22 @@ bool transfer(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t r
     gHap.busFailures++;
     return false;
 }
+// Stock (aw_haptic.h AW_I2C_RETRIES, AW_I2C_RETRY_DELAY): each transfer is tried twice, 2 ms apart.
+template <typename F> bool retried(F once) {
+    for (int i = 0; i < 2; ++i) {
+        if (once()) return true;
+        IOSleep(2);
+    }
+    return false;
+}
 int busRead8(void *, uint8_t address, uint8_t reg, uint8_t *value) {
-    if (!transfer(address, &reg, 1, 1)) return -1;
+    if (!retried([&] {return transfer(address, &reg, 1, 1);})) return -1;
     *value = (uint8_t)(gHap.bus.rx & 0xff);
     return 0;
 }
-int busWrite(void *, uint8_t address, const uint8_t *bytes, uint32_t length) {return transfer(address, bytes, length, 0) ? 0 : -1;}
+int busWrite(void *, uint8_t address, const uint8_t *bytes, uint32_t length) {
+    return retried([&] {return transfer(address, bytes, length, 0);}) ? 0 : -1;
+}
 void busSleep(void *, uint32_t ms) {IOSleep(ms);}
 const HapBus kBus = {busRead8, busWrite, busSleep, nullptr};
 
@@ -237,7 +247,13 @@ int opStart(void *) {
     if (!setupPins()) {fail(30); return -1;}
     if (!setupBus()) {fail(31); return -1;}
     stage(40);
-    if (hap_identify(&kBus, &gHap.hap)) {report(); fail(40); return -1;}
+    // awinic_parse_chipid and sih688x_probe read the id up to 5 times, 2-2.5 ms apart, after the reset pulse.
+    bool found = false;
+    for (int i = 0; i < 5 && !found; ++i) {
+        found = hap_identify(&kBus, &gHap.hap) == 0;
+        if (!found) IOSleep(3);
+    }
+    if (!found) {report(); fail(40); return -1;}
     if (hap_init(&kBus, &gHap.hap)) {report(); fail(41); return -1;}
     stage(50);
     if (!loadLibrary()) {report(); fail(50); return -1;}

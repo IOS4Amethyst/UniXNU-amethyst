@@ -756,6 +756,7 @@ procedure = [
   "Boot the image, reboot to recovery, run python3 scripts/log/pull-log.py --out <dir> --serial <serial>, read latest.txt, slots.txt and msgbuf.txt.",
 ]
 findings = [
+  "sheng-lite also disables com.apple.cameracaptured (BootWatchdogPolicy.c): there is no camera driver, the D94 kernel has no PE_builtin_boot_args hook so the builtin sheng-disable-jobs never applied, and gpu42-16kaud's cpu-top rows showed it at 80-100 % of a core (peak 194 %) from 20 s to 226 s, including while the keyboard froze.",
   "BootLog.c prints [audio-ioa2] beside [audio] and [amps]: whether the NativeIOA2Audio endpoints were published, which, the Speaker starts and periods taken from its ring, the port and the FS19xx preset size (audio/AmethystAudioProbe.cpp).",
   "BootLog.c prints [haptics] when amethyst-haptics is set: the motor bring-up stage, which part answered, the library bytes in its RAM, loops started, envelope samples from iOS, the last gain and bus failures.",
   "[audio] i2cfail counts every failed amplifier transfer, the stock-style retries included, so a value above zero with st past 40 means the parts answered after retrying.",

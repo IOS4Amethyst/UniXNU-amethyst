@@ -129,9 +129,26 @@ def resolve(image, raw, compiled, ipad, hid_c2):
     return scored[0][1]
 
 
+def follow_stub(word, pointer, a):
+    """The function behind a kext's authenticated call stub (adrp x17; add x17, x17, #imm; ldr x16, [x17]; braa x16, x17), else a.
+
+    On D94 each kext reaches IOService's constructor through its own stub (IOHIDFamily's at IOHIDDevice's C2 + 16 and
+    IOAudio2Family's are different addresses), so the calls only meet at the stubs' target."""
+    w0 = word(a)
+    if w0 & 0x9f00001f != 0x90000011 or word(a + 4) & 0xffc003ff != 0x91000231 or word(a + 8) != 0xf9400230 \
+            or word(a + 12) != 0xd71f0a11:
+        return a
+    page = (a & ~0xfff) + (lambda v: v - (1 << 21) if v >> 20 else v)(((w0 >> 29) & 3) | (((w0 >> 5) & 0x7ffff) << 2)) * 4096
+    target = pointer(page + ((word(a + 4) >> 10) & 0xfff))
+    return target if target is not None else a
+
+
 def resolve_vtable(image, raw, compiled, ipad, hid_c2, auth, vt):
     """resolve() for one candidate vtable."""
     word = lambda a: struct.unpack_from('<I', raw, image.offset(a, 4))[0]
+    fixups = image.fixups()
+    pointer = lambda a: fixups[a][0] if a in fixups else None
+    service = follow_stub(word, pointer, hid_c2)
     slot_of = {}
     for i, (symbol, _) in enumerate(compiled):
         key = method_key(symbol)
@@ -141,7 +158,7 @@ def resolve_vtable(image, raw, compiled, ipad, hid_c2, auth, vt):
 
     def branch_target(a):
         x = word(a)
-        return a + sx(x & 0x3ffffff, 26) * 4 if x >> 26 in (0x05, 0x25) else None
+        return follow_stub(word, pointer, a + sx(x & 0x3ffffff, 26) * 4) if x >> 26 in (0x05, 0x25) else None
 
     def adrp(a):
         x = word(a)
@@ -164,7 +181,7 @@ def resolve_vtable(image, raw, compiled, ipad, hid_c2, auth, vt):
             b = a + 4 * k
             if word(b) == BTI_C:
                 break
-            if branch_target(b) == hid_c2:
+            if branch_target(b) == service:
                 calls_service = True
             base = adrp(b)
             if base is not None and calls_service:
@@ -174,7 +191,16 @@ def resolve_vtable(image, raw, compiled, ipad, hid_c2, auth, vt):
                     stores_vt = True
         if calls_service and stores_vt:
             c2s.append(a)
-    if len(c2s) != 1:
+    # The complete (C1) and base (C2) constructors can be separate copies of one body (D94: two adjacent ones). Compare them with
+    # branches as absolute targets (their PC-relative encodings differ) and take the first, as the iPad binding does.
+    def body(a):
+        out = []
+        for k in range(14):
+            x = word(a + 4 * k)
+            out.append(('b', branch_target(a + 4 * k)) if x >> 26 in (0x05, 0x25) else x)
+        return tuple(out)
+
+    if not c2s or len({body(a) for a in c2s}) != 1:
         raise SystemExit(f'IOAudio2Device constructor: {len(c2s)} candidates {[hex(a) for a in c2s]}')
     c2 = c2s[0]
     targets = []

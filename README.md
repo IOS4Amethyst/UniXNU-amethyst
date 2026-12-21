@@ -63,7 +63,8 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 | Buttons | ✅ Working | |
 | Lock screen / Setup | ✅ Working | Setup skipped in-kernel; swipe up to the home screen |
 | Persistence | ⏳ Not started | |
-| Audio, Wi-Fi, Bluetooth, cellular, cameras, sensors | ⏳ Not started | |
+| Speaker | ⏳ Untested | `adsp=2 amethyst-audio=7`: NativeIOA2Audio endpoints, DSP and amplifiers (porting.toml audio) |
+| Wi-Fi, Bluetooth, cellular, cameras, sensors | ⏳ Not started | |
 
 The per-build record (CI runs, kernel hashes, boot arguments, log evidence) is in
 [`scripts/bringup-24A446/HANDOFF.md`](scripts/bringup-24A446/HANDOFF.md) and

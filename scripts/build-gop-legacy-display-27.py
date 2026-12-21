@@ -561,6 +561,60 @@ wifi_objects = [Path(line.split(' ', 1)[1]) for line in wifi_build.splitlines() 
 require(wifi_objects, 'build-ath11k-wifi.py built no objects')
 touch_objects += wifi_objects
 print(f'Wi-Fi: ath11k module {len(wifi_objects)} objects, board glue and WPSS thread')
+# Audio (amethyst-audio; package/audio/AmethystAudioProbe.cpp): breezeczz's NativeIOA2Audio (drivers/NativeIOA2Audio, b96ef3d) publishes
+# IOAudio2Device endpoints for audiomxd, bound here to the IOAudio2Family of this fileset: its iPad thunks are replaced by
+# gen-ioa2-bindings-d94.py's, found by content in the D94 kernelcache. The speaker path behind it is asteroids' (same SoC) with amethyst's
+# board steps: the GENI I2C core, the DSP packet router and graph commands, and the amplifiers (AmethystAmps.c). NATIVE_IOA2_AUDIO_DIR
+# names another checkout of the driver.
+IOA2 = Path(os.environ.get('NATIVE_IOA2_AUDIO_DIR') or (ROOT / 'kits' / KIT).resolve().parent / 'drivers/NativeIOA2Audio')
+require((IOA2 / 'include/NativeIOA2Audio.h').is_file(), f'{IOA2}: the NativeIOA2Audio driver is missing')
+AUDIO_KIT = ROOT / 'kits' / KIT / 'audio'
+IOA2_OUT = OUT / 'native-ioa2-audio'
+IOA2_OUT.mkdir(parents=True, exist_ok=True)
+ioa2_include = ('-I', str(IOA2 / 'include'))
+compile_c(IOA2 / 'src/NativeIOA2Core.c', IOA2_OUT / 'NativeIOA2Core.o', ('-Oz', '-ffreestanding') + ioa2_include + touch_c_kept)
+
+
+def compile_cpp_asm(src, dst, extra=()):
+    """compile_cpp to assembly (-S), for the driver's post-processing."""
+    cmd, args, i = [], r['arguments'], 0
+    while i < len(args):
+        value = args[i]
+        if value == r['file']:
+            cmd.append(str(src))
+        elif value == '-c':
+            cmd.append('-S')
+        elif value == '-o':
+            cmd += ['-o', str(dst)]
+            i += 1
+        elif value in ('-MF', '-MT', '-MJ'):
+            i += 1
+        elif value == '-Xclang' and args[i + 1].startswith('-W'):
+            i += 1
+        elif not value.startswith('-W'):
+            cmd.append(value)
+        i += 1
+    if '-S' not in cmd:
+        cmd.append('-S')
+    cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
+            '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion', '-I', str(ROOT / '.cache/xnu-work/osfmk'), *extra]
+    run(cmd, cwd=r['directory'])
+
+
+compile_cpp_asm(IOA2 / 'src/NativeIOA2Audio.cpp', IOA2_OUT / 'NativeIOA2Audio.raw.s', ('-Oz', '-mgeneral-regs-only') + ioa2_include + touch_cpp_kept)
+run(['python3', IOA2 / 'scripts/patch_ioa2_asm.py', '--in', IOA2_OUT / 'NativeIOA2Audio.raw.s', '--out', IOA2_OUT / 'NativeIOA2Audio.s'])
+print(run(['python3', Path(__file__).resolve().with_name('gen-ioa2-bindings-d94.py'), ROOT / 'kits/XnuPrelink', kernelcache,
+           IOA2_OUT / 'NativeIOA2Audio.s', IOA2 / 'abi/ios27-24A446/IOAudio2Bindings.S', IOA2_OUT / 'IOAudio2Bindings-d94.S'], text=True), end='')
+for stem, src in (('NativeIOA2Audio.late', IOA2_OUT / 'NativeIOA2Audio.s'), ('IOAudio2Bindings-d94', IOA2_OUT / 'IOAudio2Bindings-d94.S')):
+    run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', src, '-o', IOA2_OUT / (stem + '.o')])
+audio_flags = ('-I', str(AUDIO_KIT), '-I', str(WIFI_KIT), '-I', str(TOUCH), '-I', str(ROOT / 'kits' / KIT)) + ioa2_include
+compile_cpp(AUDIO_KIT / 'AmethystAudioProbe.cpp', OUT / 'AmethystAudioProbe.o', audio_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
+touch_objects += [IOA2_OUT / 'NativeIOA2Core.o', IOA2_OUT / 'NativeIOA2Audio.late.o', IOA2_OUT / 'IOAudio2Bindings-d94.o',
+                  OUT / 'AmethystAudioProbe.o']
+for stem in ('GeniI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps'):
+    compile_c(AUDIO_KIT / (stem + '.c'), OUT / (stem + '.o'), audio_flags + touch_c_kept)
+    touch_objects.append(OUT / (stem + '.o'))
+print('Audio: NativeIOA2Audio bound to the D94 IOAudio2Family, speaker path built')
 # AmethystBacklight registers under the kext lock (AmethystPanel.cpp OSKextRegisterBoardClasses) and runs its globalized initializer there.
 backlight_late = OUT / 'AmethystBacklight.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystBacklight.cpp',
@@ -584,7 +638,7 @@ run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'or
 sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
             ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h', ROOT / 'drivers/GopFramebuffer/NativeGpuTrace.h', source,
-           ROOT / 'scripts' / ABI_PATH.name]
+           ROOT / 'scripts' / ABI_PATH.name, AUDIO_KIT / 'AmethystAudioProbe.cpp', AUDIO_KIT / 'AmethystAmps.c']
 (OUT / 'build-report.json').write_text(json.dumps(dict(
     source_sha256={str(p.relative_to(ROOT)): sha(p) for p in sources}, generated_abi_sha256=sha(OUT / 'OriginalLegacyFramebufferABI.h'),
     kernelcache_sha256=abi['kernelcache_sha256'], compiled_object_sha256=sha(obj), archive_sha256=sha(archive),

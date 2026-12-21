@@ -195,6 +195,7 @@ extern volatile int32_t native_mic_capture[8] __attribute__((weak_import));
 #include "ShengAudioAbi.h"
 extern const ShengAudioDiag *sheng_audio_diag(void) __attribute__((weak_import));
 extern volatile uint64_t native_audio_pa __attribute__((weak_import));
+extern volatile int32_t amethyst_audio_ioa2[8] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
@@ -1595,9 +1596,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
   }
-  // Speaker playback (AudioProbe.cpp): stage (70 done; negative: the failing step), last DSP status, DSP answers, buffer map handle,
-  // buffers sent and returned, amplifiers identified / PLL locked / reporting errors (bit per amplifier), SMMU result, the two I2C engines,
-  // last opcode, I2C failures, DFS level 0 kHz, ms to playing; then per amplifier: device id, revision, EINT1, EINT2.
+  // Speaker playback (audio/AmethystAudioProbe.cpp, amethyst-audio=3): stage (60 serving; negative: the failing step), last DSP status,
+  // DSP answers, buffer map handle, periods sent and returned, amplifiers identified / powered / failed (bit per amplifier), SMMU result,
+  // I2C engine, PRM results, last opcode, I2C failures, output starts | stops << 16, ms to publishing; then per amplifier (top, bottom):
+  // family << 16 | id (family 1 AW882xx, 2 FS19xx), init result, status after init, status while playing.
   if (&native_audio_stats && native_audio_stats[0]) {
     char row[240];
     snprintf(row, sizeof row, "[audio] st=%d status=%d ans=%d map=%x sent=%d done=%d amps=%x lock=%x err=%x smmu=%x bus=%x/%x op=%x i2cfail=%d starts=%x serve=%dms",
@@ -1613,6 +1615,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                native_audio_amps[3][0], native_audio_amps[3][1], native_audio_amps[3][2], native_audio_amps[3][3],
                native_audio_amps[4][0], native_audio_amps[4][1], native_audio_amps[4][2], native_audio_amps[4][3],
                native_audio_amps[5][0], native_audio_amps[5][1], native_audio_amps[5][2], native_audio_amps[5][3]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    // NativeIOA2Audio (amethyst-audio): publish result (1 published), endpoints (1 Speaker, 8 Actuator), Speaker starts, periods from
+    // the endpoint's ring, silent periods, the endpoint's volume, port (1 I2S, 2 TDM | width << 8 | slots << 16), FS preset bytes (-1
+    // none in the add-on, -2 invalid).
+    if (&amethyst_audio_ioa2) {
+      snprintf(row, sizeof row, "[audio-ioa2] pub=%d ep=%x starts=%d ring=%d silent=%d vol=%d port=%x fsm=%d",
+               amethyst_audio_ioa2[0], amethyst_audio_ioa2[1], amethyst_audio_ioa2[2], amethyst_audio_ioa2[3], amethyst_audio_ioa2[4],
+               amethyst_audio_ioa2[5], amethyst_audio_ioa2[6], amethyst_audio_ioa2[7]);
       at = put(out, at, cap, row, sizeof row);
     }
     // The audio channel's GLINK sends (AdspProbe.cpp noteChannel): sent, deferred, refused, queued, intent asked, remote intents, the

@@ -521,12 +521,14 @@ evidence = []
 
 [[area]]
 id = "audio"
-status = "planned"
+status = "implemented"
 components = []
 paths = [
+  "drivers/NativeIOA2Audio/*",
   "package/*Adsp*",
   "package/*Audio*",
   "package/*Gpr*",
+  "package/audio/*",
   "package/QcomGlink*",
   "package/QcomMdt*",
   "package/QcomSmem*",
@@ -534,29 +536,39 @@ paths = [
   "scripts/*adsp*",
   "scripts/*audio*",
   "scripts/*gpr*",
+  "scripts/*ioa2*",
   "scripts/log/ShengAudioAbi.h",
 ]
 inputs = [
-  "ADSP firmware, codec and routes are not inventoried.",
+  "The audio DSP started by the WPSS thread (adsp=2, package/wifi/AmethystWpssRemote.cpp) and its adsp_apps packet router channel.",
+  "Speakers: two smart amplifiers on QUPv3 SE12 (0x894000, gpio55/56), top 0x34 (reset gpio54, earpiece switch gpio35) and bottom 0x35 (reset gpio146, an eGPIO), fed by the senary port on the LPASS LPI pins gpio10-13 (stock dtbo amethyst-audio-amp.dtsi, amethyst-audio-codec.dtsi). Xiaomi fits Awinic AW882xx or FourSemi FS1945 parts (aw882xx_dlkm probes both).",
+  "FS1945 parts need the phone's /vendor/firmware/fs19xx.fsm in the GPU add-on (scripts/bringup-24A446/addon-trustcache.py addfiles).",
+  "breezeczz/NativeIOA2Audio b96ef3d (BSD-2-Clause-Patent), vendored in drivers/NativeIOA2Audio.",
 ]
 configuration = [
-  "No audio component is selected.",
+  "amethyst-audio bits: 1 publishes the NativeIOA2Audio endpoints (silent alone), 2 plays the Speaker through the DSP and amplifiers (needs adsp=2), 4 plays a 750 Hz tone at boot. 0 or absent: nothing runs.",
+  "amethyst-audio-bus picks the port (0: I2S 2 x 32 bits on data line 0 for AW882xx parts, TDM 4 x 16-bit slots for FS19xx parts); amethyst-audio-atten (default 6 dB), amethyst-audio-fs-vol, amethyst-audio-lag, amethyst-audio-prm, amethyst-audio-pa, amethyst-audio-tone-ms and -tone-atten tune it (package/audio/AmethystAudioProbe.cpp).",
 ]
 procedure = [
-  "Inventory the ADSP firmware and codec from the Android device tree.",
+  "Boot with adsp=2 amethyst-audio=7 and read the [adsp], [audio], [amps] and [audio-ioa2] rows: stage 60 is serving, amps= the parts found, [amps] family << 16 | id per part, [audio-ioa2] pub=1 when the endpoints are published.",
+  "Run python3 scripts/check-amethyst-audio-host.py (and --modules <android_kernel_xiaomi_sm7635-modules> for the AW register table) and python3 scripts/test-ioa2-bindings-d94.py after changing the amplifier code, the AudioReach packets or the bindings generator.",
 ]
 findings = [
-  "The D94 port performs no hardware audio qualification.",
-  "Only the sheng audio ABI header is carried for log tooling.",
+  "NativeIOA2Audio's thunks (drivers/NativeIOA2Audio/abi/ios27-24A446/IOAudio2Bindings.S) are iPad fileset addresses. scripts/gen-ioa2-bindings-d94.py finds the same 46 targets in the iPhone17,2 kernelcache by content during the kernel build: the IOAudio2Device vtable by the compiled vtable's 197 diversities, each method at its slot, D2 at slot 0, C2 as the function that calls IOService's constructor and stores the vtable.",
+  "The stock machine driver links the amplifiers to the senary back ends, MI2S-LPAIF_WSA-RX-PRIMARY and TDM-LPAIF_WSA-RX-PRIMARY (4 slots, 32-bit or 16-bit for FS19xx; asoc/pineapple.c, msm_common.c): in AudioReach that is LPAIF type 2 (WSA), interface 0. The PRM bit clocks are CLOCK_ID_SEN_MI2S_IBIT 0x10b and CLOCK_ID_SEN_TDM_IBIT 0x20b (TDM attribute 4, invert couple no).",
+  "AW882xx parts (ids 0x1852, 0x2013, 0x2032, 0x2055, 0x2071, 0x2113) reset to 48 kHz, 64 fs, 32-bit I2S; the probe sets only the channel and runs the stock start order without the vendor's register container (aw882xx_acf.bin), so there is no speaker protection tuning; amethyst-audio-atten keeps 6 dB of headroom by default.",
+  "FS1945 parts answer 0x2900 at register 0x03. Their register tables come only from the vendor preset (fs19xx.fsm); the probe validates its CRC-16/ARC and writes the common and music tables for the part's address, as fs19xx_reg_init does.",
+  "Not run on hardware: the senary port settings, the amplifier start sequences and the D94 bindings are checked on the host only.",
 ]
 completion = [
   "Each declared route carries the selected audio format through playback or capture and handles start/stop correctly.",
 ]
 limits = [
-  "Not implemented.",
+  "Untested on the phone. Speaker only: no earpiece (Receiver), microphone or headphone route.",
+  "AW882xx parts run without the vendor's tuning container.",
 ]
 next_action = [
-  "Identify the codec and ADSP firmware.",
+  "Boot adsp=2 amethyst-audio=7 and read the [audio], [amps] and [audio-ioa2] rows; if the tone is silent, try amethyst-audio-bus=0x21 (I2S on data line 1) or =2 (TDM).",
 ]
 evidence = []
 

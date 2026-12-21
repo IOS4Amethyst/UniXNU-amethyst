@@ -25,6 +25,8 @@ DEVICE = Path(__file__).resolve().parents[1]
 PAGE_KEYS = ('XNU_ARM64_16K_PAGES', 'XNU_NATIVE_CS_HASH_CACHE')
 CORE_PATCH = 'arm64-bcm2837-16k-option.patch'
 FLAG = '-DXNU_ARM64_16K_PAGES=1'
+# Compile records spell it as one argument or as '-D', 'XNU_ARM64_16K_PAGES=1'.
+FLAG_RE = re.compile(r'"-D(?:",\s*")?XNU_ARM64_16K_PAGES=1"')
 # The records the archive builders (build-amethyst-*.py, build-arm-driver.py, ...) copy flags from.
 KEY_RECORDS = (('osfmk', 'startup.o.json'), ('bsd', 'bsd_init.o.json'), ('iokit', 'IOPlatformExpert.cpo.json'))
 
@@ -142,7 +144,7 @@ def check_kernel(a):
         if not records:
             errors.append(f'{obj.name}: no compile records')
             continue
-        flagged = {r for r in records if FLAG in r.read_text(errors='replace')}
+        flagged = {r for r in records if FLAG_RE.search(r.read_text(errors='replace'))}
         print(f'{obj.name}: {len(records)} compile records, {len(flagged)} with {FLAG}; '
               f'defconfig wants {"16K" if want else "4K"}')
         if not want:

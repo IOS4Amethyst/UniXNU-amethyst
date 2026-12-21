@@ -171,7 +171,10 @@ def compile_objects(core, device, inputs, output):
     print('d94-gpu-compile: env XNU_ARM64_16K_PAGES=%s; page defines: %s' % (env.get('XNU_ARM64_16K_PAGES'), {
         language: [x for x in live['arguments'] if 'PAGE' in x or '16K' in x] for language, live in records.items()}))
     for language, live in records.items():
-        live16 = '-DXNU_ARM64_16K_PAGES=1' in live['arguments']
+        arguments = live['arguments']
+        defines = {a[2:] for a in arguments if a.startswith('-D') and len(a) > 2}
+        defines.update(arguments[i + 1] for i, a in enumerate(arguments[:-1]) if a == '-D')
+        live16 = 'XNU_ARM64_16K_PAGES=1' in defines
         require(live16 == (staged_pages == 16384), f'{language}: live recipe and staged driver disagree on CPU pages')
     require((staged_pages == 16384) == ('NativeAdrenoQueryCpuPages' in (inputs / 'NativeAdreno/NativeAdrenoCpu.cpp').read_text()),
             'staged driver page code does not match its page size')

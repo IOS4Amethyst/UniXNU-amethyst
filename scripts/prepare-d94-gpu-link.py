@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -133,7 +134,9 @@ def live_page_bytes():
     # The live recipe the archive builders copy flags from (cwd is the build tree): 16K kernels carry the flag.
     record = Path('build/xnu/ios-obj/RELEASE_ARM64_BCM2837/iokit/RELEASE/IOPlatformExpert.cpo.json')
     require(record.is_file(), 'missing live recipe: ' + str(record))
-    return 16384 if '-DXNU_ARM64_16K_PAGES=1' in record.read_text() else 4096
+    # Records spell the define as one argument or as '-D', 'XNU_ARM64_16K_PAGES=1'.
+    flagged = re.search(r'"-D(?:",\s*")?XNU_ARM64_16K_PAGES=1"', record.read_text())
+    return 16384 if flagged else 4096
 
 
 def stage(a):

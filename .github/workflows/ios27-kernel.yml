@@ -18,7 +18,7 @@ on:
         required: false
         default: "43184772128"
       defconfig:
-        description: Defconfig name
+        description: "Defconfig name (*_16k_defconfig: 16K CPU pages; needs gpu_full_link for the v2 core)"
         required: true
         default: amethyst_defconfig
       build_payload:
@@ -169,9 +169,10 @@ jobs:
           ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
         run: |
           set -euo pipefail
-          test "$DEFCONFIG" = amethyst_defconfig || test "$DEFCONFIG" = ios27_data_defconfig
-          test "$(gh run view 50462646150 --json conclusion --jq .conclusion)" = success
-          gh run download 50462646150 -n d94-gpu-qualification-encrypted -D "$RUNNER_TEMP/gpu-download"
+          # The qualification compiled for this defconfig's CPU page size (4K or 16K archive).
+          run=$(python3 scripts/prepare-d94-gpu-link.py run-id)
+          test "$(gh run view "$run" --json conclusion --jq .conclusion)" = success
+          gh run download "$run" -n d94-gpu-qualification-encrypted -D "$RUNNER_TEMP/gpu-download"
           python3 scripts/prepare-d94-gpu-link.py prepare --core unixnu-core --device . \
             --encrypted "$RUNNER_TEMP/gpu-download/d94-gpu-qualification.tar.gz.enc" --inputs "$RUNNER_TEMP/gpu-link"
 
@@ -232,11 +233,20 @@ jobs:
           PY
           echo "UNIXNU_KERNELCACHE=$GITHUB_WORKSPACE/unixnu-core/out/ipsw/24A446/kernelcache.decompressed" >> "$GITHUB_ENV"
 
+      # A 16K defconfig on a core without the 16K option would build a 4K kernel with the 4K hash cache.
+      - name: Check the page size
+        run: |
+          python3 scripts/check-page-size.py defconfigs
+          python3 scripts/check-page-size.py core --core unixnu-core --defconfig "$DEFCONFIG" --os "$OS_PROFILE"
+
       - name: Build kernel
         working-directory: ./unixnu-core
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./unixnu build kernel --os "$OS_PROFILE" -D "$GITHUB_WORKSPACE"
+
+      - name: Check the kernel's page size
+        run: python3 scripts/check-page-size.py kernel --defconfig "$DEFCONFIG" --tree "unixnu-core/out/amethyst/$OS_PROFILE/${DEFCONFIG%_defconfig}/tree"
 
       - name: Verify retained GPU full-link output
         if: inputs.gpu_full_link

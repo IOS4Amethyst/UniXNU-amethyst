@@ -15,6 +15,14 @@ import tomllib
 ENCRYPTED = '97abd8851a49cf26454f388e65e2932c415ecd7b9f53a2eb21f9819e056f9d84'
 ARCHIVE = '55306686df38f029f64fc903e2de69bf83504858b4b0ca305ee9c12565c0d4ab'
 NAME = 'libAmethystAdreno.qualification.late.a'
+# The qualification each CPU page size links (d94-gpu-compile.yml page_size): run id, encrypted artifact, archive.
+# PAGE_SIZE is inlined in every object, so a kernel takes only the archive compiled for its own page size.
+QUALIFICATIONS = {
+    4096: ('50462646150', ENCRYPTED, ARCHIVE),
+    16384: None,   # d94-gpu-compile.yml page_size=16k on gpu/16k; pinned once it has run
+}
+GPU_DEFCONFIGS = {'amethyst_defconfig': 4096, 'ios27_data_defconfig': 4096,
+                  'amethyst_16k_defconfig': 16384, 'ios27_data_16k_defconfig': 16384}
 # Headers UniXNU v2's arch patches extend (declarations, a flag, a 16K block compiled out under 4K pages):
 # thread_group.h (arm64-ui-critical-tg-ageout, arm64-connectivity-tg-isolation), kern_memorystatus.h
 # (arm64-memorystatus-idle-warn), caches_internal.h (arm64-hotpath-cache-idle), BCM2837.h (arm64-bcm2837-16k-option).
@@ -38,9 +46,18 @@ def builder():
     return module
 
 
-def validate(directory):
+def pins(page_bytes):
+    require(QUALIFICATIONS.get(page_bytes), f'no GPU qualification pinned for {page_bytes}-byte CPU pages')
+    return QUALIFICATIONS[page_bytes]
+
+
+def validate(directory, page_bytes=None):
     report = json.loads((directory / 'qualification.json').read_text())
-    require(sha(directory / NAME) == ARCHIVE == report['archive']['sha256'], 'archive hash mismatch')
+    # Qualifications from before d94-gpu-compile.py recorded cpu_page_bytes were all 4 KiB.
+    recorded = report.get('cpu_page_bytes', 4096)
+    require(page_bytes is None or recorded == page_bytes, f'archive compiled for {recorded}-byte pages, kernel uses {page_bytes}')
+    archive = pins(recorded)[2]
+    require(sha(directory / NAME) == archive == report['archive']['sha256'], 'archive hash mismatch')
     members = subprocess.check_output(['llvm-ar', 't', str(directory / NAME)], text=True).splitlines()
     members = [n for n in members if not n.startswith('__.SYMDEF')]
     require(members == report['archive']['members'] and len(members) == 39, 'archive inventory mismatch')
@@ -58,14 +75,18 @@ def validate(directory):
 
 
 def prepare(a):
-    require(sha(a.encrypted) == ENCRYPTED, 'encrypted artifact hash mismatch')
+    # The Data-mount boot config (ios27_data_defconfig) takes the same GPU archive as the link audit config.
+    selected = os.environ.get('DEFCONFIG', 'amethyst_defconfig')
+    require(selected in GPU_DEFCONFIGS, 'unsupported GPU defconfig: ' + selected)
+    page_bytes = GPU_DEFCONFIGS[selected]
+    require(sha(a.encrypted) == pins(page_bytes)[1], 'encrypted artifact hash mismatch')
     a.inputs.mkdir(parents=True, exist_ok=False)
     tar = a.inputs / 'inputs.tar.gz'
     subprocess.run(['openssl', 'enc', '-d', '-aes-256-cbc', '-pbkdf2', '-iter', '200000',
                     '-pass', 'env:ARTIFACT_PASSPHRASE', '-in', str(a.encrypted), '-out', str(tar)], check=True)
     with tarfile.open(tar) as stream:
         stream.extractall(a.inputs, filter='data')
-    validate(a.inputs / 'qualification')
+    validate(a.inputs / 'qualification', page_bytes)
     board = a.device / 'board.toml'
     text = board.read_text()
     config = tomllib.loads(text)
@@ -85,9 +106,6 @@ def prepare(a):
     text = series.read_text()
     require('native-d94-release-display.patch' in text and 'native-d94-release-gpu.patch' not in text, 'patch ordering')
     series.write_text(text.rstrip() + '\nnative-d94-release-gpu.patch\n')
-    # The Data-mount boot config (ios27_data_defconfig) takes the same GPU archive as the link audit config.
-    selected = os.environ.get('DEFCONFIG', 'amethyst_defconfig')
-    require(selected in ('amethyst_defconfig', 'ios27_data_defconfig'), 'unsupported GPU defconfig: ' + selected)
     config = a.device / 'configs' / selected
     text = config.read_text()
     needle = 'CONFIG_XNU_EXTRA_LD_ARCHIVES="'
@@ -111,9 +129,16 @@ def prepare(a):
     profile.write_text(text.replace(', "--allow-missing"', ''))
 
 
+def live_page_bytes():
+    # The live recipe the archive builders copy flags from (cwd is the build tree): 16K kernels carry the flag.
+    record = Path('build/xnu/ios-obj/RELEASE_ARM64_BCM2837/iokit/RELEASE/IOPlatformExpert.cpo.json')
+    require(record.is_file(), 'missing live recipe: ' + str(record))
+    return 16384 if '-DXNU_ARM64_16K_PAGES=1' in record.read_text() else 4096
+
+
 def stage(a):
     directory = a.inputs / 'qualification'
-    report = validate(directory)
+    report = validate(directory, live_page_bytes())
     exports = Path('build/xnu/ios-obj/EXPORT_HDRS')
     drift = []
     for name, digest in report['headers'].items():
@@ -174,13 +199,18 @@ def verify(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode', choices=['prepare', 'stage', 'verify', 'validate'])
+    p.add_argument('mode', choices=['prepare', 'stage', 'verify', 'validate', 'run-id'])
     p.add_argument('--core', type=Path)
     p.add_argument('--device', type=Path)
     p.add_argument('--inputs', type=Path)
     p.add_argument('--encrypted', type=Path)
     a = p.parse_args()
-    if a.mode == 'validate':
+    if a.mode == 'run-id':
+        # The qualification run the kernel workflow downloads for $DEFCONFIG.
+        selected = os.environ.get('DEFCONFIG', 'amethyst_defconfig')
+        require(selected in GPU_DEFCONFIGS, 'unsupported GPU defconfig: ' + selected)
+        print(pins(GPU_DEFCONFIGS[selected])[0])
+    elif a.mode == 'validate':
         validate(a.inputs)
         print('PASS: pinned 39-member late archive, native target, donor and header provenance')
     else:

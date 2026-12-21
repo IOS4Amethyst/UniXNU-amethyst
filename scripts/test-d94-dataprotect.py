@@ -18,6 +18,6 @@ for needle in ('"owner-dataprotect"', '"com.unixnu.dataprotect-class"', 'native_
                'native_dataprotect_setattr(*vpp, &native_dp_va, ctx);', '!(vfs_flags(mp) & MNT_CPROTECT)'):
     assert needle in patch, needle
 assert 'native-d94-ios27-shims.patch\\nnative-d94-dataprotect.patch\\n' in prepare
-assert "selected in ('amethyst_defconfig', 'ios27_data_defconfig')" in gpu
-assert 'test "$DEFCONFIG" = amethyst_defconfig || test "$DEFCONFIG" = ios27_data_defconfig' in workflow
+assert "'ios27_data_defconfig': 4096" in gpu and "'ios27_data_16k_defconfig': 16384" in gpu
+assert 'prepare-d94-gpu-link.py run-id' in workflow
 print('PASS: owner-dataprotect emulation patch wired; GPU relink accepts the Data defconfig')

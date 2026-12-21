@@ -41,11 +41,18 @@ struct reset_maps {
   uint64_t obs_size, chn_size;
   int find;   // br_find's result, -1 before it ran
 };
+// io_map maps whole pages from trunc_page(phys) and returns the start plus phys's offset in its page; ml_io_unmap passes its range to
+// pmap_remove and kmem_free unrounded. Unmap exactly what was mapped: on 16K pages the 0x3000 core window panicked in
+// pmap_remove_options_internal ("invalid address range ...c000, ...f000"), and cnfg (0xc42d000) is not 16K-aligned.
+static void unmap(volatile uint32_t *p, uint64_t size) {
+  const vm_offset_t va = (vm_offset_t)p, start = va & ~(vm_offset_t)PAGE_MASK;
+  ml_io_unmap(start, (vm_size_t)((va - start + size + PAGE_MASK) & ~(uint64_t)PAGE_MASK));
+}
 static void unmap_all(struct reset_maps *m) {
-  if (m->a.core) ml_io_unmap((vm_offset_t)m->a.core, SpmiCoreSize);
-  if (m->a.cnfg) ml_io_unmap((vm_offset_t)m->a.cnfg, SpmiCnfgSize);
-  if (m->obs) ml_io_unmap((vm_offset_t)m->obs, (vm_size_t)m->obs_size);
-  if (m->chn) ml_io_unmap((vm_offset_t)m->chn, (vm_size_t)m->chn_size);
+  if (m->a.core) unmap(m->a.core, SpmiCoreSize);
+  if (m->a.cnfg) unmap(m->a.cnfg, SpmiCnfgSize);
+  if (m->obs) unmap(m->obs, m->obs_size);
+  if (m->chn) unmap(m->chn, m->chn_size);
   memset(m, 0, sizeof *m);
 }
 // Maps the arbiter, finds the SDAM's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.

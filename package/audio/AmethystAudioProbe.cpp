@@ -268,15 +268,28 @@ bool transfer(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t r
     native_audio_stats[13] = native_audio_stats[13] + 1;
     return false;
 }
+// Stock (aw882xx_i2c_read/write in aw882xx_dlkm, fsm_i2c.c): 5 tries 5 ms apart; when all fail, sleep 3 s and go again. On amethyst
+// the FS1945 parts NACK the first transfers after reset ("retray 5 times,still error,try usleep 3s") and answer after the wait.
+// Each failed try still counts in [audio] i2cfail.
+template <typename F> bool retried(F once) {
+    for (int round = 0; round < 2; ++round) {
+        for (int i = 0; i < 5; ++i) {
+            if (once()) return true;
+            IOSleep(5);
+        }
+        if (!round) IOSleep(3000);
+    }
+    return false;
+}
 int busRead16(void *, uint8_t address, uint8_t reg, uint16_t *value) {
-    if (!transfer(address, &reg, 1, 2)) return -1;
+    if (!retried([&] {return transfer(address, &reg, 1, 2);})) return -1;
     const uint32_t rx = gAudio.bus.rx;   // first byte in bits 7:0: the value is big-endian on the wire
     *value = (uint16_t)((rx & 0xff) << 8 | ((rx >> 8) & 0xff));
     return 0;
 }
 int busWrite16(void *, uint8_t address, uint8_t reg, uint16_t value) {
     const uint8_t bytes[3] = {reg, (uint8_t)(value >> 8), (uint8_t)value};
-    return transfer(address, bytes, 3, 0) ? 0 : -1;
+    return retried([&] {return transfer(address, bytes, 3, 0);}) ? 0 : -1;
 }
 void busSleep(void *, uint32_t ms) {IOSleep(ms);}
 const AmpBus kAmpBus = {busRead16, busWrite16, busSleep, nullptr};
@@ -333,7 +346,7 @@ bool setupPins() {
         wr32(reset[amp], 4, 0);              // reset asserted (active low)
         wr32(reset[amp], 0, 1u << 9 | (kResetPins[amp] >= 132 ? kEgpio : 0u));   // GPIO, output, 2 mA, no pull; the TLMM owns an eGPIO
     }
-    IOSleep(1);
+    IOSleep(10);   // fsm_ext_reset: low 10 ms, then high
     for (unsigned amp = 0; amp < AMP_COUNT; ++amp) wr32(reset[amp], 4, 1u << 1);
     IOSleep(5);
     return true;

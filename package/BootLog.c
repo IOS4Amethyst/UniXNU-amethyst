@@ -196,6 +196,7 @@ extern volatile int32_t native_mic_capture[8] __attribute__((weak_import));
 extern const ShengAudioDiag *sheng_audio_diag(void) __attribute__((weak_import));
 extern volatile uint64_t native_audio_pa __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_ioa2[8] __attribute__((weak_import));
+extern volatile int32_t amethyst_audio_diag[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
@@ -1636,6 +1637,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, "[audio-ioa2] pub=%d ep=%x starts=%d ring=%d silent=%d vol=%d port=%x fsm=%d",
                amethyst_audio_ioa2[0], amethyst_audio_ioa2[1], amethyst_audio_ioa2[2], amethyst_audio_ioa2[3], amethyst_audio_ioa2[4],
                amethyst_audio_ioa2[5], amethyst_audio_ioa2[6], amethyst_audio_ioa2[7]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    // Speaker path errors (AmethystAudioProbe.cpp): the first DSP command that failed (opcode, status; -60 no answer), error results
+    // from the DSP (count, last opcode, last status), the WSA core clock vote (0xff not asked), the port rate, FS preset loads (bits).
+    if (&amethyst_audio_diag && amethyst_audio_diag[6]) {
+      snprintf(row, sizeof row, "[audio-diag] fail=%x/%d errs=%d last=%x/%x wsa=%x rate=%d fsm=%x",
+               amethyst_audio_diag[0], amethyst_audio_diag[1], amethyst_audio_diag[2], amethyst_audio_diag[3], amethyst_audio_diag[4],
+               amethyst_audio_diag[5], amethyst_audio_diag[6], amethyst_audio_diag[7]);
       at = put(out, at, cap, row, sizeof row);
     }
     // The audio channel's GLINK sends (AdspProbe.cpp noteChannel): sent, deferred, refused, queued, intent asked, remote intents, the

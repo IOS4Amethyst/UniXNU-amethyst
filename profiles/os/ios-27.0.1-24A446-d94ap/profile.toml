@@ -111,6 +111,13 @@ DoNotUseSEP = 1
 
 ["adt"."product"."bytes"]
 "display-corner-radius" = "3e00000001000000"
+# Hardware button positions (libMobileGestalt ButtonRects.c reads them from /product for the volume HUD and the button-edge
+# effects): u32 reference width, reference height, offset along the edge, length, 0, edge (0 top, 1 right, 2 bottom, 3 left). amethyst
+# (Redmi Note 14 Pro+, 74.67 x 162.53 mm, in 0.01 mm): volume rocker 40-63 mm and power 70-81 mm from the top, all on the right
+# edge (estimates; D94 itself has volume on the left).
+"volume-up-button-location" = "2b1d00007d3f0000a00f00007e0400000000000001000000"
+"volume-down-button-location" = "2b1d00007d3f00001e1400007e0400000000000001000000"
+"side-button-location" = "2b1d00007d3f0000581b00004c0400000000000001000000"
 
 
 # Apple sources of the macOS 26.5 release that pairs with xnu-12377.121.6 (same pins as ipados-27.0.1-24A446).

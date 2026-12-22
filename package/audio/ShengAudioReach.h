@@ -87,6 +87,7 @@ typedef struct {
     uint16_t sync_mode;      /* 0 short sync (one bit), 1 long sync, 2 short sync (one slot) */
     uint16_t invert_sync;    /* 1 inverts the frame sync */
     uint16_t data_delay;     /* bit clocks between the frame sync and the first data bit (0..2) */
+    uint32_t lanes;          /* data line mask (bit 0 line 0); 0 leaves the module's lane parameters unset */
 } ArTdm;
 #define AR_TDM_SYNC_SHORT_BIT 0u
 #define AR_TDM_SYNC_LONG 1u

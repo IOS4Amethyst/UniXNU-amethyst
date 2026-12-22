@@ -159,7 +159,7 @@ static void test_audioreach(void)
     CHECK(mods && le32(mods) == 1 && le32(mods + 12) == 1 && le32(mods + 16) == AR_MOD_TDM_SINK && le32(mods + 20) == AR_IID_SPEAKER_I2S);
 
     const ArFormat f = {48000, 16, 2};
-    const ArTdm tdm = {AR_LPAIF_WSA, 0, 0x3, 4, 16, AR_TDM_SYNC_SHORT_BIT, 0, 1};
+    const ArTdm tdm = {AR_LPAIF_WSA, 0, 0x3, 4, 16, AR_TDM_SYNC_SHORT_BIT, 0, 1, 2};
     n = ar_config_speaker_tdm(b, sizeof b, 0x2001, 8, &f, &tdm);
     CHECK(n > 0 && le32(b + 20) == AR_OP_SET_CFG);
     const uint8_t *t = param(b, n, AR_IID_SPEAKER_I2S, 0x0800101Bu, &size);
@@ -169,6 +169,10 @@ static void test_audioreach(void)
         CHECK(le32(t + 12) == 3 && le16(t + 16) == 4 && le16(t + 18) == 16);
         CHECK(le16(t + 20) == 0 && le16(t + 22) == 0 && le16(t + 24) == 1 && le16(t + 26) == 0);
     }
+    const uint8_t *lane = param(b, n, AR_IID_SPEAKER_I2S, 0x0800106Au, &size);   /* stock's TDM sink: 2, and {0, 0, 4, 0} */
+    CHECK(lane && le32(lane) == 2);
+    const uint8_t *extra = param(b, n, AR_IID_SPEAKER_I2S, 0x0800113Cu, &size);
+    CHECK(extra && size == 16 && le32(extra) == 0 && le32(extra + 4) == 0 && le32(extra + 8) == 4 && le32(extra + 12) == 0);
     const uint8_t *mf = param(b, n, AR_IID_SPEAKER_I2S, 0x08001017u, &size);
     CHECK(mf && le32(mf) == 48000 && le16(mf + 4) == 16 && le16(mf + 6) == 2);
 

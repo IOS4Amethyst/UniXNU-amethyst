@@ -1640,9 +1640,9 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
     // Speaker path errors (AmethystAudioProbe.cpp): the first DSP command that failed (opcode, status; -60 no answer), error results
-    // from the DSP (count, last opcode, last status), the WSA core clock vote (0xff not asked), the port rate, FS preset loads (bits).
+    // from the DSP (count, last opcode, last status), the subgraph whose prepare or start failed first (4005 the TDM device, 4001 the stream), the port rate, FS preset loads (bits).
     if (&amethyst_audio_diag && amethyst_audio_diag[6]) {
-      snprintf(row, sizeof row, "[audio-diag] fail=%x/%d errs=%d last=%x/%x wsa=%x rate=%d fsm=%x",
+      snprintf(row, sizeof row, "[audio-diag] fail=%x/%d errs=%d last=%x/%x sg=%x rate=%d fsm=%x",
                amethyst_audio_diag[0], amethyst_audio_diag[1], amethyst_audio_diag[2], amethyst_audio_diag[3], amethyst_audio_diag[4],
                amethyst_audio_diag[5], amethyst_audio_diag[6], amethyst_audio_diag[7]);
       at = put(out, at, cap, row, sizeof row);
@@ -2006,7 +2006,7 @@ static const struct {const char *prefix; uint8_t group;} log_tags[] = {
   {"bo ", LogGpu}, {"vm ", LogGpu}, {"import", LogGpu}, {"walk", LogGpu}, {"coherence", LogGpu},
   {"display", LogDisplay}, {"direct scanout", LogDisplay}, {"scanout", LogDisplay}, {"dpu", LogDisplay}, {"swap", LogDisplay},
   {"wifi", LogWifi}, {"qrtr", LogWifi}, {"wpss", LogWifi}, {"wlan", LogWifi},
-  {"audio", LogAudio}, {"mic", LogAudio}, {"amps", LogAudio}, {"adsp", LogAudio},
+  {"audio", LogAudio}, {"mic", LogAudio}, {"amps", LogAudio}, {"adsp", LogAudio}, {"haptics", LogAudio},
   {"touch", LogInput}, {"hid", LogInput},
   {"battery", LogPower}, {"charger", LogPower}, {"clocks", LogPower}, {"cpu", LogPower},
 };

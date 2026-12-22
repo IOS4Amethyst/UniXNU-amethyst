@@ -31,13 +31,12 @@
 // With AW882xx parts left at their reset values (48 kHz, 64 fs, 32-bit I2S) the port runs I2S, 2 x 32 bits on data line 0; with FS19xx
 // parts and their preset it runs TDM, 4 slots of 16 bits, slots 0 and 1, as stock. Override bits: [1:0] 1 I2S, 2 TDM; [7:4] I2S data line
 // mask; [15:8] TDM slots per frame; [23:16] slot or sample width; [25:24] TDM sync mode; [27:26] TDM data delay + 1 (0: one bit clock); [28] inverted frame sync.
-// Other arguments: amethyst-audio-pa (the period buffer), amethyst-audio-prm (bits, default 7: 1 LPASS core vote, 2 the port's bit clock, 4 the WSA core clock),
+// Other arguments: amethyst-audio-pa (the period buffer), amethyst-audio-prm (bits, default 3: 1 LPASS core vote, 2 the port's bit clock),
 // amethyst-audio-atten (dB taken off the speaker, default 6: the amplifiers run without the vendor's tuning), amethyst-audio-fs-vol
 // (FS19xx volume 0..255, default 255), amethyst-audio-lag (frames the ring is read behind the reported position, default 2400),
 // amethyst-audio-rate (the port and device rate: 48000, or 96000 = each of iOS's 48 kHz frames sent twice; default 96000 with FS19xx
 // parts, as the stock FourSemi back end TDM-LPAIF_WSA-RX-PRIMARY runs (odm backend_conf_fs.xml: 96 kHz, 4 x 16-bit slots), else 48000).
-// amethyst-audio-prm bit 4 (default on) also votes the WSA core clock (PRM clock 777 at 19.2 MHz, the stock DT's clock_audio_wsa_1): the
-// senary port is the WSA LPAIF block's primary interface.
+// amethyst-audio-lanes (the TDM data line mask, default 2 as in the stock calibration; 0 leaves it unset).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -79,7 +78,7 @@ extern "C" {volatile uint64_t native_audio_pa;}
 // [6] port: 1 I2S, 2 TDM | width << 8 | slots << 16, [7] FS preset: bytes, or -1 none in the add-on, -2 invalid
 extern "C" {volatile int32_t amethyst_audio_ioa2[8];}
 // [audio-diag] row: [0] first DSP command that failed (opcode), [1] its status (-60 no answer), [2] DSP error results (any command),
-// [3] the opcode of the last one, [4] its status, [5] WSA core clock vote (PRM status, 0xff not asked), [6] port rate, [7] FS preset
+// [3] the opcode of the last one, [4] its status, [5] the subgraph whose prepare or start failed first (0 none), [6] port rate, [7] FS preset
 // loads (bit per amplifier).
 extern "C" {volatile int32_t amethyst_audio_diag[8];}
 
@@ -107,7 +106,6 @@ constexpr uint16_t kStreams[] = {0x1001, 0x1061};
 constexpr uint32_t kSclCounters = 5u << 20 | 11u << 10 | 22u, kClkCfg = 2u << 4 | 1u;
 // PRM (audio_prm.h): the LPASS core vote; the senary MI2S and TDM internal bit clocks; clock attributes.
 constexpr uint32_t kPrmSenMi2sIbit = 0x10b, kPrmSenTdmIbit = 0x20b, kAttrCoupleNo = 1, kAttrInvertCoupleNo = 4;
-constexpr uint32_t kPrmWsaCore = 777, kWsaCoreHz = 19200000;   // the stock DT's clock_audio_wsa_1 (qcom,codec-lpass-clk-id, ext-clk-freq)
 constexpr uint8_t kAmpAddress[AMP_COUNT] = {AMP_ADDRESS_TOP, AMP_ADDRESS_BOTTOM};
 const int16_t kSine[64] = {0, 3212, 6393, 9512, 12539, 15446, 18204, 20787, 23170, 25329, 27245, 28898, 30273, 31356, 32137, 32609,
     32767, 32609, 32137, 31356, 30273, 28898, 27245, 25329, 23170, 20787, 18204, 15446, 12539, 9512, 6393, 3212, 0, -3212, -6393, -9512,
@@ -170,7 +168,7 @@ struct Audio {
     struct {uint32_t length; uint8_t data[kMessage];} ring[kRing];
     uint32_t ringHead, ringCount, token, handle;
     volatile uint32_t dspUp;
-    uint32_t mode, toneMs, toneAtten, atten, prm, lag, bus_, fsVolume, rateArg;
+    uint32_t mode, toneMs, toneAtten, atten, prm, lag, bus_, fsVolume, rateArg, lanes;
     uint32_t rate, up;   // the port rate and frames sent per iOS frame (1 or 2)
     // The port.
     bool tdm;
@@ -184,7 +182,7 @@ struct Audio {
     uint32_t epoch;
     uint64_t next, done, first;        // periods: next to send, returned so far, the first of the endpoint's current start
     uint64_t runFirst;                 // the first period of this run of the graphs (the reported position counts from it)
-    uint64_t stopAsked;
+    uint64_t stopAsked, retryAt;       // retryAt: no new start before this time (the last one failed)
     uint32_t inFlight, toneAt;
 };
 Audio gAudio;
@@ -494,7 +492,7 @@ void choosePort() {
     if (gAudio.tdm) {
         const uint32_t slots = (b >> 8) & 0xff, width = (b >> 16) & 0xff;
         gAudio.tdmPort = ArTdm{AR_LPAIF_WSA, 0, 0x3, (uint16_t)(slots ? slots : 4), (uint16_t)(width == 32 ? 32 : 16),
-                               (uint16_t)((b >> 24) & 3), (uint16_t)((b >> 28) & 1), (uint16_t)(((b >> 26) & 3) ? ((b >> 26) & 3) - 1 : 1)};
+                               (uint16_t)((b >> 24) & 3), (uint16_t)((b >> 28) & 1), (uint16_t)(((b >> 26) & 3) ? ((b >> 26) & 3) - 1 : 1), gAudio.lanes};
         gAudio.deviceBits = gAudio.tdmPort.slot_width;
         gAudio.bclk = gAudio.rate * gAudio.tdmPort.nslots * gAudio.tdmPort.slot_width;
     } else {
@@ -553,12 +551,6 @@ void prmVotes() {
         clock = status < 0 ? 0xff : status & 0xff;
     }
     native_audio_stats[11] = core | clock << 8;
-    int32_t wsa = 0xff;
-    if (gAudio.prm & 4) {
-        command(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, kPrmWsaCore, kWsaCoreHz, kAttrCoupleNo), b, AR_OP_PRM_REQUEST, &status);
-        wsa = status < 0 ? 0xff : status & 0xff;
-    }
-    amethyst_audio_diag[5] = wsa;
 }
 
 bool openGraphs() {
@@ -636,12 +628,19 @@ bool graphs(uint32_t opcode) {
     const uint32_t first = opcode == AR_OP_GRAPH_STOP ? AR_SG_PLAY : AR_SG_SPEAKER, second = first == AR_SG_PLAY ? AR_SG_SPEAKER : AR_SG_PLAY;
     const bool a = command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, opcode, first), b, opcode);
     const bool c = command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, opcode, second), b, opcode);
+    if (!(a && c) && opcode != AR_OP_GRAPH_STOP && !amethyst_audio_diag[5]) amethyst_audio_diag[5] = (int32_t)(a ? second : first);
     return a && c;
 }
 
 void startOutput() {
-    if (gAudio.running) return;
-    if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) return;
+    if (gAudio.running || nowMs() < gAudio.retryAt) return;
+    if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) {
+        // A subgraph whose start failed answers a second start with success and never runs (gpu42-16kaud3: every first start failed, the
+        // next one "worked" and no buffer came back). Stop both, so the next try is a real one, and leave the DSP a moment.
+        graphs(AR_OP_GRAPH_STOP);
+        gAudio.retryAt = nowMs() + 1000;
+        return;
+    }
     gAudio.next = gAudio.done = gAudio.first = gAudio.runFirst = 0;
     gAudio.inFlight = 0;
     gAudio.statusRead = false;
@@ -687,7 +686,7 @@ void serve(uint32_t ms) {
             const uint32_t epoch = __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE);
             if (want) {
                 gAudio.stopAsked = 0;
-                if (!gAudio.running) {startOutput(); amethyst_audio_ioa2[2] = amethyst_audio_ioa2[2] + 1;}
+                if (!gAudio.running) {startOutput(); if (gAudio.running) amethyst_audio_ioa2[2] = amethyst_audio_ioa2[2] + 1;}
                 else if (epoch != gAudio.epoch) {
                     // iOS restarted the endpoint: its time starts again at 0 from the next reported position (the driver takes the
                     // first report after a start as its base), so the ring is read from there.
@@ -786,7 +785,8 @@ extern "C" void amethyst_audio_probe(void) {
     gAudio.toneMs = (mode & 4) ? 1500 : 0;
     gAudio.toneAtten = 30;
     gAudio.atten = 6;
-    gAudio.prm = 7;
+    gAudio.prm = 3;
+    gAudio.lanes = 2;   // stock: the TDM sink plays on data line 1 (ShengAudioReach.c PARAM_TDM_LANE)
     gAudio.lag = 2400;
     gAudio.fsVolume = 255;
     PE_parse_boot_argn("amethyst-audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
@@ -796,6 +796,7 @@ extern "C" void amethyst_audio_probe(void) {
     PE_parse_boot_argn("amethyst-audio-lag", &gAudio.lag, sizeof gAudio.lag);
     PE_parse_boot_argn("amethyst-audio-bus", &gAudio.bus_, sizeof gAudio.bus_);
     PE_parse_boot_argn("amethyst-audio-fs-vol", &gAudio.fsVolume, sizeof gAudio.fsVolume);
+    PE_parse_boot_argn("amethyst-audio-lanes", &gAudio.lanes, sizeof gAudio.lanes);
     PE_parse_boot_argn("amethyst-audio-rate", &gAudio.rateArg, sizeof gAudio.rateArg);
     if (gAudio.atten > 90) gAudio.atten = 90;
     if (gAudio.fsVolume > 255) gAudio.fsVolume = 255;

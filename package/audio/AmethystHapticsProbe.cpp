@@ -247,9 +247,10 @@ int opStart(void *) {
     if (!setupPins()) {fail(30); return -1;}
     if (!setupBus()) {fail(31); return -1;}
     stage(40);
-    // awinic_parse_chipid and sih688x_probe read the id up to 5 times, 2-2.5 ms apart, after the reset pulse.
+    // awinic_parse_chipid and sih688x_probe read the id up to 5 times, 2-2.5 ms apart, after the reset pulse; four times as many here (the
+    // amplifiers NACKed four transfers, 20 ms, after theirs).
     bool found = false;
-    for (int i = 0; i < 5 && !found; ++i) {
+    for (int i = 0; i < 20 && !found; ++i) {
         found = hap_identify(&kBus, &gHap.hap) == 0;
         if (!found) IOSleep(3);
     }

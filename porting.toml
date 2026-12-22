@@ -41,6 +41,7 @@ procedure = [
   "./unixnu status --json to confirm the resolved overrides and patch order.",
 ]
 findings = [
+  "The D94 profile gives /product volume-up-button-location, volume-down-button-location and side-button-location (6 u32: reference width, height, offset along the edge, length, 0, edge 0 top/1 right/2 bottom/3 left), which libMobileGestalt turns into the button rects SpringBoard places the volume HUD by. The D94 ADT has none, so the HUD sat on the left; amethyst's buttons are on the right edge, the rocker estimated at 40-63 mm and power at 70-81 mm from the top. scripts/bringup-24A446/adt-product-props.py writes these into an existing kernel.macho.adt.",
   "The D94 iOS 27 bring-up and V60 iPadOS 17 fallback share the device repository; the D94 kernel, GPU and seed workflows run by manual dispatch. The switch-wait relink uses the qualified GPU archive from run 46059111589 (slow-job trace: 45880386281; pacing/IPCRTR: 45740068404).",
   "Sm7635Platform is not selected: board services are provided by board-package code and test kernels instead.",
   "The board ADT keeps arm_io_base 0x01000000; a zero parent base made pe_identify_machine return early and skip clock-frequency initialisation.",
@@ -765,6 +766,7 @@ findings = [
   "[audio] i2cfail counts every failed amplifier transfer, the stock-style retries included, so a value above zero with st past 40 means the parts answered after retrying.",
   "addon-trustcache.py addfiles stores fs19xx.fsm and aw8697_haptic.bin uncompressed, like the Wi-Fi firmware: the kernel's add-on reader (AmethystWifiAddonFiles.cpp) returns only stored blocks, so a compressed preset reads as missing ([audio-ioa2] fsm=-1, [haptics] ram=-10).",
   "addon-trustcache.py add, addfiles and adddir keep the packed bytes of every entry whose mode and data are unchanged: the ADSP firmware (adsp.*) was stored by another tool and is read in place, so recompressing it would break adsp=2 (battery and the speaker path). On the gpu42-16kc add-on, addfiles fs19xx.fsm aw8697_haptic.bin left all 126 existing entries byte-identical.",
+  "scripts/bringup-24A446/adt-product-props.py writes the D94 profile's /product tables (the button locations) into an existing kernel.macho.adt, since the RAM images reuse a packed payload's ADT.",
   "D94 adds current-boot GPU and display logs, prelink checks and host fixtures for the D94 ABI and timing. Swap logs distinguish missing offer timestamps from observed retirements.",
   "The D94 GPU log places per-client pacing counters alongside global display-copy totals without treating the copies as app-specific.",
   "scripts/log/analyze-swap-stages.py joins swap timelines across slots by swap number and compares head-of-ring fence durations in slow and fast slot intervals.",

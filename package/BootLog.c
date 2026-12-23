@@ -32,6 +32,10 @@ extern uint64_t native_ufs_export_blocks(void) __attribute__((weak_import));
 extern int native_ufs_export_write(uint64_t, uint32_t, const void *) __attribute__((weak_import));
 extern int native_ufs_log_sync(void) __attribute__((weak_import));
 // The display driver's last refused swap (LegacyDisplayProbe.cpp): counts, reason, layer state/options, request size, surface slots and the surface.
+extern unsigned native_legacy_frame_pacing(char *, unsigned) __attribute__((weak_import));
+extern volatile uint32_t armcpu_cpu_init_completed __attribute__((weak_import));
+extern volatile uint32_t amethyst_buttons_stats[8] __attribute__((weak_import));
+extern volatile uint32_t sheng_edge_cross_type_steals[2] __attribute__((weak_import)), sheng_edge_idle_beside_excess[2] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swap_accepted_count __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swap_rejected_count __attribute__((weak_import));
 extern volatile uint32_t native_legacy_rej_reason __attribute__((weak_import));
@@ -195,9 +199,10 @@ extern volatile int32_t native_mic_capture[8] __attribute__((weak_import));
 #include "ShengAudioAbi.h"
 extern const ShengAudioDiag *sheng_audio_diag(void) __attribute__((weak_import));
 extern volatile uint64_t native_audio_pa __attribute__((weak_import));
-extern volatile int32_t amethyst_audio_ioa2[8] __attribute__((weak_import));
+extern volatile int32_t amethyst_audio_ioa2[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_diag[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
+extern volatile int32_t amethyst_haptics_diag[13] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
@@ -457,6 +462,7 @@ extern uint64_t sheng_prof_ring[1024] __attribute__((weak_import));
 extern uint32_t sheng_prof_head __attribute__((weak_import));
 extern uint32_t sheng_prof_cpu[8] __attribute__((weak_import));
 extern void proc_name(int pid, char *buf, int size);
+extern size_t amethyst_exit_rows(char *out, size_t cap) __attribute__((weak_import));
 static uint64_t prof_snap[1024], prof_rank[2048];
 static void prof_sort(uint64_t *v, size_t n) {
   for (size_t start = n / 2; start-- > 0;)
@@ -1117,6 +1123,26 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_adreno_pool_stats_uncached[1], native_adreno_pool_stats_uncached[0]);
     at = put(out, at, cap, row, sizeof row);
   }
+  // Frame intervals and scanout copy times since boot (LegacyDisplayProbe.cpp), and the Edge scheduler's cross-cluster counters (E, P).
+  if (&native_legacy_frame_pacing) {
+    static char row[640];
+    if (native_legacy_frame_pacing(row, sizeof row)) at = put(out, at, cap, row, sizeof row);
+  }
+  // The power and volume keys' poller (touch/AmethystButtons.cpp).
+  if (&amethyst_buttons_stats && amethyst_buttons_stats[0]) {
+    char row[160];
+    snprintf(row, sizeof row, "[buttons] st=%u reads=%u reports=%u failed=%u streak=%u last=%08x at=%ums keys=%x", amethyst_buttons_stats[0],
+             amethyst_buttons_stats[1], amethyst_buttons_stats[2], amethyst_buttons_stats[3], amethyst_buttons_stats[4], amethyst_buttons_stats[5],
+             amethyst_buttons_stats[6], amethyst_buttons_stats[7]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&sheng_edge_cross_type_steals) {
+    char row[120];
+    snprintf(row, sizeof row, "[edge] on=%u steals e=%u p=%u idle beside excess e=%u p=%u",
+             &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0, sheng_edge_cross_type_steals[0], sheng_edge_cross_type_steals[1],
+             &sheng_edge_idle_beside_excess ? sheng_edge_idle_beside_excess[0] : 0, &sheng_edge_idle_beside_excess ? sheng_edge_idle_beside_excess[1] : 0);
+    at = put(out, at, cap, row, sizeof row);
+  }
   // CPU clusters and L3 as voted (CpuFreqProbe, refreshed every round) and the GPU's initial HFI perf/bandwidth vote.
   if (&native_cpufreq_row && native_cpufreq_row[0]) {
     char row[200];
@@ -1603,16 +1629,28 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // add-on, -11 bad checksum, -3/-4 upload or read-back failed), loops started, envelope samples, last gain, bus failures << 16 |
   // standby timeouts.
   if (&amethyst_haptics_stats && amethyst_haptics_stats[0]) {
-    char row[160];
+    char row[240];
     snprintf(row, sizeof row, "[haptics] st=%d part=%d id=%x ram=%d plays=%d samples=%d gain=%d fail=%x",
              amethyst_haptics_stats[0], amethyst_haptics_stats[1], amethyst_haptics_stats[2], amethyst_haptics_stats[3],
              amethyst_haptics_stats[4], amethyst_haptics_stats[5], amethyst_haptics_stats[6], amethyst_haptics_stats[7]);
     at = put(out, at, cap, row, sizeof row);
+    // The motor (AmethystHapticsProbe.cpp): resonance after / during the drive (0.1 Hz, 0 no back-EMF), coil mohm, battery mV, trim, result;
+    // registers GLBRD5 SYSST SYSST2 SYSINT during the last test vibration (07...... playing), its click, after it; tests, clicks, the ready
+    // service, and iOS: Actuator starts, envelope buckets, peak sample.
+    if (&amethyst_haptics_diag) {
+      snprintf(row, sizeof row, "[haptics-diag] f0=%u/%u coil=%d vbat=%u trim=%x cal=%d loop=%08x click=%08x after=%08x tests=%d clicks=%d ahs=%d ios=%d/%d/%d",
+               amethyst_haptics_diag[0] & 0xffff, (uint32_t)amethyst_haptics_diag[0] >> 16, amethyst_haptics_diag[1], amethyst_haptics_diag[2] & 0xffff,
+               (uint32_t)amethyst_haptics_diag[2] >> 16, amethyst_haptics_diag[3], amethyst_haptics_diag[4], amethyst_haptics_diag[5], amethyst_haptics_diag[6],
+               amethyst_haptics_diag[7], amethyst_haptics_diag[8], amethyst_haptics_diag[9], amethyst_haptics_diag[10], amethyst_haptics_diag[11],
+               amethyst_haptics_diag[12]);
+      at = put(out, at, cap, row, sizeof row);
+    }
   }
   // Speaker playback (audio/AmethystAudioProbe.cpp, amethyst-audio=3): stage (60 serving; negative: the failing step), last DSP status,
   // DSP answers, buffer map handle, periods sent and returned, amplifiers identified / powered / failed (bit per amplifier), SMMU result,
   // I2C engine, PRM results, last opcode, I2C failures, output starts | stops << 16, ms to publishing; then per amplifier (top, bottom):
-  // family << 16 | id (family 1 AW882xx, 2 FS19xx), init result, status after init, status while playing.
+  // family << 16 | id (family 1 AW882xx, 2 FS19xx), init result, status after init, status while playing; then the port's pins and the
+  // amplifiers' registers while playing (AmethystAudioProbe.cpp native_audio_amps).
   if (&native_audio_stats && native_audio_stats[0]) {
     char row[240];
     snprintf(row, sizeof row, "[audio] st=%d status=%d ans=%d map=%x sent=%d done=%d amps=%x lock=%x err=%x smmu=%x bus=%x/%x op=%x i2cfail=%d starts=%x serve=%dms",
@@ -1632,11 +1670,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     }
     // NativeIOA2Audio (amethyst-audio): publish result (1 published), endpoints (1 Speaker, 8 Actuator), Speaker starts, periods from
     // the endpoint's ring, silent periods, the endpoint's volume, port (1 I2S, 2 TDM | width << 8 | slots << 16), FS preset bytes (-1
-    // none in the add-on, -2 invalid).
+    // none in the add-on, -2 invalid), the largest sample iOS wrote: last period / since boot.
+    // ctl: control writes : the last one (hex: endpoint, control ID, value). vols: the last four Speaker volumes, newest last. ios: times iOS
+    // started the Speaker. run: the largest sample of this start / the one before.
     if (&amethyst_audio_ioa2) {
-      snprintf(row, sizeof row, "[audio-ioa2] pub=%d ep=%x starts=%d ring=%d silent=%d vol=%d port=%x fsm=%d",
+      snprintf(row, sizeof row, "[audio-ioa2] pub=%d ep=%x starts=%d ring=%d silent=%d vol=%d port=%x fsm=%d peak=%d/%d ctl=%d:%x vols=%08x ios=%d run=%d/%d",
                amethyst_audio_ioa2[0], amethyst_audio_ioa2[1], amethyst_audio_ioa2[2], amethyst_audio_ioa2[3], amethyst_audio_ioa2[4],
-               amethyst_audio_ioa2[5], amethyst_audio_ioa2[6], amethyst_audio_ioa2[7]);
+               amethyst_audio_ioa2[5], amethyst_audio_ioa2[6], amethyst_audio_ioa2[7], amethyst_audio_ioa2[8], amethyst_audio_ioa2[9],
+               amethyst_audio_ioa2[10], amethyst_audio_ioa2[11], amethyst_audio_ioa2[12], amethyst_audio_ioa2[13], amethyst_audio_ioa2[14],
+               amethyst_audio_ioa2[15]);
       at = put(out, at, cap, row, sizeof row);
     }
     // Speaker path errors (AmethystAudioProbe.cpp): the first DSP command that failed (opcode, status; -60 no answer), error results
@@ -1781,8 +1823,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_swipe_stats[5] % 1000, native_swipe_stats[6] / 1000, native_swipe_stats[6] % 1000, native_swipe_stats[7] / 1000,
              native_swipe_stats[7] % 1000);
     at = put(out, at, cap, row, sizeof row);
-    snprintf(row, sizeof row, "[swipe2] heavy=%u.%03us controlcenter..%u.%03us notification..%u.%03us apps..%u.%03us", native_swipe_stats[16] / 1000,
-             native_swipe_stats[16] % 1000, native_swipe_stats[9] / 1000, native_swipe_stats[9] % 1000, native_swipe_stats[10] / 1000,
+    snprintf(row, sizeof row, "[swipe2] heavy=%u.%03us controlcenter..%u.%03us notification..%u.%03us apps..%u.%03us", native_swipe_stats[8] / 1000,
+             native_swipe_stats[8] % 1000, native_swipe_stats[9] / 1000, native_swipe_stats[9] % 1000, native_swipe_stats[10] / 1000,
              native_swipe_stats[10] % 1000, native_swipe_stats[11] / 1000, native_swipe_stats[11] % 1000);
     at = put(out, at, cap, row, sizeof row);
   }
@@ -1939,6 +1981,21 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     char row[64];
     snprintf(row, sizeof row, "[text fixup] parsed=%u applied=%u", cs_text_fixup_parsed, cs_text_fixup_applied);
     at = put(out, at, cap, row, sizeof row);
+  }
+  // Processes that ended badly, and whom launchd asked about before it took the system down (patches/xnu/native-d94-exit-ring.patch).
+  if (&amethyst_exit_rows) {
+    static char exits[16384];
+    const size_t n = amethyst_exit_rows(exits, sizeof exits);
+    if (n) {
+      at = put(out, at, cap, "[exits]", 8);
+      for (char *line = exits; *line;) {
+        char *end = strchr(line, '\n');
+        const size_t len = end ? (size_t)(end - line) : strlen(line);
+        at = put(out, at, cap, line, len);
+        if (!end) break;
+        line = end + 1;
+      }
+    }
   }
   // Which processes were started and ended (BootProgress.c census) and the throw site of the last uncaught exception (kits BootFaultProbe.c).
   if (&boot_progress_spawn_rows) {

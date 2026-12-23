@@ -62,7 +62,7 @@ board.write_text(t)
 series = a.device / 'patches/xnu/series'
 text = series.read_text()
 assert 'native-kernel-stack-shift.patch' not in text
-series.write_text(text.rstrip() + '\nnative-kernel-stack-shift.patch\nnative-release-panic-hook.patch\nnative-d94-sanitizer.patch\nnative-lockdown-public-state.patch\nnative-pid1-exit-diagnostic.patch\nnative-union-root-checkdirs.patch\nnative-ui-exit-attribution.patch\nnative-ui-fault-capture.patch\nnative-d94-release-display.patch\nnative-microuptime-precision.patch\nnative-d94-ios27-shims.patch\nnative-d94-dataprotect.patch\nnative-d94-cpu-idle.patch\nnative-d94-launch-policy.patch\n')
+series.write_text(text.rstrip() + '\nnative-kernel-stack-shift.patch\nnative-release-panic-hook.patch\nnative-d94-sanitizer.patch\nnative-lockdown-public-state.patch\nnative-pid1-exit-diagnostic.patch\nnative-union-root-checkdirs.patch\nnative-ui-exit-attribution.patch\nnative-ui-fault-capture.patch\nnative-d94-release-display.patch\nnative-microuptime-precision.patch\nnative-d94-ios27-shims.patch\nnative-d94-dataprotect.patch\nnative-d94-cpu-idle.patch\nnative-d94-amp.patch\nnative-d94-edge-matrix.patch\nnative-d94-launch-policy.patch\nnative-d94-exit-ring.patch\n')
 # 16K kernels take the trust-cache acceptance in source; 4K ones keep the post-link branch (prepare-d94-kernel.py)
 # and byte-identical code, so the patch is only in a 16K build's series.
 if os.environ.get('DEFCONFIG', '').endswith('_16k_defconfig'):

@@ -105,6 +105,7 @@ bool native_ioa2_config_normalize(const struct NativeIOA2Config *in,
         out->zts_slew_cum_extra[2] = e2;
     }
 
+    out->speaker_protection = in->speaker_protection;
     if (in->actuator_latency_frames != 0u) out->actuator_latency_frames = in->actuator_latency_frames;
     if (in->actuator_safety_frames != 0u) out->actuator_safety_frames = in->actuator_safety_frames;
     if (in->actuator_bucket_frames != 0u) out->actuator_bucket_frames = in->actuator_bucket_frames;

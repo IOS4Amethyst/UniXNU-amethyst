@@ -111,6 +111,32 @@ DoNotUseSEP = 1
 
 ["adt"."product"."bytes"]
 "display-corner-radius" = "3e00000001000000"
+# The D94AP device tree's product-id: what MobileGestalt's MGGetProductType looks up (libMobileGestalt device_map.c). Without it the type is
+# unknown, and as VirtualAudio's fallback list has no AcousticID 8017, it routes sound and haptics for product 0 instead of the
+# iPhone17,2. Product 43 (iPhone17,2) also requires the Speaker's 'spac' property (NativeIOA2Audio speaker_protection): keep both.
+"product-id" = "4fcb57a0bb4e68fc2ae70383735295e2a9bc6919"
+# Hardware button positions (libMobileGestalt ButtonRects.c reads them from /product for the volume HUD and the button-edge
+# effects): u32 reference width, reference height, offset along the edge, length, 0, edge (0 top, 1 right, 2 bottom, 3 left). amethyst
+# (Redmi Note 14 Pro+, 74.67 x 162.53 mm, in 0.01 mm): volume up 38-49.5 mm, volume down 50-61.5 mm and power 65-76 mm from the
+# top, all on the right edge (estimates, adjusted after four phone runs). The edge moves the button-edge effect
+# only: SpringBoard always puts the volume bar at the left (SBElasticValueViewController centerForState:).
+"volume-up-button-location" = "2b1d00007d3f0000d80e00007e0400000000000001000000"
+"volume-down-button-location" = "2b1d00007d3f0000881300007e0400000000000001000000"
+"side-button-location" = "2b1d00007d3f0000641900004c0400000000000001000000"
+
+
+# The D94AP device tree's /product/haptics. MobileGestalt answers DeviceSupportsClosedLoopHaptics from closed-loop; without it audiomxd never
+# starts its haptic engine (AudioToolbox AudioToolboxServerInit), so nothing reaches the Actuator endpoint.
+["adt"."product"."haptics"."u32"]
+"closed-loop" = 1
+"supports-3rd-party-haptics" = 1
+"power-control-features" = 2
+
+
+# The D94AP device tree's /product/audio acoustic-id: MobileGestalt's AcousticID, which picks /System/Library/Audio/Tunings/AID8017 for
+# VirtualAudio (the actuator's virtual device too) and for the haptic engine's hapticengineconfig.plist.
+["adt"."product"."audio"."u32"]
+"acoustic-id" = 8017
 
 
 # Apple sources of the macOS 26.5 release that pairs with xnu-12377.121.6 (same pins as ipados-27.0.1-24A446).

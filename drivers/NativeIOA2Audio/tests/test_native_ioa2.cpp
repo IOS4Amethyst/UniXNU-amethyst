@@ -228,6 +228,10 @@ void test_config_normalization() {
     NativeIOA2Config out = {};
     assert(!native_ioa2_config_normalize(nullptr, nullptr));
     assert(native_ioa2_config_normalize(nullptr, &out));
+    assert(!out.speaker_protection);
+    NativeIOA2Config limited = {};
+    limited.speaker_protection = true;
+    assert(native_ioa2_config_normalize(&limited, &out) && out.speaker_protection);
     assert(out.endpoint_mask == NATIVE_IOA2_EP_ALL);
     assert(out.initial_route == NATIVE_IOA2_ROUTE_SPEAKER);
     assert(out.speaker_channels == 2u && out.receiver_channels == 1u && out.mic_channels == 1u);

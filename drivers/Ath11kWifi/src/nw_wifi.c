@@ -67,6 +67,31 @@ void nw_wifi_link_state(char *text, int size) {
   if (!g_hw || state.state != NW_STA_UP) return;
   snprintf(text, size, "freq %u rssi %d tx %u.%u Mbps", state.freq_mhz, state.signal_dbm, state.tx_rate_100kbps / 10, state.tx_rate_100kbps % 10);
 }
+/* The negotiated link from the station record mac80211 filled at association (the capabilities both sides have) and ath11k's last transmit
+ * rate. ath11k has no hook that reports either, so nw_wifi_step asks once a second. No firmware request. */
+static void link_refresh(void) {
+  static const char *const names[] = { "?", "802.11a/b/g", "802.11n", "802.11ac", "802.11ax" };
+  struct ath11k *ar = g_hw->priv; struct nw_wifi_status state; nw_wifi_status_get(&state);
+  if (state.state != NW_STA_UP) return;
+  unsigned phy = NW_PHY_UNKNOWN, width = 20, nss = 0; struct rate_info rate = {}; struct ath11k_vif *arvif;
+  list_for_each_entry(arvif, &ar->arvifs, list) {
+    if (!ether_addr_equal(arvif->bssid, state.bssid)) continue;
+    spin_lock_bh(&ar->ab->base_lock);
+    struct ath11k_peer *peer = ath11k_peer_find(ar->ab, arvif->vdev_id, arvif->bssid);
+    if (peer && peer->sta) {
+      const struct ieee80211_link_sta *link = &peer->sta->deflink;
+      phy = link->he_cap.has_he ? NW_PHY_HE : link->vht_cap.vht_supported ? NW_PHY_VHT : link->ht_cap.ht_supported ? NW_PHY_HT : NW_PHY_LEGACY;
+      width = link->bandwidth == IEEE80211_STA_RX_BW_160 ? 160 : link->bandwidth == IEEE80211_STA_RX_BW_80 ? 80 : link->bandwidth == IEEE80211_STA_RX_BW_40 ? 40 : 20;
+      nss = link->rx_nss; rate = ath11k_sta_to_arsta(peer->sta)->last_txrate;
+    }
+    spin_unlock_bh(&ar->ab->base_lock);
+    break;
+  }
+  if (phy == NW_PHY_UNKNOWN) return;
+  const unsigned tx = rate.legacy || rate.flags ? cfg80211_calculate_bitrate(&rate) : 0;
+  if (nw_mainline_link_update(state.bssid, phy, width, nss, tx))
+    lx_log(6, "wifi: link %s %u MHz nss %u tx %u.%u Mbps freq %u rssi %d", names[phy], width, nss, tx / 10, tx % 10, state.freq_mhz, state.signal_dbm);
+}
 /* The receive rings as the host sees them (worker only): free entries in the refill and monitor-status refill rings, entries waiting in
  * the REO destination, REO exception, WBM receive release and RXDMA error rings; -1 for a ring that was never set up. */
 static int ring_count(struct ath11k_base *ab, struct dp_srng *r, int dst) {
@@ -248,7 +273,7 @@ int nw_wifi_step(void) {
   static u64 next_signal;
   if (g_hw && lx_now_ms() >= next_signal) {
     next_signal = lx_now_ms() + 1000;
-    char link[128]; nw_wifi_link_state(link, sizeof(link));
+    link_refresh();
   }
   const unsigned f = nw_wifi_stats.frames; const int moved = f != last_frames; last_frames = f;
   return moved || nw_mainline_pending() || nw_wifi_control_pending() || lx_next_wait_ms(1000) == 0; }

@@ -7,6 +7,8 @@ int nw_mainline_init(void);
 void nw_mainline_run(void);
 void nw_mainline_poll(void);
 void nw_mainline_rate_update(const unsigned char *bssid, unsigned rate);
+/* Nonzero when the generation, width, streams or the first known rate of the link changed. */
+int nw_mainline_link_update(const unsigned char *bssid, unsigned phy, unsigned width_mhz, unsigned nss, unsigned rate);
 void nw_mainline_signal_update(const unsigned char *bssid, int signal);
 void nw_mainline_shutdown(void);
 int nw_mainline_pending(void);

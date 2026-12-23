@@ -3,8 +3,8 @@
 Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi Note 14 Pro+ 5G.
 
 > **iOS 27.0.1 (`24A446`) boots to the home screen** with the iPhone17,2 / D94AP identity:
-> GPU-composited UI and working touch/buttons. iPadOS 17.7.11 (`21H461`, V60) stays
-> the hardware-tested fallback.
+> GPU-composited UI, working touch/buttons, and 16 KB CPU pages like the real D94. iPadOS 17.7.11
+> (`21H461`, V60) stays the hardware-tested fallback.
 
 | Property | Value |
 |---|---|
@@ -16,11 +16,25 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 | Fallback OS target | iPadOS 17.7.11 (`21H461`) |
 | Device repository | [IOS4Amethyst/UniXNU-amethyst](https://github.com/IOS4Amethyst/UniXNU-amethyst) |
 | UEFI repository | [IOS4Amethyst/uefi-amethyst](https://github.com/IOS4Amethyst/uefi-amethyst/tree/amethyst) |
-| Status | **iOS 27 boots from RAM to the lock screen and home screen; GPU, touch and buttons work** |
+| Status | **iOS 27 boots from RAM to the lock screen and home screen with 16 KB pages; GPU, touch, buttons, sound, haptics, Wi-Fi and battery level work** |
 
-## iOS 27 status (2026-11-22)
+## iOS 27 status (2026-12-23)
 
-**b43** reached the home screen; **b46** hit a GPU stall and failed recovery.
+**gpu42-16kaud15** boots to the home screen with 16 KB CPU pages (`ios27_data_16k_defconfig`), the
+native page size of the D94 kernel and userspace.
+
+- **16 KB pages:** kernel, GPU driver and DarwinBoot all run with 16 KB pages; the 4 KB page-shift
+  workarounds are not needed. The GPU qualification is pinned per page size and kept in the release
+  `gpu-qualification-d94-20261221`. In one comparison, the last 40 swaps averaged 46 ms apart on 16 KB
+  against 116 ms on the 4 KB control.
+- **Battery:** the battery level updates while charging (AppleRawExternalConnected and the charger
+  rows work).
+- **Sound and haptics:** iOS plays through the two FS1945 speaker amplifiers and drives the AW86927
+  motor (NativeIOA2Audio). iOS needs the D94 `product-id` in the device tree for its audio routes, and
+  the Data seed's `CAEnableMedina=false` with it: otherwise SpringBoard aborts looking for the
+  iPhone17,2's secure camera indicator.
+- **Wi-Fi:** joins WPA3 networks and shows Wi-Fi 6.
+- **Keyboard:** the lag was a dictation query loop in UIKit; two seed preferences end it.
 
 - **Boot:** UEFI → DarwinBoot → XNU (RELEASE, arm64e, D94 prelink) → launchd → SpringBoard.
   First frame about 6 minutes after power-on. Setup is skipped on every boot: the kernel writes
@@ -41,13 +55,15 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 
 ### Known issues (iOS 27)
 
-- **GPU:** stalls can take down the UI. Newer addons can ghost in the app switcher.
-- **Wi-Fi:** b43 confirmed firmware startup only; network connectivity is unverified.
+- **Speaker protection:** only a fixed 6 dB cut, no temperature or excursion limit. Avoid long loud
+  playback.
+- **GPU:** some stutter remains; there is no GPU temperature limit yet. Newer addons can ghost in the
+  app switcher.
 - **Power off from iOS panics** on the way down: launchd unmounts the system cryptex and then
   faults running code from it (`initproc exited`). Data is already unmounted; harmless.
 - **No persistence:** Data is fresh on every boot (`sheng-data-persist=0`).
-- **Not implemented:** audio, Bluetooth, cellular, cameras, sensors, battery reporting,
-  suspend. Brightness levels use estimated panel values (2–500 nits).
+- **Not implemented:** microphone, earpiece, Bluetooth, cellular, cameras, sensors, suspend.
+  Brightness levels use estimated panel values (2–500 nits).
 
 ### iOS 27 hardware support
 
@@ -55,6 +71,7 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 |---|---|---|
 | UEFI boot (`fastboot boot`) | ✅ Working | RAM only, nothing is flashed |
 | XNU kernel, SMP, CPU frequency | ✅ Working | RELEASE arm64e kernel with the D94 prelink |
+| 16 KB CPU pages | ✅ Working | `ios27_data_16k_defconfig` with the 16 KB DarwinBoot |
 | Root and Data | ✅ Working | Root from the `unixnu` partition; Data is volatile |
 | Display | 🟡 Working | GPU-composited frames; physical frame pacing unverified |
 | Brightness | 🟡 Working | Calibration values are estimates |
@@ -62,9 +79,13 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 | Touch | ✅ Working | |
 | Buttons | ✅ Working | |
 | Lock screen / Setup | ✅ Working | Setup skipped in-kernel; swipe up to the home screen |
+| Battery level / charging | 🟡 Working | Level updates while charging |
+| Keyboard | ✅ Working | Needs the seed's dictation entries (`scripts/bringup-24A446/seed-keyboard-dictation.py`) |
 | Persistence | ⏳ Not started | |
-| Speaker | ⏳ Untested | `adsp=2 amethyst-audio=7`: NativeIOA2Audio endpoints, DSP and amplifiers (porting.toml audio) |
-| Wi-Fi, Bluetooth, cellular, cameras, sensors | ⏳ Not started | |
+| Speaker | ✅ Working | iOS sounds and volume. No real speaker protection yet, only a fixed 6 dB cut: avoid long loud playback |
+| Haptics | ✅ Working | The vibration motor as the iOS Actuator |
+| Wi-Fi | ✅ Working | WPA3 and Wi-Fi 6 |
+| Microphone, Bluetooth, cellular, cameras, sensors | ⏳ Not started | |
 
 The per-build record (CI runs, kernel hashes, boot arguments, log evidence) is in
 [`scripts/bringup-24A446/HANDOFF.md`](scripts/bringup-24A446/HANDOFF.md) and

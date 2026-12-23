@@ -200,20 +200,56 @@ void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *
 }
 // The life of every accepted swap, from the kernel's side: validated (the client submitted it), offered to the GPU copy (or started on the CPU),
 // and retired. Times are microseconds since boot; the last 64 are kept.
-struct SwapEvent {uint64_t submitted,offered,done;uint32_t number;};
+struct SwapEvent {uint64_t submitted,offered,done;uint32_t number,stride;};
 static SwapEvent swapEvents[64];static uint32_t swapEventCount;
+// Frame pacing since boot, for the always-on [frame pacing] row: milliseconds between retired swaps (a gap over 500 ms is an idle screen, not a
+// frame) and offer-to-retire copy time, both in buckets, and the copy time per source stride.
+static const uint32_t paceLimitMs[5]={17,25,34,50,100};
+static uint32_t paceGap[6],paceCopy[6],paceIdle,offeredStride;
+static struct {uint32_t stride,count,maxUs;uint64_t sumUs;} paceStride[4];
+static uint64_t paceLastDone;
+static void paceAdd(uint32_t *buckets,uint64_t us) {
+    unsigned i=0;while(i<5 && us>paceLimitMs[i]*1000ull)++i;
+    ++buckets[i];
+}
+static void paceRetired(const SwapEvent &e) {
+    if(paceLastDone && e.done>paceLastDone) {
+        const uint64_t gap=e.done-paceLastDone;
+        if(gap>500000)++paceIdle;else paceAdd(paceGap,gap);
+    }
+    paceLastDone=e.done;
+    if(!e.offered || e.done<e.offered)return;
+    const uint64_t us=e.done-e.offered;paceAdd(paceCopy,us);
+    for(auto &s:paceStride)if(!s.count || s.stride==e.stride) {
+        s.stride=e.stride;++s.count;s.sumUs+=us;if(us>s.maxUs)s.maxUs=(uint32_t)us;return;
+    }
+}
+extern "C" unsigned native_legacy_frame_pacing(char *out,unsigned cap) {
+    if(!out || !cap)return 0;
+    out[0]=0;if(!paceLastDone)return 0;
+    unsigned at=0;
+    const auto add=[&](const char *name,const uint32_t *b) {
+        if(at<cap)at+=snprintf(out+at,cap-at,"%s<=17:%u <=25:%u <=34:%u <=50:%u <=100:%u >100:%u",name,b[0],b[1],b[2],b[3],b[4],b[5]);
+    };
+    add("[frame pacing] gap ms ",paceGap);
+    if(at<cap)at+=snprintf(out+at,cap-at," idle:%u",paceIdle);
+    add(" | copy ms ",paceCopy);
+    for(const auto &s:paceStride)if(s.count && at<cap)
+        at+=snprintf(out+at,cap-at," | stride %u n=%u mean=%lluus max=%uus",s.stride,s.count,(unsigned long long)(s.sumUs/s.count),s.maxUs);
+    return at<cap?at:cap-1;
+}
 extern "C" void native_legacy_swap_stage(unsigned stage) {
     const uint64_t now=probeNowUs();
     uint32_t total=swapEventCount;
     if(stage==0) {
-        SwapEvent &e=swapEvents[total%64];e={now,0,0,total+1};swapEventCount=total+1;return;
+        SwapEvent &e=swapEvents[total%64];e={now,0,0,total+1,0};swapEventCount=total+1;return;
     }
     uint32_t first=total>64?total-64:0;
     for(uint32_t i=first;i<total;++i) {
         SwapEvent &e=swapEvents[i%64];
-        if(stage==1 && !e.offered && !e.done){e.offered=now;return;}
+        if(stage==1 && !e.offered && !e.done){e.offered=now;e.stride=offeredStride;return;}
         // Retirement does not prove that the offer timestamp was observed.
-        if(stage==2 && !e.done){e.done=now;return;}
+        if(stage==2 && !e.done){e.done=now;paceRetired(e);return;}
     }
 }
 extern "C" unsigned native_legacy_swap_timeline(char *out,unsigned cap) {
@@ -273,6 +309,7 @@ __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,c
     }
 }
 bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *memory,uint64_t stride,uint32_t width,uint32_t height,uint32_t format) {
+    offeredStride=(uint32_t)stride;
     return gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter,display,memory,stride,width,height,format);
 }
 void native_legacy_gpu_fallback_observed(int status) {

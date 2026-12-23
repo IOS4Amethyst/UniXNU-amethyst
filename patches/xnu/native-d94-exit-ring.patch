@@ -1,0 +1,387 @@
+diff -ruN a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c	2026-12-23 21:32:35.047655085 +1300
++++ b/bsd/kern/kern_exit.c	2026-12-23 22:05:34.052258885 +1300
+@@ -155,6 +155,12 @@
+ 
+ #include <libkern/coreanalytics/coreanalytics.h>
+ 
++/* amethyst: kern_exit.c, the boot log's [exits] rows. Not in a header: the GPU objects are checked against the exported ones. */
++extern void amethyst_reboot_note(int);
++extern void amethyst_launchd_asked(struct proc *);
++extern void amethyst_launchd_signalled(struct proc *, int);
++extern size_t amethyst_exit_rows(char *, size_t);
++
+ #if SYSV_SHM
+ #include <sys/shm_internal.h>   /* shmexit */
+ #endif /* SYSV_SHM */
+@@ -2060,6 +2066,215 @@
+ 	    reason ? (unsigned long long)reason->osr_flags : 0ULL, desc);
+ }
+ 
++/*
++ * amethyst: who crashed, and whom launchd asked about just before it took the system down. Always on; memory only, printed by the boot
++ * log's [exits] rows. It changes no exit, signal or entitlement answer. Entries are written without a lock: a torn one is only a wrong line.
++ */
++#define AMETHYST_EXITS 24
++#define AMETHYST_ASKS 32
++#define AMETHYST_BURST 5
++struct amethyst_exit {
++	uint32_t ms, count, ns, flags;
++	uint64_t code;
++	int pid, status;
++	char name[24], desc[72];
++};
++struct amethyst_ask {
++	uint32_t ms;
++	int pid;
++	char name[24];
++};
++/* The first crash of each of six programs, with its stack and message. */
++#define AMETHYST_CRASHES 6
++#define AMETHYST_FRAMES 36
++struct amethyst_crash {
++	uint32_t ms, frames;
++	int pid, sig;
++	uint64_t image, frame[AMETHYST_FRAMES];
++	char name[24], text[900];
++};
++static struct amethyst_crash amethyst_crashes[AMETHYST_CRASHES];
++static _Atomic uint32_t amethyst_crash_count;
++extern size_t amethyst_crash_capture(uint64_t *frames, size_t max, char *text, size_t text_size, uint64_t *image);
++static struct amethyst_exit amethyst_exits[AMETHYST_EXITS];
++static struct amethyst_ask amethyst_asks[AMETHYST_ASKS], amethyst_asks_kept[AMETHYST_ASKS];
++static _Atomic uint32_t amethyst_exit_count, amethyst_ask_count, amethyst_term_count;
++static uint32_t amethyst_term_first, amethyst_down_ms, amethyst_asks_kept_count, amethyst_reboot_ms;
++static int amethyst_reboot_howto, amethyst_reboot_pid = -1;
++static char amethyst_term_name[24];
++
++static uint32_t
++amethyst_now_ms(void)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return (uint32_t)(ns / 1000000);
++}
++
++static void
++amethyst_crash_note(proc_t p, int sig)
++{
++	if ((sig != SIGABRT && sig != SIGTRAP && sig != SIGILL && sig != SIGSEGV && sig != SIGBUS) || current_proc() != p) {
++		return;
++	}
++	uint32_t n = atomic_load_explicit(&amethyst_crash_count, memory_order_relaxed);
++	for (uint32_t i = 0; i < n && i < AMETHYST_CRASHES; i++) {
++		if (strncmp(amethyst_crashes[i].name, p->p_name, sizeof(amethyst_crashes[i].name) - 1) == 0) {
++			return;
++		}
++	}
++	if (n >= AMETHYST_CRASHES || (n = atomic_fetch_add_explicit(&amethyst_crash_count, 1, memory_order_relaxed)) >= AMETHYST_CRASHES) {
++		return;
++	}
++	struct amethyst_crash *e = &amethyst_crashes[n];
++	strlcpy(e->name, p->p_name, sizeof(e->name));
++	e->ms = amethyst_now_ms();
++	e->pid = proc_getpid(p);
++	e->sig = sig;
++	e->frames = (uint32_t)amethyst_crash_capture(e->frame, AMETHYST_FRAMES, e->text, sizeof(e->text), &e->image);
++}
++
++/* An abnormal end: not exit 0, and not a plain SIGTERM or SIGKILL sent with kill(2). */
++static void
++amethyst_exit_note(proc_t p, int rv)
++{
++	os_reason_t reason = p->p_exit_reason;
++	const uint32_t ns = reason ? reason->osr_namespace : 0;
++	const uint64_t code = reason ? reason->osr_code : 0;
++	const int sig = WTERMSIG(rv);
++	if (rv == 0 || ((sig == SIGTERM || sig == SIGKILL) && (ns == 0 || ns == OS_REASON_SIGNAL))) {
++		return;
++	}
++	amethyst_crash_note(p, sig);
++	const uint32_t n = atomic_load_explicit(&amethyst_exit_count, memory_order_relaxed);
++	for (uint32_t i = n > AMETHYST_EXITS ? n - AMETHYST_EXITS : 0; i < n; i++) {
++		struct amethyst_exit *e = &amethyst_exits[i % AMETHYST_EXITS];
++		if (e->status == rv && e->ns == ns && e->code == code && strncmp(e->name, p->p_name, sizeof(e->name) - 1) == 0) {
++			e->count++;
++			e->ms = amethyst_now_ms();
++			e->pid = proc_getpid(p);
++			return;
++		}
++	}
++	struct amethyst_exit *e = &amethyst_exits[atomic_fetch_add_explicit(&amethyst_exit_count, 1, memory_order_relaxed) % AMETHYST_EXITS];
++	e->ms = amethyst_now_ms();
++	e->count = 1;
++	e->ns = ns;
++	e->flags = reason ? (uint32_t)reason->osr_flags : 0;
++	e->code = code;
++	e->pid = proc_getpid(p);
++	e->status = rv;
++	strlcpy(e->name, p->p_name, sizeof(e->name));
++	e->desc[0] = '\0';
++	if (reason != OS_REASON_NULL && reason->osr_kcd_buf && reason->osr_bufsize) {
++		kcdata_iter_t iter = kcdata_iter(reason->osr_kcd_buf, reason->osr_bufsize);
++		if (kcdata_iter_valid(iter) && kcdata_iter_type(iter) == KCDATA_BUFFER_BEGIN_OS_REASON) {
++			iter = kcdata_iter_find_type(iter, EXIT_REASON_USER_DESC);
++			if (kcdata_iter_valid(iter)) {
++				const char *src = kcdata_iter_payload(iter);
++				const size_t len = kcdata_iter_size(iter);
++				size_t i;
++				for (i = 0; i < sizeof(e->desc) - 1 && i < len && src[i]; i++) {
++					e->desc[i] = src[i] >= 32 && src[i] < 127 ? src[i] : '?';
++				}
++				e->desc[i] = '\0';
++			}
++		}
++	}
++}
++
++/* launchd reads a client's entitlements before it does what the client asks, a reboot among other things. */
++void
++amethyst_launchd_asked(proc_t p)
++{
++	if (proc_selfpid() != 1 || proc_getpid(p) == 1) {
++		return;
++	}
++	const uint32_t n = atomic_load_explicit(&amethyst_ask_count, memory_order_relaxed);
++	struct amethyst_ask *e = &amethyst_asks[(n + AMETHYST_ASKS - 1) % AMETHYST_ASKS];
++	if (n == 0 || e->pid != proc_getpid(p)) {
++		e = &amethyst_asks[atomic_fetch_add_explicit(&amethyst_ask_count, 1, memory_order_relaxed) % AMETHYST_ASKS];
++		e->pid = proc_getpid(p);
++		strlcpy(e->name, p->p_name, sizeof(e->name));
++	}
++	e->ms = amethyst_now_ms();
++}
++
++/* Several services told to end within a second: launchd is taking the system down. Keep the questions it asked up to then. */
++void
++amethyst_launchd_signalled(proc_t p, int signum)
++{
++	if (proc_selfpid() != 1 || (signum != SIGTERM && signum != SIGKILL)) {
++		return;
++	}
++	const uint32_t now = amethyst_now_ms();
++	if (now - amethyst_term_first > 1000) {
++		amethyst_term_first = now;
++		atomic_store_explicit(&amethyst_term_count, 0, memory_order_relaxed);
++		if (amethyst_down_ms == 0 || now - amethyst_down_ms > 20000) {
++			strlcpy(amethyst_term_name, p->p_name, sizeof(amethyst_term_name));
++			memcpy(amethyst_asks_kept, amethyst_asks, sizeof(amethyst_asks_kept));
++			amethyst_asks_kept_count = atomic_load_explicit(&amethyst_ask_count, memory_order_relaxed);
++		}
++	}
++	if (atomic_fetch_add_explicit(&amethyst_term_count, 1, memory_order_relaxed) + 1 == AMETHYST_BURST &&
++	    (amethyst_down_ms == 0 || now - amethyst_down_ms > 20000)) {
++		amethyst_down_ms = now;
++	}
++}
++
++void
++amethyst_reboot_note(int howto)
++{
++	if (amethyst_reboot_ms == 0) {
++		amethyst_reboot_ms = amethyst_now_ms();
++		amethyst_reboot_howto = howto;
++		amethyst_reboot_pid = proc_selfpid();
++	}
++}
++
++/* Text for the boot log: rows separated by newlines; returns the length. */
++size_t
++amethyst_exit_rows(char *out, size_t cap)
++{
++	size_t at = 0;
++	const uint32_t n = atomic_load_explicit(&amethyst_exit_count, memory_order_relaxed);
++#define ROW(...) do { \
++	if (at < cap) { \
++	        int wrote = scnprintf(out + at, cap - at, __VA_ARGS__); \
++	        at += wrote > 0 ? (size_t)wrote : 0; \
++	} \
++} while (0)
++	ROW("kinds=%u now=%ums down=%ums first=%s reboot=%ums pid=%d howto=%x\n", n, amethyst_now_ms(), amethyst_down_ms,
++	    amethyst_term_name[0] ? amethyst_term_name : "-", amethyst_reboot_ms, amethyst_reboot_pid, amethyst_reboot_howto);
++	for (uint32_t i = n > AMETHYST_EXITS ? n - AMETHYST_EXITS : 0; i < n; i++) {
++		const struct amethyst_exit *e = &amethyst_exits[i % AMETHYST_EXITS];
++		ROW("E %ums %.23s %d x%u sig=%d exit=%d ns=%u code=%llx fl=%x %.71s\n", e->ms, e->name, e->pid, e->count, WTERMSIG(e->status),
++		    WEXITSTATUS(e->status), e->ns, (unsigned long long)e->code, e->flags, e->desc);
++	}
++	const uint32_t crashes = atomic_load_explicit(&amethyst_crash_count, memory_order_relaxed);
++	for (uint32_t i = 0; i < crashes && i < AMETHYST_CRASHES; i++) {
++		const struct amethyst_crash *e = &amethyst_crashes[i];
++		ROW("C %ums %.23s %d sig=%d main=%llx:", e->ms, e->name, e->pid, e->sig, (unsigned long long)e->image);
++		for (uint32_t k = 0; k < e->frames && k < AMETHYST_FRAMES; k++) {
++			ROW(" %llx", (unsigned long long)e->frame[k]);
++		}
++		ROW("\nM %s\n", e->text[0] ? e->text : "-");
++	}
++	/* Before the system goes down: the current list, so a log cut short still has it. */
++	const bool kept = amethyst_down_ms != 0;
++	const uint32_t asks = kept ? amethyst_asks_kept_count : atomic_load_explicit(&amethyst_ask_count, memory_order_relaxed);
++	const struct amethyst_ask *list = kept ? amethyst_asks_kept : amethyst_asks;
++	ROW("asked%s", kept ? " before going down:" : ":");
++	for (uint32_t i = asks > 12 ? asks - 12 : 0; i < asks; i++) {
++		const struct amethyst_ask *e = &list[i % AMETHYST_ASKS];
++		ROW(" %u:%.23s/%d", e->ms, e->name, e->pid);
++	}
++	ROW("\n");
++#undef ROW
++	return at < cap ? at : cap - 1;
++}
++
+ static void
+ pid1_exit_diagnostic(proc_t p, int rv)
+ {
+@@ -2225,6 +2440,7 @@
+ 
+ #if __arm64__
+ 	ui_exit_diagnostic(p, rv);
++	amethyst_exit_note(p, rv);
+ #endif
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+diff -ruN a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+--- a/bsd/kern/kern_proc.c	2026-12-23 21:32:35.057761973 +1300
++++ b/bsd/kern/kern_proc.c	2026-12-23 22:05:34.047236568 +1300
+@@ -154,6 +154,9 @@
+ #include <net/necp.h>
+ #include <bsm/audit_kevents.h>
+ 
++/* amethyst: kern_exit.c, the boot log's [exits] rows. Not in a header: the GPU objects are checked against the exported ones. */
++extern void amethyst_launchd_asked(struct proc *);
++
+ #ifdef XNU_KERNEL_PRIVATE
+ #include <corpses/task_corpse.h>
+ #endif /* XNU_KERNEL_PRIVATE */
+@@ -3783,6 +3786,11 @@
+ 		}
+ 	}
+ 
++#if __arm64__
++	if (ops == CS_OPS_ENTITLEMENTS_BLOB || ops == CS_OPS_DER_ENTITLEMENTS_BLOB) {
++		amethyst_launchd_asked(pt);
++	}
++#endif
+ #if CONFIG_MACF
+ 	switch (ops) {
+ 	case CS_OPS_MARKINVALID:
+diff -ruN a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+--- a/bsd/kern/kern_sig.c	2026-12-23 21:32:35.070615977 +1300
++++ b/bsd/kern/kern_sig.c	2026-12-23 22:05:34.048098049 +1300
+@@ -122,6 +122,9 @@
+ #include <sys/random.h>
+ #include <libkern/section_keywords.h>
+ 
++/* amethyst: kern_exit.c, the boot log's [exits] rows. Not in a header: the GPU objects are checked against the exported ones. */
++extern void amethyst_launchd_signalled(struct proc *, int);
++
+ #if CONFIG_MACF
+ #include <security/mac_framework.h>
+ #endif
+@@ -1408,6 +1411,9 @@
+ 			return EPERM;
+ 		}
+ 		if (uap->signum) {
++#if __arm64__
++			amethyst_launchd_signalled(p, uap->signum);
++#endif
+ 			psignal(p, uap->signum);
+ 		}
+ 		proc_rele(p);
+diff -ruN a/bsd/kern/kern_xxx.c b/bsd/kern/kern_xxx.c
+--- a/bsd/kern/kern_xxx.c	2026-12-23 21:32:35.081492180 +1300
++++ b/bsd/kern/kern_xxx.c	2026-12-23 22:05:34.048689753 +1300
+@@ -93,6 +93,9 @@
+ 
+ #include <IOKit/IOBSD.h>
+ 
++/* amethyst: kern_exit.c, the boot log's [exits] rows. Not in a header: the GPU objects are checked against the exported ones. */
++extern void amethyst_reboot_note(int);
++
+ /* Max panic string length */
+ #define kPanicStringMaxLen 1024
+ 
+@@ -153,6 +156,7 @@
+ 	if (!error) {
+ #if __arm64__
+ 		ui_exit_reboot_log("accepted", uap->opt);
++		amethyst_reboot_note(uap->opt);
+ 		ui_fault_reboot_capture();
+ #endif
+ 		OSBitOrAtomic(P_REBOOT, &p->p_flag);  /* No more signals for this proc */
+diff -ruN a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c	2026-12-23 21:56:37.433640263 +1300
++++ b/osfmk/kern/exception.c	2026-12-23 22:05:34.049633856 +1300
+@@ -227,6 +227,74 @@
+ {
+ 	ui_fault_capture("pid1-reboot-request", 0, NULL, 0, true);
+ }
++
++/*
++ * amethyst: the ending thread's user stack and the message its libraries left for the crash report (__crash_info), for the boot log's
++ * [exits] rows. Shared cache addresses are given without the slide, as `ipsw dyld a2s` takes them. frames[0] is the PC, [1] the LR.
++ */
++size_t amethyst_crash_capture(uint64_t *frames, size_t max, char *text, size_t text_size, uint64_t *image);
++size_t
++amethyst_crash_capture(uint64_t *frames, size_t max, char *text, size_t text_size, uint64_t *image)
++{
++	/* 24A446 iPhone17,2 cache 1892D244-...: CoreFoundation, libobjc, BaseBoard, libswiftCore, libc++abi, Foundation, libsystem_c, libdispatch,
++	 * libxpc, libsystem_trace. */
++	static const uint64_t crash_info[] = {0x1e3f26188, 0x1e3f0c0c0, 0x1e45288b0, 0x1e3faabf8, 0x2ce257f08, 0x1e3f35270, 0x1e4159080, 0x1e514fb38,
++		                              0x1e3f22f58, 0x1e44fca80};
++	static const uint8_t cache_uuid[4] = {0x18, 0x92, 0xd2, 0x44};
++	const uint64_t va_mask = (1ULL << 39) - 1;
++	task_t task = current_task();
++	thread_t thread = current_thread();
++	arm_saved_state_t *ss = find_user_regs(thread);
++	size_t n = 0;
++	text[0] = '\0';
++	*image = (uint64_t)task->mach_header_vm_address;
++	if (ss == NULL || !is_saved_state64(ss) || max < 2 || !ml_get_interrupts_enabled() || get_preemption_level() != 0) {
++		return 0;
++	}
++	const uint32_t slide = task->task_shared_region_slide == UINT32_MAX ? 0 : task->task_shared_region_slide;
++#define UNSLIDE(a) (((a) & va_mask) >= 0x180000000ULL ? ((a) & va_mask) - slide : ((a) & va_mask))
++	frames[n++] = UNSLIDE(get_saved_state_pc(ss));
++	frames[n++] = UNSLIDE(get_saved_state_lr(ss));
++	uint64_t fp = get_saved_state_fp(ss) & va_mask;
++	while (n < max && fp != 0 && (fp & 15) == 0) {
++		uint64_t frame[2];
++		if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
++			break;
++		}
++		frames[n++] = UNSLIDE(frame[1]);
++		if ((frame[0] & va_mask) <= fp) {
++			break;
++		}
++		fp = frame[0] & va_mask;
++	}
++#undef UNSLIDE
++	if (memcmp(task->task_shared_region_uuid, cache_uuid, sizeof(cache_uuid)) != 0) {
++		return n;
++	}
++	/* struct crashreporter_annotations_t: version, message, signature, backtrace, message2 */
++	size_t at = 0;
++	for (size_t i = 0; i < sizeof(crash_info) / sizeof(crash_info[0]); i++) {
++		uint64_t info[5];
++		if (copyin((user_addr_t)(crash_info[i] + slide), info, sizeof(info)) != 0) {
++			continue;
++		}
++		for (int k = 1; k < 5; k += 3) {
++			const uint64_t from = info[k] & va_mask;
++			char c;
++			if (from == 0 || at + 8 > text_size) {
++				continue;
++			}
++			text[at++] = '{';
++			text[at++] = (char)('0' + i);
++			for (size_t j = 0; j < 420 && at + 2 < text_size && copyin((user_addr_t)(from + j), &c, 1) == 0 && c != 0; j++) {
++				text[at++] = c >= 32 && c < 127 ? c : '?';
++			}
++			text[at++] = '}';
++		}
++	}
++	text[at] = '\0';
++	return n;
++}
+ #endif /* MACH_BSD && __arm64__ */
+ 
+ bool panic_on_exception_triage = false;

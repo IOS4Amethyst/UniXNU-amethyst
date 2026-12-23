@@ -5,7 +5,7 @@
 //      endpoints are silent: the driver's own timer keeps their time stamps, no hardware is touched.
 //   2  play the Speaker endpoint through the audio DSP and the two speaker amplifiers (needs adsp=2, which starts the DSP on the WPSS
 //      thread, AmethystWpssRemote.cpp). When any step fails the endpoints are still published, silent.
-//   4  a 750 Hz test tone at boot for amethyst-audio-tone-ms (default 1500), attenuated by amethyst-audio-tone-atten dB (default 30).
+//   4  a 750 Hz test tone at boot for amethyst-audio-tone-ms (default 1500), attenuated by amethyst-audio-tone-atten dB (default 18).
 // So amethyst-audio=1 is the silent driver, 3 plays sound, 7 also beeps once. Default 0: nothing runs.
 //
 // The speaker path is filipnavara/UniXNU-asteroids adafb2b package/AsteroidsAudioProbe.cpp (same SoC, SM7635; itself sheng's
@@ -13,15 +13,15 @@
 // does on iPadOS 27. One kernel thread:
 //   10  the DSP period buffer (low DRAM, the tail of UEFI's Display_Reserved 0xe3940000 + 0x2b00000, as on the 3a) and its SMMU streams
 //       (0x1001, 0x1061: the DT's msm-audio-ion iommus) in pass-through
-//   20  pins: the senary port's LPI pins (lpi gpio10 bit clock, 11 frame sync, 12 data 0, 13 data 1; function 2, the DT's
-//       cdc_sen_mi2s_gpios), SE12's I2C (gpio55/56, function 1, pull-up), the amplifier resets (gpio54 top, gpio146 bottom, an eGPIO;
+//   20  pins: SE12's I2C (gpio55/56, function 1, pull-up), the amplifier resets (gpio54 top, gpio146 bottom, an eGPIO;
 //       low 1 ms then high, as aw882xx_dlkm pulses them) and the earpiece switch (gpio35, low: the speaker, its probe default)
 //   30  QUPv3 wrapper 1 clocks (core, AHBs, core 2x, SE5 = SE12: gcc-volcano.c vote bit 9, branch 0x1e4f4, RCG 0x1e500) and the GENI
 //       I2C engine at 0x894000 (400 kHz from TCXO when the boot loader left it unset)
 //   40  the amplifiers (AmethystAmps.c): AW882xx (reset values, channel select) or FS1945 (the vendor preset fs19xx.fsm from the add-on:
 //       addon-trustcache.py addfiles ... fs19xx.fsm); they stay powered down
-//   50  the DSP: "adsp_apps" packet router channel, framework ready, PRM votes (LPASS core, the port's bit clock), the speaker device and
-//       playback stream graphs, buffer map
+//   50  the DSP: "adsp_apps" packet router channel, framework ready, PRM votes (LPASS core, the port's bit clock), then, under the core
+//       vote, the senary port's LPI pins (lpi gpio10 bit clock, 11 frame sync, 12 data 0, 13 data 1; the DT's cdc_sen_mi2s_gpios), the
+//       speaker device and playback stream graphs, buffer map
 //   60  NativeIOA2Audio published; the thread serves the Speaker endpoint: when iOS starts it, the graphs start, the amplifiers power up
 //       after the bit clock runs, and 480-frame periods go from the endpoint's ring to the DSP; each period the DSP returns is the
 //       endpoint's hardware position (native_ioa2_on_output_dma). The path stays up 5 s after iOS stops.
@@ -33,7 +33,10 @@
 // mask; [15:8] TDM slots per frame; [23:16] slot or sample width; [25:24] TDM sync mode; [27:26] TDM data delay + 1 (0: one bit clock); [28] inverted frame sync.
 // Other arguments: amethyst-audio-pa (the period buffer), amethyst-audio-prm (bits, default 3: 1 LPASS core vote, 2 the port's bit clock),
 // amethyst-audio-atten (dB taken off the speaker, default 6: the amplifiers run without the vendor's tuning), amethyst-audio-fs-vol
-// (FS19xx volume 0..255, default 255), amethyst-audio-lag (frames the ring is read behind the reported position, default 2400).
+// (FS19xx volume 0..255, default 255), amethyst-audio-lag (frames the ring is read behind the reported position, default 2400),
+// amethyst-audio-rate (the port and device rate: 48000, or 96000 = each of iOS's 48 kHz frames sent twice; default 96000 with FS19xx
+// parts, as the stock FourSemi back end TDM-LPAIF_WSA-RX-PRIMARY runs (odm backend_conf_fs.xml: 96 kHz, 4 x 16-bit slots), else 48000).
+// amethyst-audio-lanes (the TDM data line mask, default 2 as in the stock calibration; 0 leaves it unset).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -66,13 +69,29 @@ extern "C" const NativeIOA2ActuatorOps *amethyst_haptics_ops(void) __attribute__
 // (proto << 24 | clock config), [11] PRM results: core vote | bit clock << 8 (0xff no answer), [12] last opcode received, [13] I2C
 // failures, [14] output starts | stops << 16, [15] ms from start to serving
 extern "C" {volatile int32_t native_audio_stats[16];}
-// [amps] row: per amplifier (0 top, 1 bottom): family << 16 | id, init result (AmpErr..., 0 ok), status after init, status while playing.
+// [amps] row, six groups of four:
+//   0, 1  per amplifier (top, bottom): family << 16 | id, init result (AmpErr..., 0 ok), status after init, status while playing (FS19xx
+//         0x00: bit 1 PLL, 6 clock; read again every 5 s of playback).
+//   2     the port's LPI pins gpio10..13: bit 31 the setting was found changed at a later start, bits 30:16 the setting found before the
+//         first write, bits 15:0 the setting read back.
+//   3     the same pins while playing: level changes << 16 | samples high, of 256 reads. A running port shows both on gpio10 and gpio11,
+//         and data on its data line (gpio13 with data line mask 2).
+//   4, 5  FS19xx registers while playing (top, bottom), two 16-bit values a word: 0x00|0x06, 0x10|0x11, 0x16|0x17, 0x30|0x0e
+//         (status|DIGSTAT with DACRUN bit 1, power|system control, volume|I2S, DAC control|init state); 0xffff: the read failed.
 extern "C" {volatile uint32_t native_audio_amps[6][4];}
 extern "C" {volatile uint64_t native_audio_pa;}
-// [audio-ioa2] row: [0] publish result (1 published, negative errno), [1] endpoints (NATIVE_IOA2_EP_* | 8 Actuator), [2] Speaker starts
+// [audio-ioa2] row: [0] publish result (1 published, negative errno), [1] endpoints (NATIVE_IOA2_EP_* | 8 Actuator | 1 << 16 haptics
+// linked | 1 << 17 haptics offered), [2] Speaker starts
 // seen, [3] periods taken from the ring, [4] periods sent silent (tone or the endpoint stopped), [5] the endpoint's volume (0..100),
-// [6] port: 1 I2S, 2 TDM | width << 8 | slots << 16, [7] FS preset: bytes, or -1 none in the add-on, -2 invalid
-extern "C" {volatile int32_t amethyst_audio_ioa2[8];}
+// [6] port: 1 I2S, 2 TDM | width << 8 | slots << 16, [7] FS preset: bytes, or -1 none in the add-on, -2 invalid,
+// [8] the largest sample of the last ring period as iOS wrote it (before volume), [9] the largest since boot (0: iOS wrote only silence),
+// [10] control writes, [11] the last one (endpoint << 28 | control ID << 16 | value; ID 1 is the volume), [12] the last four Speaker
+// volumes (newest in the low byte), [13] times iOS started the Speaker endpoint, [14] the largest sample of this start, [15] of the one before
+extern "C" {volatile int32_t amethyst_audio_ioa2[16];}
+// [audio-diag] row: [0] first DSP command that failed (opcode), [1] its status (-60 no answer), [2] DSP error results (any command),
+// [3] the opcode of the last one, [4] its status, [5] the subgraph whose prepare or start failed first (0 none), [6] port rate, [7] FS preset
+// loads (bit per amplifier).
+extern "C" {volatile int32_t amethyst_audio_diag[8];}
 
 namespace {
 constexpr uint32_t kIntentSize = 512, kIntentCount = 20, kRing = 16, kMessage = 128;
@@ -93,6 +112,7 @@ constexpr unsigned kResetPins[AMP_COUNT] = {54, 146}, kSpkSwitch = 35;
 constexpr uint32_t kEgpio = 1u << 12;
 // LPASS LPI pins (pinctrl-lpass-lpi.h: config at pin * 0x1000; pull 1:0, function 5:2, drive 8:6).
 constexpr unsigned kLpiPins[] = {10, 11, 12, 13};
+constexpr uint32_t kLpiOutput = 1u << 9;
 constexpr uint16_t kStreams[] = {0x1001, 0x1061};
 // GENI I2C at 400 kHz from 19.2 MHz (i2c-qcom-geni.c): divider 2, high 5, low 11, cycle 22.
 constexpr uint32_t kSclCounters = 5u << 20 | 11u << 10 | 22u, kClkCfg = 2u << 4 | 1u;
@@ -146,6 +166,7 @@ struct Audio {
     Region gccLow, gcc1e, gcc23, gccVote, smmu, se, lpi;
     Region pins[8];
     unsigned pinCount;
+    uintptr_t reset[AMP_COUNT];
     GeniI2c bus;
     Amp amps[AMP_COUNT];
     uint8_t *fsPreset;
@@ -159,28 +180,29 @@ struct Audio {
     IOSimpleLock *ringLock;
     struct {uint32_t length; uint8_t data[kMessage];} ring[kRing];
     uint32_t ringHead, ringCount, token, handle;
-    volatile uint32_t up;
-    uint32_t mode, toneMs, toneAtten, atten, prm, lag, bus_, fsVolume;
+    volatile uint32_t dspUp;
+    uint32_t mode, toneMs, toneAtten, atten, prm, lag, bus_, fsVolume, rateArg, lanes;
+    uint32_t rate, up;   // the port rate and frames sent per iOS frame (1 or 2)
     // The port.
-    bool tdm;
+    bool tdm, coreVote, lpiSet;   // coreVote: the DSP holds the LPASS core on for us, so its registers may be touched
     ArI2s i2s;
     ArTdm tdmPort;
     uint16_t deviceBits;
     uint32_t bclk, periodBytes;
     // Serving.
     NativeIOA2SharedState *ioa2;
-    bool published, speakerPath, running, statusRead, tone;
+    bool published, speakerPath, running, tone;
     uint32_t epoch;
     uint64_t next, done, first;        // periods: next to send, returned so far, the first of the endpoint's current start
     uint64_t runFirst;                 // the first period of this run of the graphs (the reported position counts from it)
-    uint64_t stopAsked;
+    uint64_t stopAsked, retryAt;       // retryAt: no new start before this time (the last one failed)
     uint32_t inFlight, toneAt;
 };
 Audio gAudio;
 
 // DSP thread: copy and wake, nothing else.
 void dspState(void *, int up) {
-    __atomic_store_n(&gAudio.up, up ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gAudio.dspUp, up ? 1u : 0u, __ATOMIC_RELEASE);
     IOLockWakeup(gAudio.lock, &gAudio.ringCount, false);
 }
 void dspReceive(void *, const uint8_t *data, uint32_t length) {
@@ -225,6 +247,15 @@ bool nextAnswer(ArAnswer &a, uint32_t ms) {
     }
 }
 bool send(const uint8_t *packet, uint32_t length) {return length && sheng_adsp_send(gAudio.channel, packet, length) == 0;}
+// [audio-diag]: the first command that failed, and every error result the DSP sends (a rejected write, a failed graph step).
+void noteFailed(uint32_t opcode, int32_t status) {
+    if (!amethyst_audio_diag[0]) {amethyst_audio_diag[0] = (int32_t)opcode; amethyst_audio_diag[1] = status;}
+}
+void noteError(uint32_t opcode, uint32_t status) {
+    amethyst_audio_diag[2] = amethyst_audio_diag[2] + 1;
+    amethyst_audio_diag[3] = (int32_t)opcode;
+    amethyst_audio_diag[4] = (int32_t)status;
+}
 void handle(const ArAnswer &a);
 // Sends an APM or PRM command and waits for its result (or, for the map, the handle); *status gets the DSP's status (-1 no answer).
 // Buffer answers that arrive meanwhile belong to the running stream and go to handle().
@@ -240,17 +271,23 @@ bool command(uint32_t length, const uint8_t *packet, uint32_t opcode, int32_t *s
             (a.opcode == AR_OP_PRM_REQUEST_DONE && opcode == AR_OP_PRM_REQUEST) || (a.opcode == AR_OP_PRM_RELEASE_DONE && opcode == AR_OP_PRM_RELEASE)) {
             native_audio_stats[1] = (int32_t)a.status;
             if (status) *status = (int32_t)a.status;
+            if (a.status) {noteFailed(opcode, (int32_t)a.status); if (a.opcode == GPR_OP_BASIC_RESULT) noteError(a.result_opcode, a.status);}
             return a.status == 0;
         }
+        if (a.opcode == GPR_OP_BASIC_RESULT && a.status) noteError(a.result_opcode, a.status);
         if (gAudio.running && a.opcode == AR_OP_WRITE_DONE) handle(a);
     }
     native_audio_stats[1] = -60;
+    noteFailed(opcode, -60);
     return false;
 }
 
 // ---- the amplifiers' bus ----
 // One GENI transfer to address, waiting by polling (20 us steps, 20 ms per stage of the timeout ladder).
-bool transfer(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t readLength) {
+// A failed transfer returns at the first error bit, when the engine may still be ending the command: its late "done" was then taken for the
+// next transfer's, whose read went out while its own write was still on the wire (command overrun), and so on for every later transfer
+// (gpu42-16kaud9 to 12b: M_IRQ status 2 on every address of the bus). So the engine is brought to rest before anyone tries again.
+bool transferOnce(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t readLength) {
     GeniI2c &g = gAudio.bus;
     g.address = address;
     const int started = readLength ? geni_i2c_start_read_bytes(&g, bytes, length, readLength) : geni_i2c_start_write_bytes(&g, bytes, length);
@@ -266,6 +303,11 @@ bool transfer(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t r
         --stageLeft;
     }
     native_audio_stats[13] = native_audio_stats[13] + 1;
+    return false;
+}
+bool transfer(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t readLength) {
+    if (transferOnce(address, bytes, length, readLength)) return true;
+    geni_i2c_recover(&gAudio.bus, [](unsigned us) {IODelay(us);});
     return false;
 }
 // Stock (aw882xx_i2c_read/write in aw882xx_dlkm, fsm_i2c.c): 5 tries 5 ms apart; when all fail, sleep 3 s and go again. On amethyst
@@ -330,26 +372,64 @@ uintptr_t pin(unsigned gpio) {
     return gAudio.pins[gAudio.pinCount++].va;
 }
 
+void resetAmps() {
+    for (unsigned amp = 0; amp < AMP_COUNT; ++amp) {
+        wr32(gAudio.reset[amp], 4, 0);              // reset asserted (active low)
+        wr32(gAudio.reset[amp], 0, 1u << 9 | (kResetPins[amp] >= 132 ? kEgpio : 0u));   // GPIO, output, 2 mA, no pull; the TLMM owns an eGPIO
+    }
+    IOSleep(10);   // fsm_ext_reset: low 10 ms, then high
+    for (unsigned amp = 0; amp < AMP_COUNT; ++amp) wr32(gAudio.reset[amp], 4, 1u << 1);
+    IOSleep(5);
+}
+
 bool setupPins() {
-    // The senary port's LPI pins: function 2, 2 mA, no pull; data line 1 pulls down (the DT's lpi_i2s2_*_active).
-    if (!mapRegion(kLpi, 0xf000, gAudio.lpi)) return false;
-    for (unsigned p : kLpiPins) wr32(gAudio.lpi.va, p * 0x1000, 2u << 2 | (p == 13 ? 1u : 0u));
     for (unsigned g : kI2cPins) {uintptr_t p = pin(g); if (!p) return false; wr32(p, 0, 1u << 2 | 0u << 6 | 3u);}
     uintptr_t sw = pin(kSpkSwitch);
     if (!sw) return false;
     wr32(sw, 4, 0);
     wr32(sw, 0, 1u << 9);                    // GPIO, output low, 2 mA: the top amplifier drives the speaker, not the earpiece
-    uintptr_t reset[AMP_COUNT];
     for (unsigned amp = 0; amp < AMP_COUNT; ++amp) {
-        reset[amp] = pin(kResetPins[amp]);
-        if (!reset[amp]) return false;
-        wr32(reset[amp], 4, 0);              // reset asserted (active low)
-        wr32(reset[amp], 0, 1u << 9 | (kResetPins[amp] >= 132 ? kEgpio : 0u));   // GPIO, output, 2 mA, no pull; the TLMM owns an eGPIO
+        gAudio.reset[amp] = pin(kResetPins[amp]);
+        if (!gAudio.reset[amp]) return false;
     }
-    IOSleep(10);   // fsm_ext_reset: low 10 ms, then high
-    for (unsigned amp = 0; amp < AMP_COUNT; ++amp) wr32(reset[amp], 4, 1u << 1);
-    IOSleep(5);
+    resetAmps();
     return true;
+}
+
+// The senary port's LPI pins, as the DT's lpi_i2s2_*_active through pinctrl-lpi.c lpi_config_set: function 2, 2 mA, output enabled and
+// high, no pull (data line 1 pulls down). The stock driver touches these registers only while it holds the LPASS core vote, and so does
+// this: until gpu42-16kaud7 they were written before the DSP was up, without the vote and without the output enable, and the amplifiers
+// saw no clock (FS1945 status 0) while the DSP played in real time. Set again at every start in case the DSP or a power collapse undid it.
+bool lpiPins() {
+    if (!gAudio.coreVote || (!gAudio.lpi.va && !mapRegion(kLpi, 0xf000, gAudio.lpi))) return false;
+    bool ok = true;
+    for (unsigned i = 0; i < sizeof kLpiPins / sizeof *kLpiPins; ++i) {
+        const uint32_t reg = kLpiPins[i] * 0x1000, want = kLpiOutput | 2u << 2 | (kLpiPins[i] == 13 ? 1u : 0u);
+        const uint32_t before = rd32(gAudio.lpi.va, reg);
+        wr32(gAudio.lpi.va, reg, want);
+        wr32(gAudio.lpi.va, reg + 4, 1u << 1);
+        const uint32_t after = rd32(gAudio.lpi.va, reg);
+        const uint32_t kept = gAudio.lpiSet ? (native_audio_amps[2][i] & 0xffff0000u) | ((before & 0x3ffu) != want ? 1u << 31 : 0u)
+                                            : (before & 0x7fffu) << 16;
+        native_audio_amps[2][i] = kept | (after & 0xffffu);
+        if ((after & 0x3ffu) != want) ok = false;
+    }
+    gAudio.lpiSet = true;
+    return ok;
+}
+// Does each pin move? The pad's input is readable in bit 0 of its second register whatever its function.
+void samplePins() {
+    if (!gAudio.lpiSet) return;
+    for (unsigned i = 0; i < sizeof kLpiPins / sizeof *kLpiPins; ++i) {
+        uint32_t high = 0, changes = 0, last = 2;
+        for (unsigned n = 0; n < 256; ++n) {
+            const uint32_t v = rd32(gAudio.lpi.va, kLpiPins[i] * 0x1000 + 4) & 1u;
+            high += v;
+            changes += last != 2 && v != last;
+            last = v;
+        }
+        native_audio_amps[3][i] = changes << 16 | high;
+    }
 }
 
 bool setupClocks() {
@@ -406,7 +486,8 @@ bool setupBus() {
 
 // The FourSemi preset from the GPU add-on (the phone's /vendor/firmware/fs19xx.fsm, added with addon-trustcache.py addfiles).
 void loadFsPreset() {
-    if (gAudio.fsPreset || !asteroids_modem_file) {amethyst_audio_ioa2[7] = -1; return;}
+    if (gAudio.fsPreset) return;   // the second amplifier: already loaded
+    if (!asteroids_modem_file) {amethyst_audio_ioa2[7] = -1; return;}
     uint8_t *data = nullptr;
     size_t size = 0;
     if (asteroids_modem_file("fs19xx.fsm", &data, &size) || !data) {amethyst_audio_ioa2[7] = -1; return;}
@@ -425,11 +506,22 @@ bool setupAmps() {
         a.right = (uint8_t)i;
         int rc = amp_identify(&kAmpBus, &a);
         if (!rc && a.family == AmpAw882xx) rc = amp_aw_init(&kAmpBus, &a);
-        else if (!rc && a.family == AmpFs19xx) {loadFsPreset(); rc = amp_fs_init(&kAmpBus, &a, gAudio.fsPreset, gAudio.fsPresetSize);}
+        else if (!rc && a.family == AmpFs19xx) {
+            loadFsPreset();
+            if (gAudio.fsPreset) amethyst_audio_diag[7] = amethyst_audio_diag[7] | (1 << i);
+            rc = amp_fs_init(&kAmpBus, &a, gAudio.fsPreset, gAudio.fsPresetSize);
+        }
         native_audio_amps[i][0] = (uint32_t)a.family << 16 | a.id;
         native_audio_amps[i][1] = (uint32_t)rc;
         if (!rc) {amp_read_status(&kAmpBus, &a); native_audio_amps[i][2] = a.status; found |= 1 << i;}
-        else failed |= 1 << i;
+        else {
+            // What the engine reported, and whether the bus itself works: the USB-C audio switch (FSA4480, 0x42) shares it.
+            failed |= 1 << i;
+            const uint8_t reg = 0;
+            native_audio_amps[i][2] = (uint32_t)gAudio.bus.error << 24 | (gAudio.bus.error_status & 0xffffff);
+            native_audio_amps[i][3] = transfer(0x42, &reg, 1, 1) ? 0x4200u | (gAudio.bus.rx & 0xff)
+                                                                 : 0xe0000000u | (uint32_t)gAudio.bus.error << 24 | (gAudio.bus.error_status & 0xffffff);
+        }
     }
     native_audio_stats[6] = found;
     native_audio_stats[8] = failed;
@@ -441,17 +533,30 @@ void powerAmps(bool on) {
     for (unsigned i = 0; i < AMP_COUNT; ++i) {
         Amp &a = gAudio.amps[i];
         if (!(native_audio_stats[6] & (1 << i))) continue;
-        if (amp_power(&kAmpBus, &a, on ? 1 : 0, gAudio.bclk, kRate, (uint8_t)gAudio.fsVolume)) native_audio_stats[8] = native_audio_stats[8] | (1 << i);
+        if (amp_power(&kAmpBus, &a, on ? 1 : 0, gAudio.bclk, gAudio.rate, (uint8_t)gAudio.fsVolume)) native_audio_stats[8] = native_audio_stats[8] | (1 << i);
         if (a.powered) powered |= 1 << i;
     }
     native_audio_stats[7] = powered;
 }
 
+// While playing: one try per register, since the retries' 3 s sleep would starve the DSP.
 void readAmpStatus() {
+    static const uint8_t kRegs[8] = {0x00, 0x06, 0x10, 0x11, 0x16, 0x17, 0x30, 0x0e};
     for (unsigned i = 0; i < AMP_COUNT; ++i) {
+        const Amp &a = gAudio.amps[i];
         if (!(native_audio_stats[6] & (1 << i))) continue;
-        if (!amp_read_status(&kAmpBus, &gAudio.amps[i])) native_audio_amps[i][3] = gAudio.amps[i].status;
+        const bool fs = a.family == AmpFs19xx;
+        uint16_t v[8];
+        for (unsigned k = 0; k < (fs ? 8u : 1u); ++k) {
+            const uint8_t reg = fs ? kRegs[k] : (uint8_t)0x01;   // AW SYSST
+            const bool ok = transfer(a.address, &reg, 1, 2);
+            const uint32_t rx = gAudio.bus.rx;
+            v[k] = ok ? (uint16_t)((rx & 0xff) << 8 | ((rx >> 8) & 0xff)) : (uint16_t)0xffff;
+        }
+        native_audio_amps[i][3] = v[0];
+        if (fs) for (unsigned k = 0; k < 4; ++k) native_audio_amps[4 + i][k] = (uint32_t)v[2 * k] << 16 | v[2 * k + 1];
     }
+    samplePins();
 }
 
 // The port, from what was found and amethyst-audio-bus.
@@ -459,27 +564,31 @@ void choosePort() {
     uint32_t b = gAudio.bus_, mode = b & 3;
     const bool fs = gAudio.amps[0].family == AmpFs19xx || gAudio.amps[1].family == AmpFs19xx;
     if (!mode) mode = fs ? 2 : 1;
+    gAudio.rate = gAudio.rateArg == 48000 || gAudio.rateArg == 96000 ? gAudio.rateArg : (fs ? 96000 : kRate);
+    gAudio.up = gAudio.rate / kRate;
+    amethyst_audio_diag[6] = (int32_t)gAudio.rate;
     gAudio.tdm = mode == 2;
     if (gAudio.tdm) {
         const uint32_t slots = (b >> 8) & 0xff, width = (b >> 16) & 0xff;
         gAudio.tdmPort = ArTdm{AR_LPAIF_WSA, 0, 0x3, (uint16_t)(slots ? slots : 4), (uint16_t)(width == 32 ? 32 : 16),
-                               (uint16_t)((b >> 24) & 3), (uint16_t)((b >> 28) & 1), (uint16_t)(((b >> 26) & 3) ? ((b >> 26) & 3) - 1 : 1)};
+                               (uint16_t)((b >> 24) & 3), (uint16_t)((b >> 28) & 1), (uint16_t)(((b >> 26) & 3) ? ((b >> 26) & 3) - 1 : 1), gAudio.lanes};
         gAudio.deviceBits = gAudio.tdmPort.slot_width;
-        gAudio.bclk = kRate * gAudio.tdmPort.nslots * gAudio.tdmPort.slot_width;
+        gAudio.bclk = gAudio.rate * gAudio.tdmPort.nslots * gAudio.tdmPort.slot_width;
     } else {
         const uint32_t lines = (b >> 4) & 0xf, width = (b >> 16) & 0xff;
         gAudio.i2s = ArI2s{0, (uint16_t)(lines ? lines : AR_I2S_SD0), 0, AR_LPAIF_WSA};
         gAudio.deviceBits = width == 16 ? 16 : 32;
-        gAudio.bclk = kRate * 2 * gAudio.deviceBits;
+        gAudio.bclk = gAudio.rate * 2 * gAudio.deviceBits;
     }
-    gAudio.periodBytes = kPeriodFrames * kChannels * 2;   // the stream is 16-bit; the playback converter widens it for the device
+    // the stream is 16-bit (the playback converter widens it for the device); at 96 kHz a period carries 960 frames (3840 bytes = kPeriodMax)
+    gAudio.periodBytes = kPeriodFrames * gAudio.up * kChannels * 2;
     amethyst_audio_ioa2[6] = (int32_t)((gAudio.tdm ? 2u : 1u) | (uint32_t)gAudio.deviceBits << 8 |
                                        (uint32_t)(gAudio.tdm ? gAudio.tdmPort.nslots : 2) << 16);
 }
 
 bool waitUp(uint32_t ms) {
     const uint64_t end = nowMs() + ms;
-    while (!__atomic_load_n(&gAudio.up, __ATOMIC_ACQUIRE)) {
+    while (!__atomic_load_n(&gAudio.dspUp, __ATOMIC_ACQUIRE)) {
         if (nowMs() >= end) return false;
         IOSleep(10);
     }
@@ -514,6 +623,7 @@ void prmVotes() {
     if (gAudio.prm & 1) {
         command(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_MACRO, 1), b, AR_OP_PRM_REQUEST, &status);
         core = status < 0 ? 0xff : status & 0xff;
+        gAudio.coreVote = status == 0;
     }
     if (gAudio.prm & 2) {
         command(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, gAudio.tdm ? kPrmSenTdmIbit : kPrmSenMi2sIbit, gAudio.bclk,
@@ -525,7 +635,7 @@ void prmVotes() {
 
 bool openGraphs() {
     uint8_t b[GPR_MAX_PACKET];
-    const ArFormat f = {kRate, 16, kChannels}, device = {kRate, gAudio.deviceBits, kChannels};
+    const ArFormat f = {gAudio.rate, 16, kChannels}, device = {gAudio.rate, gAudio.deviceBits, kChannels};
     const uint32_t open = gAudio.tdm ? ar_open_speaker_tdm_device(b, sizeof b, kPort, ++gAudio.token)
                                      : ar_open_speaker_device(b, sizeof b, kPort, ++gAudio.token);
     if (!command(open, b, AR_OP_GRAPH_OPEN)) {fail(54); return false;}
@@ -566,14 +676,22 @@ void fill(int16_t *dst, uint64_t n) {
     q15 = (q15 * kFine[gAudio.atten % 6]) >> 15;
     const int64_t start = (int64_t)((n - gAudio.first) * kPeriodFrames) - (int64_t)gAudio.lag;
     const int16_t *ring = s->speaker_ring;
+    int32_t peak = 0;
     for (uint32_t i = 0; i < frames; ++i) {
         const int64_t t = start + i;
         if (t < 0) {dst[2 * i] = dst[2 * i + 1] = 0; continue;}
         const uint32_t idx = (uint32_t)((uint64_t)t % NATIVE_IOA2_RING_FRAMES) * kChannels;
+        for (uint32_t c = 0; c < kChannels; ++c) {
+            const int32_t v = ring[idx + c] < 0 ? -(int32_t)ring[idx + c] : ring[idx + c];
+            if (v > peak) peak = v;
+        }
         dst[2 * i] = (int16_t)(((int32_t)ring[idx] * (int32_t)q15) >> 15);
         dst[2 * i + 1] = (int16_t)(((int32_t)ring[idx + 1] * (int32_t)q15) >> 15);
     }
     amethyst_audio_ioa2[3] = amethyst_audio_ioa2[3] + 1;
+    amethyst_audio_ioa2[8] = peak;
+    if (peak > amethyst_audio_ioa2[9]) amethyst_audio_ioa2[9] = peak;
+    if (peak > amethyst_audio_ioa2[14]) amethyst_audio_ioa2[14] = peak;
 }
 
 bool submit(uint64_t n) {
@@ -581,6 +699,11 @@ bool submit(uint64_t n) {
     const uint32_t slot = (uint32_t)(n % kSlots);
     int16_t *dst = reinterpret_cast<int16_t *>(gAudio.bufferVa + slot * kPeriodMax);
     fill(dst, n);
+    // 96 kHz port: each of the 480 frames twice, from the end so nothing is overwritten before it is read.
+    if (gAudio.up == 2) {
+        uint32_t *frame = reinterpret_cast<uint32_t *>(dst);   // one 16-bit stereo frame
+        for (uint32_t i = kPeriodFrames; i-- > 0; ) frame[2 * i + 1] = frame[2 * i] = frame[i];
+    }
     cacheClean(dst, gAudio.periodBytes);
     if (!send(b, ar_write(b, sizeof b, kPort, (uint32_t)n, gAudio.dspAddr + slot * kPeriodMax, gAudio.handle, gAudio.periodBytes))) return false;
     native_audio_stats[4] = native_audio_stats[4] + 1;
@@ -593,15 +716,22 @@ bool graphs(uint32_t opcode) {
     const uint32_t first = opcode == AR_OP_GRAPH_STOP ? AR_SG_PLAY : AR_SG_SPEAKER, second = first == AR_SG_PLAY ? AR_SG_SPEAKER : AR_SG_PLAY;
     const bool a = command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, opcode, first), b, opcode);
     const bool c = command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, opcode, second), b, opcode);
+    if (!(a && c) && opcode != AR_OP_GRAPH_STOP && !amethyst_audio_diag[5]) amethyst_audio_diag[5] = (int32_t)(a ? second : first);
     return a && c;
 }
 
 void startOutput() {
-    if (gAudio.running) return;
-    if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) return;
+    if (gAudio.running || nowMs() < gAudio.retryAt) return;
+    lpiPins();
+    if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) {
+        // A subgraph whose start failed answers a second start with success and never runs (gpu42-16kaud3: every first start failed, the
+        // next one "worked" and no buffer came back). Stop both, so the next try is a real one, and leave the DSP a moment.
+        graphs(AR_OP_GRAPH_STOP);
+        gAudio.retryAt = nowMs() + 1000;
+        return;
+    }
     gAudio.next = gAudio.done = gAudio.first = gAudio.runFirst = 0;
     gAudio.inFlight = 0;
-    gAudio.statusRead = false;
     gAudio.running = true;
     gAudio.epoch = gAudio.ioa2 ? __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE) : 0;
     while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
@@ -627,9 +757,10 @@ void handle(const ArAnswer &a) {
         if (gAudio.ioa2 && !gAudio.tone && __atomic_load_n(&gAudio.ioa2->speaker_running, __ATOMIC_ACQUIRE))
             native_ioa2_on_output_dma(NATIVE_IOA2_ROUTE_SPEAKER, (gAudio.done - gAudio.runFirst) * kPeriodFrames, mach_absolute_time());
         if (gAudio.running) while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
-        if (gAudio.running && !gAudio.statusRead && gAudio.done - gAudio.runFirst == 10) {readAmpStatus(); gAudio.statusRead = true;}
+        if (gAudio.running && (gAudio.done - gAudio.runFirst) % 500 == 10) readAmpStatus();   // 100 ms after a start, then every 5 s
     } else if (a.opcode == GPR_OP_BASIC_RESULT && a.status) {
         native_audio_stats[1] = (int32_t)a.status;
+        noteError(a.result_opcode, a.status);
     }
 }
 
@@ -639,11 +770,20 @@ void serve(uint32_t ms) {
     for (;;) {
         if (!ms && gAudio.ioa2) {
             native_ioa2_audio_tick();
+            amethyst_audio_ioa2[10] = (int32_t)__atomic_load_n(&gAudio.ioa2->control_sets, __ATOMIC_RELAXED);
+            amethyst_audio_ioa2[11] = (int32_t)__atomic_load_n(&gAudio.ioa2->control_last, __ATOMIC_RELAXED);
+            amethyst_audio_ioa2[12] = (int32_t)__atomic_load_n(&gAudio.ioa2->speaker_volumes, __ATOMIC_RELAXED);
+            const int32_t starts = (int32_t)__atomic_load_n(&gAudio.ioa2->speaker_starts, __ATOMIC_RELAXED);
+            if (starts != amethyst_audio_ioa2[13]) {
+                amethyst_audio_ioa2[13] = starts;
+                amethyst_audio_ioa2[15] = amethyst_audio_ioa2[14];
+                amethyst_audio_ioa2[14] = 0;
+            }
             const bool want = __atomic_load_n(&gAudio.ioa2->speaker_running, __ATOMIC_ACQUIRE) != 0;
             const uint32_t epoch = __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE);
             if (want) {
                 gAudio.stopAsked = 0;
-                if (!gAudio.running) {startOutput(); amethyst_audio_ioa2[2] = amethyst_audio_ioa2[2] + 1;}
+                if (!gAudio.running) {startOutput(); if (gAudio.running) amethyst_audio_ioa2[2] = amethyst_audio_ioa2[2] + 1;}
                 else if (epoch != gAudio.epoch) {
                     // iOS restarted the endpoint: its time starts again at 0 from the next reported position (the driver takes the
                     // first report after a start as its base), so the ring is read from there.
@@ -681,16 +821,27 @@ void publish() {
     cfg.endpoint_mask = NATIVE_IOA2_EP_SPEAKER;
     cfg.speaker_channels = kChannels;
     cfg.manufacturer = "Apple";
+    // iPhone17,2's speaker routes need the HAL's speaker protection, which needs Apple's amplifier telemetry. What stands in for it here is
+    // the fixed attenuation after the volume (amethyst-audio-atten): it is claimed only while that is at least 6 dB.
+    cfg.speaker_protection = gAudio.atten >= 6;
     const NativeIOA2ActuatorOps *ops = amethyst_haptics_ops ? amethyst_haptics_ops() : nullptr;
     if (ops && ops->start) {cfg.enable_actuator = true; cfg.actuator_ops = ops;}
     const int rc = native_ioa2_audio_publish(&cfg);
     amethyst_audio_ioa2[0] = rc ? -rc : 1;
-    if (rc) return;
+    if (rc) {amethyst_audio_ioa2[1] = (int32_t)((amethyst_haptics_ops ? 1u << 16 : 0u) | (ops ? 1u << 17 : 0u)); return;}
     gAudio.ioa2 = native_ioa2_audio_state();
-    amethyst_audio_ioa2[1] = (int32_t)(cfg.endpoint_mask | (gAudio.ioa2 && gAudio.ioa2->actuator_ring ? 8u : 0u));
+    // ep bits 16 and 17: the haptics driver is linked in, and it offered its operations (amethyst-haptics parsed).
+    amethyst_audio_ioa2[1] = (int32_t)(cfg.endpoint_mask | (gAudio.ioa2 && gAudio.ioa2->actuator_ring ? 8u : 0u) |
+                                       (amethyst_haptics_ops ? 1u << 16 : 0u) | (ops ? 1u << 17 : 0u));
 }
 
 bool speakerPath() {
+    // First of all: the DSP opens "adsp_apps" once, when it comes up. An open that finds no client is not repeated, and with a slow
+    // amplifier the client came too late (gpu42-16kaud9: failed step 51 with the open on the DSP's list).
+    if (!sheng_adsp_channel || !sheng_adsp_send) {fail(50); return false;}
+    static const ShengAdspClient client = {dspState, dspReceive};
+    gAudio.channel = sheng_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr);
+    if (!gAudio.channel) {fail(50); return false;}
     stage(10);
     if (!setupBuffer()) {fail(10); return false;}
     if (!setupSmmu()) {fail(11); return false;}
@@ -700,18 +851,18 @@ bool speakerPath() {
     if (!setupClocks()) {fail(30); return false;}
     if (!setupBus()) {fail(31); return false;}
     stage(40);
-    if (!setupAmps()) {fail(40); return false;}
+    // gpu42-16kaud5: both amplifiers refused every try after one reset pulse, where the same code had found them a boot earlier.
+    bool amps = setupAmps();
+    for (unsigned again = 0; !amps && again < 2; ++again) {resetAmps(); amps = setupAmps();}
+    if (!amps) {fail(40); return false;}
     choosePort();
     stage(50);
-    if (!sheng_adsp_channel || !sheng_adsp_send) {fail(50); return false;}
-    static const ShengAdspClient client = {dspState, dspReceive};
-    gAudio.channel = sheng_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr);
-    if (!gAudio.channel) {fail(50); return false;}
     if (!waitUp(60000)) {fail(51); return false;}
     stage(51);
     if (!dspReady()) {fail(52); return false;}
     stage(52);
     prmVotes();
+    lpiPins();
     if (!openGraphs()) return false;
     stage(56);
     return true;
@@ -738,9 +889,10 @@ extern "C" void amethyst_audio_probe(void) {
     if (!PE_parse_boot_argn("amethyst-audio", &mode, sizeof mode) || !mode || mode > 7) return;
     gAudio.mode = mode;
     gAudio.toneMs = (mode & 4) ? 1500 : 0;
-    gAudio.toneAtten = 30;
+    gAudio.toneAtten = 18;
     gAudio.atten = 6;
     gAudio.prm = 3;
+    gAudio.lanes = 2;   // stock: the TDM sink plays on data line 1 (ShengAudioReach.c PARAM_TDM_LANE)
     gAudio.lag = 2400;
     gAudio.fsVolume = 255;
     PE_parse_boot_argn("amethyst-audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
@@ -750,6 +902,8 @@ extern "C" void amethyst_audio_probe(void) {
     PE_parse_boot_argn("amethyst-audio-lag", &gAudio.lag, sizeof gAudio.lag);
     PE_parse_boot_argn("amethyst-audio-bus", &gAudio.bus_, sizeof gAudio.bus_);
     PE_parse_boot_argn("amethyst-audio-fs-vol", &gAudio.fsVolume, sizeof gAudio.fsVolume);
+    PE_parse_boot_argn("amethyst-audio-lanes", &gAudio.lanes, sizeof gAudio.lanes);
+    PE_parse_boot_argn("amethyst-audio-rate", &gAudio.rateArg, sizeof gAudio.rateArg);
     if (gAudio.atten > 90) gAudio.atten = 90;
     if (gAudio.fsVolume > 255) gAudio.fsVolume = 255;
     if (gAudio.lag > NATIVE_IOA2_RING_FRAMES - kPeriodFrames) gAudio.lag = NATIVE_IOA2_RING_FRAMES - kPeriodFrames;

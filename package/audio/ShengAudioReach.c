@@ -22,6 +22,11 @@
 #define PROP_PORT_INFO 0x08001015u
 #define PARAM_I2S_INTF 0x08001019u
 #define PARAM_TDM_INTF 0x0800101Bu
+/* Two more parameters of the TDM sinks in amethyst's calibration (odm acdbdata/Mise_foursemi/Mise_acdb_cal_fs.acdb, module instance
+ * 0x4b37 on LPAIF_WSA primary; the ids are not in the open AudioReach headers). 0x0800106A is 2 on both TDM sinks and 1 on the TDM source:
+ * read as the data line mask (playback on line 1, capture on line 0). 0x0800113C is {0, 0, 4, 0} on all three, sent as stock has it. */
+#define PARAM_TDM_LANE 0x0800106Au
+#define PARAM_TDM_STOCK_113C 0x0800113Cu
 #define PARAM_HW_EP_MF 0x08001017u
 #define PARAM_FRAME_SIZE_FACTOR 0x08001018u
 #define PARAM_PCM_OUTPUT 0x08001008u
@@ -135,7 +140,7 @@ uint32_t ar_open_speaker_device(uint8_t *out, uint32_t capacity, uint32_t port, 
 uint32_t ar_open_speaker_tdm_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token)
 {
     static const Sg sg = {AR_SG_SPEAKER, PERF_LOW_LATENCY, DIR_TX, SCENARIO_PLAYBACK};
-    static const Container c = {AR_SG_SPEAKER, POS_STREAM};
+    static const Container c = {AR_SG_SPEAKER, POS_GLOBAL_DEV};   /* the position stock's TDM sink container has (4) */
     static const Module m[] = {{AR_MOD_TDM_SINK, AR_IID_SPEAKER_I2S, 1, 0}};
     return graph_open(out, capacity, port, token, &sg, &c, m, 1, 0, 0);
 }
@@ -201,13 +206,21 @@ uint32_t ar_config_speaker_tdm(uint8_t *out, uint32_t capacity, uint32_t port, u
     W w;
     begin(&w, out, capacity, port, AR_APM_IID, token, AR_OP_SET_CFG);
     const uint32_t cmd = cmd_payload_start(&w);
-    const uint32_t at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_INTF);
+    uint32_t at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_INTF);
     /* param_id_tdm_intf_cfg_t: lpaif_type, intf_idx, sync_src (1 internal), ctrl_data_out_enable (1), slot_mask, nslots_per_frame,
      * slot_width, sync_mode, ctrl_invert_sync_pulse, ctrl_sync_data_delay, reserved */
     put32(&w, tdm->lpaif); put32(&w, tdm->intf); put16(&w, WS_INTERNAL); put16(&w, 1);
     put32(&w, tdm->slot_mask); put16(&w, tdm->nslots); put16(&w, tdm->slot_width);
     put16(&w, tdm->sync_mode); put16(&w, tdm->invert_sync); put16(&w, tdm->data_delay); put16(&w, 0);
     param_end(&w, at);
+    if (tdm->lanes) {
+        at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_LANE);
+        put32(&w, tdm->lanes);
+        param_end(&w, at);
+        at = param_begin(&w, AR_IID_SPEAKER_I2S, PARAM_TDM_STOCK_113C);
+        put32(&w, 0); put32(&w, 0); put32(&w, 4); put32(&w, 0);
+        param_end(&w, at);
+    }
     hw_ep_mf(&w, AR_IID_SPEAKER_I2S, f);
     frame_size_factor(&w, AR_IID_SPEAKER_I2S);
     cmd_payload_end(&w, cmd);

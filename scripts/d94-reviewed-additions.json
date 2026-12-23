@@ -108,6 +108,13 @@
       "original_sha256": "3f21607e62db53e169f450e71e5709d99c453f12a5b7660017fe5b0217d36d94",
       "native_symbol": "_unixnu_d94_ioservice_rpc_bf66",
       "evidence": "iOS 27-only IOService DriverKit RPC client stub, message ID 0xbf66f4287c60ef85 (args OSObject*, bool, OSObject*, OUT OSDictionary** checked against OSDictionary::gMetaClass, supermethod), between StateNotificationItemCopy and Stop_async. The native kernel contains no stub or dispatch case with this ID (only CreatePMAssertion 0xabc814d03b619a1c and ReleasePMAssertion 0xb2c356503bbc13dc), so no native twin exists. Imported by com.apple.driver.AppleARMPlatform. Bound to the D94 bring-up shim from native-d94-ios27-shims.patch: clears *out and returns kIOReturnUnsupported, as a kernel whose IOService dispatch does not know the message. No hardware qualification."
+    },
+    {
+      "original": "0xfffffff00b432308",
+      "original_size": 664,
+      "original_sha256": "ff6019f657439cb0e360d109cec02357535b11cbf1fbd7cf8a4518f462d21a3d",
+      "native_symbol": "_SecureDTLookupEntry",
+      "evidence": "Read against pexpert/gen/device_tree.c: DTInitialized gate returning -1; NULL searchPoint selects DTRootNode; ASSERT_IN_DT; '/' separator and 63-byte component copy; FindChild loop comparing the name property over nChildren; stores *foundEntry and returns 1. Directly follows SecureDTGetPropertyInternal and GetNextChild code. The Xcode-built run 50965664623 pairs the same address with the same name by data users."
     }
   ],
   "data": [

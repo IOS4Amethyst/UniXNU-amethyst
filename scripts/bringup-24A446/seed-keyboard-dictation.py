@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Add a DictationLanguagesEnabled entry to the .GlobalPreferences.plist of a packed RAM Data seed, without macOS.
+"""Add the two dictation entries UIKit's keyboard needs to the .GlobalPreferences.plist of a packed RAM Data seed, without macOS.
 
-Why: with no dictation service, -[UIKeyboardInputModeController isDictationLanguageEnabled:] finds no entry for the keyboard's language,
-rebuilds the list (still without one), and the change notification makes the keyboard dock ask again: the app's main thread stays at 100 %
-while a keyboard is up (NX729J and Xiaomi 13 ports found this loop; on amethyst Settings sat at 100 % from the first keyboard on). An
-entry that is present and false answers the question, so nothing is rebuilt. Only a preference changes: no Apple code is touched.
-UIKit reads the key (domain com.apple.keyboard.preferences) with CFPreferencesCopyAppValue, which also searches .GlobalPreferences.
+Why: with no network, -[AFDictationConnection forcedOfflineDictationIsAvailableForLanguage:synchronous:] builds its cached set of installed
+languages from the preference "Offline Dictation Status" (domain com.apple.assistant.support). When that is missing, the set stays nil, and
+every question with a nil set posts an availability change. The keyboard dock answers the change by rebuilding itself and asking again, so
+the app's main thread stays at 100 % while a keyboard is up (stacks of Settings in gpu42-16kaud7). A dictionary that says "not installed"
+gives an empty set, which is kept, and the loop ends. Speech assets that are really installed write their own domain, which wins over this.
+DictationLanguagesEnabled (domain com.apple.keyboard.preferences) answers the related per-language question; alone it does not end the loop.
+The third entry, CAEnableMedina = false (domain com.apple.coreanimation), is QuartzCore's own switch (CADeviceSupportsMedina) for the camera
+and microphone dots drawn by secure display hardware. With product-id in the device tree the phone is known as an iPhone17,2, which has
+that hardware; here it is missing, no indicator name is valid, and SpringBoard aborts with CASecureIndicatorLayerInvalidName ("Invalid
+indicator name Camera", gpu42-16kaud14) until the system restarts. fuxi patches the check out of QuartzCore; the switch does it unpatched.
+Only preferences change: no Apple code is touched. They are read with CFPreferences' app functions, which also search .GlobalPreferences.
 
 The file must be stored uncompressed in one 4 KiB block (the seed's own files are). The edit rewrites that block, the inode's data stream
 size and the B-tree node's checksum; everything else in the image stays identical, and the script checks that.
@@ -20,6 +26,8 @@ from pathlib import Path
 
 PAGE = 4096
 KEY = 'DictationLanguagesEnabled'
+STATUS = 'Offline Dictation Status'
+INDICATOR = 'CAEnableMedina'
 NAME = b'.GlobalPreferences.plist\0'
 MOBILE = 501
 
@@ -108,7 +116,8 @@ def main():
         raise SystemExit(f'unexpected file layout: {spans}')
     size, block = struct.unpack_from('<Q', inode, size_at)[0], spans[0][2]
     old = plistlib.loads(raw[block][:size])
-    new = {**old, KEY: {name: False for name in args.languages.split(',')}}
+    names = args.languages.split(',')
+    new = {**old, KEY: {name: False for name in names}, STATUS: {name: {'Installed': False} for name in names if '-' in name}, INDICATOR: False}
     data = plistlib.dumps(new, fmt=plistlib.FMT_BINARY)
     if len(data) > PAGE:
         raise SystemExit('the plist no longer fits its block')

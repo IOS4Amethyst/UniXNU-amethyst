@@ -338,7 +338,8 @@ extern "C" uint64_t native_legacy_surface_stride(OSObject *);
 extern "C" uint32_t native_legacy_surface_format(OSObject *),native_legacy_surface_planes(OSObject *);
 extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_t width,uint32_t height) {
     if(!root || !width || !height || width>16384 || height>16384)return nullptr;
-    const uint64_t stride=(uint64_t(width)*4+127)&~uint64_t(127);
+    // 256 bytes: the GPU's linear-texture pitch. Anything finer (4992 for 1220 pixels) made the scanout copy fall back to one blit per row.
+    const uint64_t stride=(uint64_t(width)*4+255)&~uint64_t(255);
     const uint64_t bytes=(stride*height+4095)&~uint64_t(4095);
     OSDictionary *properties=OSDictionary::withCapacity(6);
     if(!properties)return nullptr;
@@ -614,7 +615,12 @@ touch_objects += [IOA2_OUT / 'NativeIOA2Core.o', IOA2_OUT / 'NativeIOA2Audio.lat
 # The vibration motor (amethyst-haptics; AmethystHapticsProbe.cpp): the Actuator's operations for the AW8697 / AW86927 / SIH6887.
 compile_cpp(AUDIO_KIT / 'AmethystHapticsProbe.cpp', OUT / 'AmethystHapticsProbe.o', audio_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
 touch_objects.append(OUT / 'AmethystHapticsProbe.o')
-for stem in ('GeniI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps', 'AmethystHaptics'):
+# The class iOS waits for before it starts its haptic engine; registered under the kext lock by AmethystHapticsProbe.cpp.
+compile_cpp(AUDIO_KIT / 'AmethystHapticsReady.cpp', OUT / 'AmethystHapticsReady.o', audio_flags + touch_cpp_kept)
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystHapticsReady.cpp',
+     OUT / 'AmethystHapticsReady.o', OUT / 'AmethystHapticsReady.late.o'])
+touch_objects.append(OUT / 'AmethystHapticsReady.late.o')
+for stem in ('GeniI2c', 'SoftI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps', 'AmethystHaptics'):
     compile_c(AUDIO_KIT / (stem + '.c'), OUT / (stem + '.o'), audio_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
 print('Audio: NativeIOA2Audio bound to the D94 IOAudio2Family, speaker path and haptics built')
@@ -642,7 +648,7 @@ sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'driv
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
             ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h', ROOT / 'drivers/GopFramebuffer/NativeGpuTrace.h', source,
            ROOT / 'scripts' / ABI_PATH.name, AUDIO_KIT / 'AmethystAudioProbe.cpp', AUDIO_KIT / 'AmethystAmps.c',
-           AUDIO_KIT / 'AmethystHapticsProbe.cpp', AUDIO_KIT / 'AmethystHaptics.c']
+           AUDIO_KIT / 'AmethystHapticsProbe.cpp', AUDIO_KIT / 'AmethystHapticsReady.cpp', AUDIO_KIT / 'AmethystHaptics.c']
 (OUT / 'build-report.json').write_text(json.dumps(dict(
     source_sha256={str(p.relative_to(ROOT)): sha(p) for p in sources}, generated_abi_sha256=sha(OUT / 'OriginalLegacyFramebufferABI.h'),
     kernelcache_sha256=abi['kernelcache_sha256'], compiled_object_sha256=sha(obj), archive_sha256=sha(archive),

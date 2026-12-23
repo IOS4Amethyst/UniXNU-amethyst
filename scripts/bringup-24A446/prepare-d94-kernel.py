@@ -15,14 +15,20 @@ A <dir> is a decrypted unixnu-ios27-build artifact. Run with --new-ci = --ref-ci
 """
 import argparse
 import hashlib
+import importlib.util
 import struct
 import subprocess
 from pathlib import Path
 
 SUB = 'unixnu-core/out/amethyst/ios-27.0.1-24A446-d94ap/ios27_data'
 NATIVE = 'tree/build/xnu/ios-obj/RELEASE_ARM64_BCM2837/mach.release.bcm2837.unstripped.noctf'
-NAMES = ['_arm_vm_prot_init', '_arm_vm_prot_finalize', '_panic', '_panic_trap_to_debugger', '_LowResetVectorBase',
+NAMES = ['_arm_vm_prot_init', '_arm_vm_prot_finalize', '_panic', '_panic_trap_to_debugger', '_LowResetVectorBase', '_ExceptionVectorsBase', '_LowExceptionVectorBase',
          '_boot_progress_panic_text', '_vinfo']
+
+
+_spec = importlib.util.spec_from_file_location('darwinboot_load', Path(__file__).resolve().with_name('check-darwinboot-load.py'))
+loader = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(loader)
 
 
 def sha(b):
@@ -178,7 +184,26 @@ def sites(build):
     # last code byte, the trampoline right after it. main() checks the whole span is zero and executable.
     blob = build.read(lrvb - 0x1000, 0x1000)
     start = (lrvb - 0x1000 + max(i for i, b in enumerate(blob) if b) + 1 + 15) & ~15
-    assert lrvb - start >= RENDERER + 16, 'no cave for the renderer before _LowResetVectorBase'
+    if lrvb - start < RENDERER + 16:
+        # Upstream clang's layout: use the zero tail of the native __TEXT_EXEC, after __hib_text in the same executable page.
+        nva, nvs = build.nseg['__TEXT_EXEC'][:2]
+        end = nva + nvs + build.text_delta
+        blob = build.read(end - 0x4000, 0x4000)
+        start = (end - 0x4000 + max(i for i, b in enumerate(blob) if b) + 1 + 15) & ~15
+        if end - start < RENDERER + 16:
+            # Neither fits (build 20: 2688 and 892 bytes): the zeros locore.s's `.align 12` leaves before the exception vectors' page.
+            end = build.emit('_ExceptionVectorsBase')
+            assert end & 0xfff == 0 and build.word(end) >> 26 == 5, 'the exception vectors do not start a page with a branch'
+            blob = build.read(end - 0x1000, 0x1000)
+            start = (end - 0x1000 + max(i for i, b in enumerate(blob) if b) + 1 + 15) & ~15
+        if end - start < RENDERER + 16:
+            # Those three move with the compiled code (build 21: 2688, 188 and 2069). This one does not: start.s's `.align 12` after the
+            # reset vector's last instruction, in the page of the reset vector.
+            end = build.emit('_LowExceptionVectorBase')
+            assert end == lrvb + 0x1000
+            blob = build.read(lrvb, 0x1000)
+            start = (lrvb + max(i for i, b in enumerate(blob) if b) + 1 + 15) & ~15
+        assert end - start >= RENDERER + 16, 'no cave for the renderer'
     return dict(trust=trust, trap=trap, panic=panic, renderer=start, trampoline=start + RENDERER)
 
 
@@ -191,7 +216,12 @@ def main():
     p.add_argument('--no-trust', action='store_true',
                    help='the new kernel accepts the trust cache in source (16K: native-d94-16k-trustcache.patch); '
                         'carry only the panic renderer and its two branches')
+    p.add_argument('--other-compiler', action='store_true',
+                   help='the new kernel is not built by the reference compiler (local Linux clang): require only the entry '
+                        'instructions of _panic and _panic_trap_to_debugger, whose state is all the renderer uses; needs --no-trust')
     a = p.parse_args()
+    if a.other_compiler and not a.no_trust:
+        p.error('--other-compiler needs --no-trust: the trust trampoline depends on the compiled code')
     ref, new = Build(a.ref_ci), Build(a.new_ci)
     shipped = a.ref_shipped.read_bytes()
     assert len(shipped) == len(ref.kernel)
@@ -233,7 +263,8 @@ def main():
         checked.insert(0, ('_arm_vm_prot_init', trust_size))
     for name, size in checked:
         old_code, new_code = ref.read(ref.emit(name), size), new.read(new.emit(name), size)
-        assert masked(old_code) == masked(new_code), name
+        same = 8 if a.other_compiler else size
+        assert masked(old_code[:same]) == masked(new_code[:same]), name
         assert masked(new_code) == masked(new.native_read(name, size)), name + ': not the native code at the derived address'
     assert new.word(ns['trap'] + 4) == 0xd106c3ff and new.word(ns['panic'] + 4) == 0xd10083ff
     if not a.no_trust:
@@ -255,6 +286,14 @@ def main():
     for addr, blob in edits:
         z = new.off(addr, len(blob))
         out[z:z + len(blob)] = blob
+    # Upstream clang marks arm64e objects with the userspace pointer authentication ABI; Apple's -mkernel sets the kernel ABI bit
+    # (0x40000000) and DarwinBoot refuses a kernel whose header does not match the collection's ("Load Error", gpu42-16kaud4).
+    member = loader.kernel_header(out)
+    if member is not None and out[member + 8:member + 12] != out[8:12]:
+        have, want = struct.unpack_from('<I', out, member + 8)[0], struct.unpack_from('<I', out, 8)[0]
+        assert a.other_compiler and have | 0x40000000 == want, f'kernel CPU subtype {have:#x}, collection {want:#x}'
+        out[member + 8:member + 12] = out[8:12]
+    loader.check(bytes(out))
     a.out.write_bytes(out)
     print('text delta %#x data delta %#x renderer %#x trampoline %#x' % (new.text_delta, new.data_delta, ns['renderer'],
                                                                          ns['trampoline']))

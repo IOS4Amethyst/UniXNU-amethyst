@@ -3,7 +3,8 @@
 
 The RAM images reuse a packed payload's ADT, so a /product property added to the profile reaches the phone only when the ADT is rebuilt.
 This writes the profile's string, u32 and bytes tables into /product of a given ADT instead: an existing property is replaced in
-place, a new one is appended. Nothing else in the tree changes.
+place, a new one is appended. A table below ["adt"."product"] (haptics, audio) is a child node, created when it is missing. Nothing else
+in the tree changes.
 
 Usage: adt-product-props.py <profile.toml> <in.adt> <out.adt> [--only name,name]
 """
@@ -56,6 +57,27 @@ def encode(kind, value):
     raise SystemExit(f'unsupported property type {kind}')
 
 
+KINDS = ('string', 'u32', 'bytes')
+
+
+def child_tables(table):
+    """{node name: its string/u32/bytes tables} for the nodes below /product."""
+    return {name: value for name, value in table.items() if name not in KINDS and isinstance(value, dict)}
+
+
+def set_props(props, values, where=''):
+    for name, data in values.items():
+        if len(name) >= 32:
+            raise SystemExit(f'{name}: ADT property names are at most 31 bytes')
+        at = next((i for i, (n, _, _) in enumerate(props) if n == name), None)
+        if at is None:
+            props.append((name, data, 0))
+            print(f'add     {where}{name} = {data.hex()}')
+        elif props[at][1] != data:
+            print(f'replace {where}{name}: {props[at][1].hex()} -> {data.hex()}')
+            props[at] = (name, data, props[at][2])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('profile', type=Path)
@@ -65,10 +87,13 @@ def main():
     args = ap.parse_args()
     table = tomllib.loads(args.profile.read_text())['adt']['product']
     wanted = set(args.only.split(',')) if args.only else None
-    values = {name: encode(kind, value) for kind in ('string', 'u32', 'bytes') for name, value in table.get(kind, {}).items()
-              if wanted is None or name in wanted}
-    if wanted and wanted - set(values):
-        raise SystemExit(f'not in the profile: {sorted(wanted - set(values))}')
+    def pick(tables):
+        return {name: encode(kind, value) for kind in KINDS for name, value in tables.get(kind, {}).items() if wanted is None or name in wanted}
+    values = pick(table)
+    nodes = {name: pick(tables) for name, tables in child_tables(table).items()}
+    found = set(values).union(*nodes.values())
+    if wanted and wanted - found:
+        raise SystemExit(f'not in the profile: {sorted(wanted - found)}')
     blob = args.adt_in.read_bytes()
     tree, end = parse(blob)
     if end != len(blob):
@@ -76,17 +101,16 @@ def main():
     product = next((c for c in tree[1] if node_name(c) == 'product'), None)
     if product is None:
         raise SystemExit('no /product node')
-    props = product[0]
-    for name, data in values.items():
-        if len(name) >= 32:
-            raise SystemExit(f'{name}: ADT property names are at most 31 bytes')
-        at = next((i for i, (n, _, _) in enumerate(props) if n == name), None)
-        if at is None:
-            props.append((name, data, 0))
-            print(f'add     {name} = {data.hex()}')
-        elif props[at][1] != data:
-            print(f'replace {name}: {props[at][1].hex()} -> {data.hex()}')
-            props[at] = (name, data, props[at][2])
+    set_props(product[0], values)
+    for name, data in nodes.items():
+        if not data:
+            continue
+        child = next((c for c in product[1] if node_name(c) == name), None)
+        if child is None:
+            child = ([('name', name.encode() + b'\0', 0)], [])
+            product[1].append(child)
+            print(f'add     /product/{name}')
+        set_props(child[0], data, name + '/')
     out = serialize(tree)
     if serialize(parse(blob)[0]) != blob:
         raise SystemExit('round trip of the input tree differs: refusing to write')

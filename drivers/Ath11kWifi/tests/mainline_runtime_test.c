@@ -168,8 +168,12 @@ static void join_channel_hint(void) {
   memcpy(status.bssid, first, ETH_ALEN); status.state = NW_STA_UP;
   nw_mainline_rate_update(first, 12010); nw_mainline_rate_update(second, 999);
   struct nw_wifi_status copy; nw_wifi_status_get(&copy); assert(copy.tx_rate_100kbps == 12010);
+  assert(!nw_mainline_link_update(second, NW_PHY_HE, 80, 2, 0));               /* another access point's record */
+  assert(nw_mainline_link_update(first, NW_PHY_HE, 80, 2, 0) && !nw_mainline_link_update(first, NW_PHY_HE, 80, 2, 11340)); /* the rate was already known */
+  nw_wifi_status_get(&copy); assert(copy.phy == NW_PHY_HE && copy.width_mhz == 80 && copy.nss == 2 && copy.tx_rate_100kbps == 11340);
+  assert(nw_mainline_link_update(first, NW_PHY_HE, 40, 2, 0));
   nw_wifi_power(1); nw_mainline_run(); nw_wifi_status_get(&copy);
-  assert(!copy.tx_rate_100kbps); bss_count = 0;
+  assert(!copy.tx_rate_100kbps && !copy.phy && !copy.width_mhz && !copy.nss); bss_count = 0;
   authorized_fixture(); event(NW_CONTROL_SET_PORT, 0, &view); nw_wifi_status_get(&copy);
   assert(copy.state == NW_STA_IDLE && !copy.ssid_len && !copy.freq_mhz && !copy.tx_rate_100kbps);
   authorized_fixture(); event(NW_CONTROL_SET_OPERSTATE, 0, &view); nw_wifi_status_get(&copy);

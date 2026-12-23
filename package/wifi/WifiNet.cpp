@@ -632,7 +632,11 @@ int apple80211(bool set, apple80211req &rq) {
     static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
     for (uint8_t b : has) out.raw[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
     return answer_bytes(rq, out.raw, 12); }
-  case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == NW_STA_UP ? 0x8 : 0; return copy_out(rq, w, 12);
+  case kPhyMode: {   // {version, supported, active}: auto 0x1, a 0x2, b 0x4, g 0x8, n 0x10, ac 0x80, ax 0x100
+    w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x80 | 0x100;
+    const uint32_t legacy = st.freq_mhz >= 4900 ? 0x2 : 0x8;   // also before the station record is read (nw_wifi.c link_refresh)
+    w[2] = st.state != NW_STA_UP ? 0 : st.phy == NW_PHY_HE ? 0x100 : st.phy == NW_PHY_VHT ? 0x80 : st.phy == NW_PHY_HT ? 0x10 : legacy;
+    return copy_out(rq, w, 12); }
   case kSsid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len);
   case kBssid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.bssid, 6);
   case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz); return copy_out(rq, w, 16);

@@ -31,12 +31,25 @@ static const uint8_t kA7Bstdbg[3] = {48, 235, 212};
 
 /* AW86927 */
 #define A9_RSTCFG 0x00u
+#define A9_SYSST 0x01u         /* BST_SCP 7, BST_OVP 6, UVL 5, OCD 2, OT 1, DONE 0; SYSINT 0x02 latches the same */
+#define A9_SYSINT 0x02u
+#define A9_SYSST2 0x04u        /* BST_OK 4, VBG_OK 3, LDO_OK 2 */
 #define A9_PLAYCFG1 0x06u      /* BST_MODE 7 (boost 1, bypass 0), boost voltage 6:0 */
 #define A9_PLAYCFG2 0x07u      /* gain */
 #define A9_PLAYCFG3 0x08u      /* AUTO_BST 4, BRK 2, PLAY_MODE 1:0 (RAM 0) */
 #define A9_PLAYCFG4 0x09u      /* STOP 1, GO 0 */
 #define A9_WAVCFG1 0x0au
 #define A9_WAVCFG9 0x12u       /* sequence 1's loop count in 7:4 */
+#define A9_CONTCFG1 0x18u      /* BRK_BST_MD 6, EN_F0_DET 5 */
+#define A9_CONTCFG5 0x1cu      /* BST_BRK_GAIN 7:4, BRK_GAIN 3:0 */
+#define A9_CONTCFG6 0x1du      /* TRACK_EN 7, DRV1_LVL 6:0 */
+#define A9_CONTCFG7 0x1eu      /* DRV2_LVL */
+#define A9_CONTCFG8 0x1fu      /* DRV1_TIME, then CONTCFG9 DRV2_TIME */
+#define A9_CONTCFG10 0x21u     /* BRK_TIME */
+#define A9_CONTCFG11 0x22u     /* TRACK_MARGIN */
+#define A9_CONTCFG13 0x24u     /* TSET 7:4, BEMF_SET 3:0 */
+#define A9_CONTCFG14 0x25u     /* F_LRA_F0 high, low: 384 kHz / value */
+#define A9_CONTCFG16 0x27u     /* CONT_F0 high, low */
 #define A9_RTPCFG1 0x2du       /* base address high in 4:0, then RTPCFG2 low */
 #define A9_RTPCFG3 0x2fu       /* FIFO_AEH 7:4, FIFO_AFH 3:0; RTPCFG4 AEL; RTPCFG5 AFL */
 #define A9_GLBRD5 0x3fu        /* 3:0 zero in standby */
@@ -44,11 +57,40 @@ static const uint8_t kA7Bstdbg[3] = {48, 235, 212};
 #define A9_RAMDATA 0x42u
 #define A9_SYSCTRL3 0x45u      /* STANDBY 5, EN_RAMINIT 2 */
 #define A9_SYSCTRL4 0x46u      /* WAVDAT rate 6:5, 24 kHz = 0 */
+#define A9_SYSCTRL5 0x47u
+#define A9_PWMCFG1 0x48u       /* PRC_EN 7, PRCTIME 6:0 */
+#define A9_PWMCFG2 0x49u       /* PRCT_MODE 6 (valid 0) */
+#define A9_PWMCFG3 0x4au       /* PR_EN 7 */
+#define A9_VBATCTRL 0x4cu      /* VBAT_MODE 6 (hardware 1) */
+#define A9_DETCFG1 0x4du       /* ADC_FS 3:2 (96 kHz 1), DET_GO 1:0 */
+#define A9_DETCFG2 0x4eu       /* DET_SEQ0 6:3 (VBAT 0, RL 3), D2S_GAIN 2:0 */
+#define A9_DETRD1 0x4fu        /* result 9:8, then DETRD2 7:0 */
 #define A9_IDH 0x57u
 #define A9_TMCFG 0x5bu
 #define A9_ANACFG13 0x72u      /* boost peak current 7:4, 3.75 A = 8 */
+#define A9_ANACFG12 0x71u      /* BST_SKIP 7 (off 1) */
+#define A9_ANACFG15 0x74u      /* BST_PEAK_MODE 7 */
+#define A9_ANACFG16 0x75u      /* BST_SRC 4 */
+#define A9_ANACFG20 0x79u      /* TRIM_LRA 5:0 */
 #define A9_CHIP_ID 0x9270u
 #define A9_BST_VOL_DT 95u      /* aw86927_vib_bst_vol_ram; the driver keeps it within 0x28..0x70 */
+
+/* aw86927_vib_* in amethyst-haptics.dtsi */
+#define A9_F0_PRE 1700u        /* 0.1 Hz */
+#define A9_F0_PERCENT 7u
+#define A9_DRV1_LVL 127u
+#define A9_DRV2_LVL 54u
+#define A9_DRV1_TIME 4u
+#define A9_DRV2_TIME 6u
+#define A9_BRK_TIME 8u
+#define A9_TRACK_MARGIN 12u
+#define A9_TSET_BEMF (6u << 4 | 2u)
+#define A9_BRK_GAINS (5u << 4 | 8u)
+#define A9_D2S_GAIN 4u         /* the code for x10 */
+#define A9_D2S_TIMES 10u
+#define A9_VBAT_REFER 4150u
+#define A9_VBAT_MIN 3500u
+#define A9_VBAT_MAX 4500u
 
 /* SIH688x */
 #define S_ID 0x00u             /* writing 0xaa resets the part */
@@ -142,9 +184,17 @@ int hap_init(const HapBus *bus, Hap *h) {
             bits(bus, h, A7_BSTDBG4, 31u << 1, A7_BST_VOL_DT << 1)) return -1;
         return 0;
     case HAP_AW86927:
-        /* aw86927_haptic_init: 24 kHz, the boost voltage, 3.75 A peak current (behind the test-mode key), automatic boost off. */
-        if (bits(bus, h, A9_SYSCTRL4, 3u << 5, 0) || bits(bus, h, A9_PLAYCFG1, 0x7fu, A9_BST_VOL_DT) || wr(bus, h, A9_TMCFG, 0x7d) ||
-            bits(bus, h, A9_ANACFG13, 15u << 4, 8u << 4) || wr(bus, h, A9_TMCFG, 0x00) || bits(bus, h, A9_PLAYCFG3, 1u << 4, 0)) return -1;
+        /* aw86927_haptic_init: 24 kHz; misc_para_init (behind the test-mode key: boost skip off, peak limiting, slew, PWM protection, brake
+         * and detection settings of the DT); the gain register in use (GAIN_BYPASS off); boost voltage; 3.75 A peak current; motor
+         * protection on; automatic boost and brake off; the battery compensation in software. */
+        if (bits(bus, h, A9_SYSCTRL4, 3u << 5, 0) || wr(bus, h, A9_TMCFG, 0x7d) || wr(bus, h, A9_SYSCTRL5, 0x5a) ||
+            bits(bus, h, A9_ANACFG12, 1u << 7, 1u << 7) || bits(bus, h, A9_ANACFG15, 1u << 7, 1u << 7) ||
+            bits(bus, h, A9_ANACFG16, 1u << 4, 0) || wr(bus, h, A9_PWMCFG1, 0xa0) || bits(bus, h, A9_CONTCFG1, 1u << 6, 0) ||
+            wr(bus, h, A9_CONTCFG10, A9_BRK_TIME) || wr(bus, h, A9_CONTCFG13, A9_TSET_BEMF) || wr(bus, h, A9_CONTCFG5, A9_BRK_GAINS) ||
+            bits(bus, h, A9_DETCFG2, 7u, A9_D2S_GAIN) || bits(bus, h, A9_ANACFG13, 15u << 4, 8u << 4) || wr(bus, h, A9_TMCFG, 0x00) ||
+            bits(bus, h, A9_SYSCTRL4, 1u, 1u) || bits(bus, h, A9_PLAYCFG1, 0x7fu, A9_BST_VOL_DT) || bits(bus, h, A9_PWMCFG2, 1u << 6, 0) ||
+            bits(bus, h, A9_PWMCFG1, 1u << 7, 1u << 7) || bits(bus, h, A9_PWMCFG3, 1u << 7, 1u << 7) ||
+            bits(bus, h, A9_PLAYCFG3, 1u << 4 | 1u << 2, 0) || bits(bus, h, A9_VBATCTRL, 1u << 6, 0)) return -1;
         return 0;
     case HAP_SIH688X: {
         /* sih688x_init: idle delay 0, wait-detect FIFO off is the reset state, drive boost for 9.5 V with its 8-10 V current and
@@ -237,7 +287,13 @@ uint8_t hap_gain(uint8_t amplitude) {
 static int gain_reg(const HapBus *bus, Hap *h, uint8_t gain) {
     if (gain > HAP_GAIN_FULL) gain = HAP_GAIN_FULL;
     const uint8_t reg = h->family == HAP_AW8697 ? A7_DATDBG : h->family == HAP_AW86927 ? A9_PLAYCFG2 : S_PWM_PRE_GAIN;
-    if (wr(bus, h, reg, gain)) return -1;
+    uint32_t level = gain;
+    /* aw86927_haptic_set_gain with ram_vbat_comp: the level for 4150 mV, scaled to the battery and capped at the stock limit. */
+    if (h->family == HAP_AW86927 && h->vbat_mv) {
+        level = level * A9_VBAT_REFER / h->vbat_mv;
+        if (level > 128u * A9_VBAT_REFER / A9_VBAT_MIN) level = 128u * A9_VBAT_REFER / A9_VBAT_MIN;
+    }
+    if (wr(bus, h, reg, (uint8_t)level)) return -1;
     h->gain = gain;
     return 0;
 }
@@ -315,4 +371,88 @@ int hap_stop(const HapBus *bus, Hap *h) {
     }
     h->playing = 0;
     return r > 0 ? 1 : 0;
+}
+
+static int rd16(const HapBus *bus, Hap *h, uint8_t reg, uint16_t *v) {
+    uint8_t hi, lo;
+    if (rd(bus, h, reg, &hi) || rd(bus, h, (uint8_t)(reg + 1), &lo)) return -1;
+    *v = (uint16_t)(hi << 8 | lo);
+    return 0;
+}
+/* One conversion of the detection ADC (aw86927_haptic_get_vbat, get_lra_resistance): DET_SEQ0 picks the input. */
+static int detect(const HapBus *bus, Hap *h, uint8_t input, uint16_t *code) {
+    if (hap_stop(bus, h) < 0 || ram_init(bus, h, 1)) return -1;
+    int e = bits(bus, h, A9_DETCFG2, 15u << 3, (uint8_t)(input << 3)) || bits(bus, h, A9_DETCFG1, 3u, 1u);
+    if (!e) {
+        nap(bus, 3);
+        e = bits(bus, h, A9_DETCFG1, 3u, 0) || rd16(bus, h, A9_DETRD1, code);
+    }
+    if (ram_init(bus, h, 0) || e) return -1;
+    *code &= 0x3ff;
+    return 0;
+}
+
+int hap_read_vbat(const HapBus *bus, Hap *h) {
+    uint16_t code;
+    if (h->family != HAP_AW86927) return 0;
+    if (detect(bus, h, 0, &code)) return -1;
+    const uint32_t mv = 5u * 1215u * code / 1024u;
+    h->vbat_mv = (uint16_t)(mv < A9_VBAT_MIN ? A9_VBAT_MIN : mv > A9_VBAT_MAX ? A9_VBAT_MAX : mv);
+    return 0;
+}
+
+static int lra_trim(const HapBus *bus, Hap *h, uint8_t trim) {
+    h->trim = trim;
+    return wr(bus, h, A9_TMCFG, 0x7d) || wr(bus, h, A9_ANACFG20, trim) || wr(bus, h, A9_TMCFG, 0x00) ? -1 : 0;
+}
+/* aw86927_calculate_cali_step: steps of 0.24 %, rounded, as a 6-bit two's complement number. */
+static uint8_t trim_for(uint32_t f0) {
+    int step = 100000 * ((int)f0 - (int)A9_F0_PRE) / ((int)f0 * 24);
+    step = step >= 0 ? (step + 5) / 10 : (step - 5) / 10;
+    return (uint8_t)(step & 0x3f);
+}
+
+int hap_calibrate(const HapBus *bus, Hap *h) {
+    uint16_t code, period;
+    uint8_t rate;
+    if (h->family != HAP_AW86927) return 0;
+    if (hap_read_vbat(bus, h)) return -1;
+    if (rd(bus, h, A9_DETCFG1, &rate) || bits(bus, h, A9_DETCFG1, 3u << 2, 1u << 2) || detect(bus, h, 3, &code) ||
+        bits(bus, h, A9_DETCFG1, 3u << 2, rate)) return -1;
+    h->coil_mohm = 607500u * code / (1024u * A9_D2S_TIMES);
+    /* aw86927_haptic_cont_get_f0: untrimmed, a tracked continuous drive with the brake on, which ends by itself. */
+    if (lra_trim(bus, h, 0) || bits(bus, h, A9_PLAYCFG3, 3u, 2u) || bits(bus, h, A9_PLAYCFG1, 1u << 7, 0) ||
+        bits(bus, h, A9_CONTCFG1, 1u << 5, 1u << 5) || bits(bus, h, A9_PLAYCFG3, 1u << 2, 1u << 2) ||
+        bits(bus, h, A9_VBATCTRL, 1u << 6, 1u << 6) || wr(bus, h, A9_CONTCFG6, 1u << 7 | A9_DRV1_LVL) ||
+        wr(bus, h, A9_CONTCFG7, A9_DRV2_LVL) || wr(bus, h, A9_CONTCFG8, A9_DRV1_TIME) || wr(bus, h, A9_CONTCFG8 + 1, A9_DRV2_TIME) ||
+        wr(bus, h, A9_CONTCFG11, A9_TRACK_MARGIN) || wr(bus, h, A9_PLAYCFG4, 1u)) return -1;
+    nap(bus, 5);
+    const int r = wait_standby(bus, h, A9_GLBRD5, 0xff, 0, 300);
+    if (r < 0) return -1;
+    if (!r) {
+        if (rd16(bus, h, A9_CONTCFG14, &period)) return -1;
+        h->f0 = (uint16_t)(period > 58 ? 3840000u / period : 0);
+        if (rd16(bus, h, A9_CONTCFG16, &period)) return -1;
+        h->cont_f0 = (uint16_t)(period > 58 ? 3840000u / period : 0);
+    }
+    if (bits(bus, h, A9_VBATCTRL, 1u << 6, 0) || bits(bus, h, A9_CONTCFG1, 1u << 5, 0) || bits(bus, h, A9_PLAYCFG3, 1u << 2, 0)) return -1;
+    if (h->f0 >= A9_F0_PRE * (100u - A9_F0_PERCENT) / 100u && h->f0 <= A9_F0_PRE * (100u + A9_F0_PERCENT) / 100u &&
+        lra_trim(bus, h, trim_for(h->f0))) return -1;
+    return hap_stop(bus, h) < 0 ? -1 : 0;
+}
+
+int hap_click(const HapBus *bus, Hap *h, uint8_t gain) {
+    if (h->family != HAP_AW86927 || !h->ram_bytes) {h->error = h->family ? HAP_ERR_RAM : HAP_ERR_ABSENT; return -1;}
+    /* aw86927_haptic_play_effect_seq, RAM mode: the wave once, boosted to the DT's voltage. */
+    if (wr(bus, h, A9_WAVCFG1, HAP_CLICK_WAVE) || wr(bus, h, A9_WAVCFG1 + 1, 0) || bits(bus, h, A9_WAVCFG9, 0xf0, 0) ||
+        bits(bus, h, A9_PLAYCFG3, 3u, 0) || wr(bus, h, A9_PLAYCFG1, 1u << 7 | A9_BST_VOL_DT) || gain_reg(bus, h, gain) ||
+        wr(bus, h, A9_PLAYCFG4, 1u)) return -1;
+    return 0;
+}
+
+int hap_state(const HapBus *bus, Hap *h, HapState *s) {
+    *s = (HapState){0};
+    if (h->family != HAP_AW86927) return 0;
+    return rd(bus, h, A9_GLBRD5, &s->glb) || rd(bus, h, A9_SYSST, &s->sysst) || rd(bus, h, A9_SYSST2, &s->sysst2) ||
+           rd(bus, h, A9_SYSINT, &s->sysint) ? -1 : 0;
 }

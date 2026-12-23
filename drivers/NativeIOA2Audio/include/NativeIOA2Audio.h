@@ -84,6 +84,11 @@ struct NativeIOA2Config {
     // Optional 8-element legacy telemetry array (NULL to disable):
     // [0] published (0/1), [1] startIO count, [3] setControlValue count, [5] getIOBuffer count.
     volatile int32_t *service_counters;
+
+    // Answer VirtualAudio's 'spac' device property (HAL speaker protection active) with 1 on the Speaker. Real iPhones get it from the
+    // HAL's speaker_hal graph, which needs amplifier telemetry streams. Products whose routes require it (every recent iPhone) refuse
+    // the speaker without it. Set it only when the board itself limits what reaches the speakers.
+    bool speaker_protection;
 };
 
 // Shared lock-free state exchanged with the board/SoC PCM backend (e.g. AudioReach/GPR).
@@ -118,6 +123,8 @@ struct NativeIOA2SharedState {
     volatile uint32_t actuator_envelopes;
     volatile uint32_t actuator_peak;
     volatile uint32_t control_sets;
+    volatile uint32_t control_last;      // last setControlValue: endpoint << 28 | control ID << 16 | value (clipped to 0xffff)
+    volatile uint32_t speaker_volumes;   // the last four Speaker volume writes, newest in the low byte
 };
 
 // Populates *cfg with conservative board-agnostic defaults (ZTS slew and Actuator disabled).

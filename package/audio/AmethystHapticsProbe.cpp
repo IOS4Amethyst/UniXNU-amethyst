@@ -5,17 +5,22 @@
 //   amethyst-haptics=1   offer the Actuator; its start (run by the audio driver's publish, so amethyst-audio must publish too) brings
 //                        the part up: SE7's clocks and pins, a reset pulse, identification, the DT's settings and the waveform library
 //                        aw8697_haptic.bin from the GPU add-on (the phone's /vendor/firmware copy, added with addon-trustcache.py addfiles)
-//   amethyst-haptics=3   the same, then a 200 ms buzz at half strength once the library is in, to check the motor without iOS
+//   amethyst-haptics=3   the same, then a test without iOS once the library is in and again 60 s after boot: two 600 ms vibrations at the
+//                        stock full level and three clicks
 //
 // The endpoint's tick reduces what iOS writes into a 7-bit envelope and calls enqueue_sample per bucket from a thread call. That call
 // only stores the amplitude and wakes this file's thread; the thread does the I2C: the long wave looping (AmethystHaptics.c), its gain
-// following the envelope, stopped when the envelope falls to zero, when samples stop for kIdleMs or when the endpoint stops.
+// following the envelope, stopped when the envelope falls to zero, when samples stop for kIdleMs or when the endpoint stops. On the
+// AW86927 a start at kClickFrom or more plays the stock click first (18 ms, boosted), since the long wave alone builds up too slowly for a
+// tap. The thread also measures the motor at the start and publishes the service iOS waits for (AmethystHapticsReady.cpp).
 //
 // Hardware (stock dtbo, amethyst-haptics.dtsi and the TLMM pin groups; gcc-volcano.c): SE7 is QUPv3 wrapper 1's SE0 at 0x880000, I2C on
-// gpio32/33 (function 1); reset gpio125 (active low), interrupt gpio124 (unused: the state register is polled). Clocks: GPLL0, wrapper
+// gpio32/33 (function 1); reset gpio125 (active low), interrupt gpio124 (unused: the state register is polled).
+// The engine takes commands only through the GPI DMA (qcom,shared; FIFO interface disabled), so the bus runs in software on the two pins
+// (SoftI2c.h) unless the FIFO turns out to be usable. Clocks (the FIFO only): GPLL0, wrapper
 // 1's core, ahb and core_2x votes (0x52010 bits 0-3) and s0 (bit 4); s0's branch halt 0x1e004, its DFS clock source 0x1e010.
 //
-// Boot log: [haptics] reads amethyst_haptics_stats (BootLog.c).
+// Boot log: [haptics] reads amethyst_haptics_stats, [haptics-diag] amethyst_haptics_diag (BootLog.c).
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -23,19 +28,32 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
+#include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
 extern "C" {
 #include "GeniI2c.h"
+#include "SoftI2c.h"
 #include "AmethystHaptics.h"
 #include "NativeIOA2Audio.h"
 }
+#include "BoardClasses.h"
+
+extern kmod_info_t g_kernel_kmod_info;
+extern "C" void amethyst_haptics_ready_static_init(void) __asm__("__GLOBAL__sub_I_AmethystHapticsReady.cpp");
+extern "C" bool amethyst_haptics_ready_publish(void);
 
 extern "C" int asteroids_modem_file(const char *path, uint8_t **data, size_t *size) __attribute__((weak_import));
 
 // [0] stage (negative: the step that failed), [1] part (HAP_*), [2] its id, [3] library bytes in RAM (negative: -HAP_ERR_*, -10 no add-on
 // file, -11 bad checksum), [4] loops started, [5] envelope samples, [6] last gain, [7] bus failures << 16 | standby timeouts.
 extern "C" {volatile int32_t amethyst_haptics_stats[8];}
+// The motor and what iOS does with it: [0] f0 | f0 while driven << 16 (0.1 Hz; 0 no back-EMF seen), [1] coil resistance (mohm), [2] battery
+// (mV) | trim << 16, [3] result of the measurement (0, or -HAP_ERR_*), then the part's registers (global state << 24 | SYSST << 16 |
+// SYSST2 << 8 | SYSINT) [4] in the middle of the last test vibration, [5] during its last click, [6] after it; [7] tests done, [8] clicks
+// started, [9] the ready service (1 published, -1 class not registered, -2 not published), [10] Actuator starts by iOS, [11] envelope
+// buckets, [12] the largest sample iOS wrote.
+extern "C" {volatile int32_t amethyst_haptics_diag[13];}
 
 namespace {
 constexpr uint64_t kGcc = 0x00100000ULL, kTlmm = 0x0f100000ULL, kSe = 0x00880000ULL;
@@ -47,6 +65,9 @@ constexpr unsigned kI2cPins[] = {32, 33}, kResetPin = 125;
 constexpr uint32_t kSclCounters = 5u << 20 | 11u << 10 | 22u, kClkCfg = 2u << 4 | 1u;
 constexpr uint64_t kIdleMs = 40;       // no envelope for this long: stop
 constexpr uint64_t kGainEveryMs = 8;   // at most one gain write per bucket
+constexpr uint32_t kClickFrom = 40;    // of 127: an envelope that starts at least this strong starts with a click
+constexpr uint64_t kClickMs = 30;      // the click lasts 18 ms, plus the part's start and stop
+constexpr uint64_t kVbatEveryMs = 60000, kSecondTestMs = 60000;
 
 struct Region {OSSharedPtr<IOMemoryMap> keep; uintptr_t va = 0;};
 bool mapRegion(uint64_t phys, uint64_t length, Region &region) {
@@ -71,6 +92,9 @@ void fail(int s) {amethyst_haptics_stats[0] = -s;}
 struct Haptics {
     Region gccLow, gcc1e, gcc23, gccVote, se, pins[3];
     GeniI2c bus;
+    bool soft;                // the bus runs in software on the pins
+    uint32_t rx;              // the last read, first byte in bits 7:0
+    int softError;            // SoftI2c* of the last failed transfer
     Hap hap;
     uint32_t mode, busFailures;
     bool ready;
@@ -81,8 +105,24 @@ struct Haptics {
 };
 Haptics gHap;
 
+// ---- SE7's bus on its pins: a TLMM pin set to GPIO with its output level 0 pulls the line down while its output is enabled (bit 9) and
+// releases it to the pull-up otherwise ----
+constexpr uint32_t kPinRelease = 3u, kPinPull = 3u | 1u << 9;   // GPIO, pull-up, 2 mA
+void pinDrive(unsigned i, int low) {wr32(gHap.pins[i].va, 0, low ? kPinPull : kPinRelease);}
+void softScl(void *, int low) {pinDrive(1, low);}
+void softSda(void *, int low) {pinDrive(0, low);}
+int softSclLevel(void *) {return (int)(rd32(gHap.pins[1].va, 4) & 1u);}
+int softSdaLevel(void *) {return (int)(rd32(gHap.pins[0].va, 4) & 1u);}
+void softHalf(void *) {IODelay(2);}
+const SoftI2c kSoft = {softScl, softSda, softSclLevel, softSdaLevel, softHalf, nullptr};
+
 // ---- SE7's bus, polled as the audio probe does its amplifiers' ----
 bool transfer(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t readLength) {
+    if (gHap.soft) {
+        gHap.softError = soft_i2c_transfer(&kSoft, address, bytes, length, readLength, &gHap.rx);
+        if (gHap.softError) gHap.busFailures++;
+        return !gHap.softError;
+    }
     GeniI2c &g = gHap.bus;
     g.address = address;
     const int started = readLength ? geni_i2c_start_read_bytes(&g, bytes, length, readLength) : geni_i2c_start_write_bytes(&g, bytes, length);
@@ -90,7 +130,7 @@ bool transfer(uint8_t address, const uint8_t *bytes, uint32_t length, uint32_t r
     for (int stageLeft = 3; stageLeft > 0; ) {
         for (unsigned i = 0; i < 1000; ++i) {
             const int r = geni_i2c_poll(&g);
-            if (r == GeniDone) return true;
+            if (r == GeniDone) {gHap.rx = g.rx; return true;}
             if (r == GeniFailed) {gHap.busFailures++; return false;}
             IODelay(20);
         }
@@ -110,7 +150,7 @@ template <typename F> bool retried(F once) {
 }
 int busRead8(void *, uint8_t address, uint8_t reg, uint8_t *value) {
     if (!retried([&] {return transfer(address, &reg, 1, 1);})) return -1;
-    *value = (uint8_t)(gHap.bus.rx & 0xff);
+    *value = (uint8_t)(gHap.rx & 0xff);
     return 0;
 }
 int busWrite(void *, uint8_t address, const uint8_t *bytes, uint32_t length) {
@@ -188,6 +228,16 @@ bool setupBus() {
     return geni_i2c_prepare(&gHap.bus, &io, HAP_ADDRESS_AW, &config) == 0;
 }
 
+bool setupSoftBus() {
+    for (unsigned i = 0; i < 2; ++i) {
+        wr32(gHap.pins[i].va, 4, 0);               // output level low; only the enable bit moves from here on
+        wr32(gHap.pins[i].va, 0, kPinRelease);
+    }
+    gHap.soft = true;
+    gHap.softError = soft_i2c_prepare(&kSoft);
+    return gHap.softError == 0;
+}
+
 bool loadLibrary() {
     uint8_t *data = nullptr;
     size_t size = 0;
@@ -200,15 +250,75 @@ bool loadLibrary() {
     return ok;
 }
 
-// The worker: follows the envelope.
+// ---- the thread ----
+void reportMotor() {
+    amethyst_haptics_diag[0] = (int32_t)((uint32_t)gHap.hap.cont_f0 << 16 | gHap.hap.f0);
+    amethyst_haptics_diag[1] = (int32_t)gHap.hap.coil_mohm;
+    amethyst_haptics_diag[2] = (int32_t)((uint32_t)gHap.hap.trim << 16 | gHap.hap.vbat_mv);
+    if (const NativeIOA2SharedState *s = native_ioa2_audio_state()) {
+        amethyst_haptics_diag[10] = (int32_t)__atomic_load_n(&s->actuator_starts, __ATOMIC_RELAXED);
+        amethyst_haptics_diag[11] = (int32_t)__atomic_load_n(&s->actuator_envelopes, __ATOMIC_RELAXED);
+        amethyst_haptics_diag[12] = (int32_t)__atomic_load_n(&s->actuator_peak, __ATOMIC_RELAXED);
+    }
+}
+int32_t partState() {
+    HapState s;
+    if (hap_state(&kBus, &gHap.hap, &s)) return -1;
+    return (int32_t)((uint32_t)s.glb << 24 | (uint32_t)s.sysst << 16 | (uint32_t)s.sysst2 << 8 | s.sysint);
+}
+bool play(uint8_t gain) {
+    if (hap_play(&kBus, &gHap.hap, gain)) return false;
+    amethyst_haptics_stats[4] = amethyst_haptics_stats[4] + 1;
+    return true;
+}
+bool click(uint8_t gain) {
+    if (gHap.hap.family != HAP_AW86927 || hap_click(&kBus, &gHap.hap, gain)) return false;
+    amethyst_haptics_diag[8] = amethyst_haptics_diag[8] + 1;
+    return true;
+}
+void test() {
+    partState();                      // clears the latched interrupts
+    for (int i = 0; i < 2; ++i) {
+        play(HAP_GAIN_FULL);
+        IOSleep(300);
+        amethyst_haptics_diag[4] = partState();
+        IOSleep(300);
+        hap_stop(&kBus, &gHap.hap);
+        IOSleep(300);
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!click(HAP_GAIN_FULL)) break;
+        IOSleep(8);
+        amethyst_haptics_diag[5] = partState();
+        IOSleep(150);
+    }
+    hap_stop(&kBus, &gHap.hap);
+    amethyst_haptics_diag[6] = partState();
+    amethyst_haptics_diag[7] = amethyst_haptics_diag[7] + 1;
+}
+void publishReady() {
+    if (OSKextRegisterBoardClasses(g_kernel_kmod_info.name, amethyst_haptics_ready_static_init)) {amethyst_haptics_diag[9] = -1; return;}
+    amethyst_haptics_diag[9] = amethyst_haptics_ready_publish() ? 1 : -2;
+}
+
+// Measures the motor, tells iOS it is there, then follows the envelope.
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "amethyst-haptics");
-    uint64_t lastGainMs = 0;
+    if (hap_calibrate(&kBus, &gHap.hap)) {
+        amethyst_haptics_diag[3] = -gHap.hap.error;
+        hap_stop(&kBus, &gHap.hap);
+        hap_init(&kBus, &gHap.hap);   // the settings a broken measurement left
+    }
+    reportMotor();
+    publishReady();
+    if (gHap.mode & 2) test();
+    uint64_t lastGainMs = 0, lastVbatMs = nowMs(), clickMs = 0;
+    bool armed = true, tested = !(gHap.mode & 2);
     for (;;) {
         IOLockLock(gHap.lock);
         if (!__atomic_exchange_n(&gHap.wake, 0u, __ATOMIC_ACQ_REL)) {
             uint64_t deadline;
-            clock_interval_to_deadline(gHap.hap.playing ? (uint32_t)kGainEveryMs : 1000u, kMillisecondScale, &deadline);
+            clock_interval_to_deadline(gHap.hap.playing || clickMs ? (uint32_t)kGainEveryMs : 1000u, kMillisecondScale, &deadline);
             IOLockSleepDeadline(gHap.lock, (void *)&gHap.wake, deadline, THREAD_UNINT);
             __atomic_store_n(&gHap.wake, 0u, __ATOMIC_RELEASE);
         }
@@ -218,16 +328,27 @@ void worker(void *, wait_result_t) {
         const bool stale = now - __atomic_load_n(&gHap.lastSampleMs, __ATOMIC_ACQUIRE) > kIdleMs;
         const bool want = amp && !stale && !__atomic_load_n(&gHap.cancelled, __ATOMIC_ACQUIRE);
         const uint8_t gain = hap_gain((uint8_t)amp);
+        if (clickMs && now - clickMs < kClickMs) {   // a click ends by itself; what follows waits for it
+            if (!want) armed = true;
+            continue;
+        }
+        if (clickMs) {clickMs = 0; hap_stop(&kBus, &gHap.hap);}
         if (want && !gHap.hap.playing) {
-            if (!hap_play(&kBus, &gHap.hap, gain)) amethyst_haptics_stats[4] = amethyst_haptics_stats[4] + 1;
+            if (armed && amp >= kClickFrom && click(gain)) clickMs = now;
+            else play(gain);
+            armed = false;
             lastGainMs = now;
         } else if (want && gain != gHap.hap.gain && now - lastGainMs >= kGainEveryMs) {
             hap_set_gain(&kBus, &gHap.hap, gain);
             lastGainMs = now;
-        } else if (!want && gHap.hap.playing) {
-            hap_stop(&kBus, &gHap.hap);
+        } else if (!want) {
+            armed = true;
+            if (gHap.hap.playing) hap_stop(&kBus, &gHap.hap);
+            else if (!tested && now >= kSecondTestMs) {tested = true; test();}
+            else if (now - lastVbatMs >= kVbatEveryMs) {lastVbatMs = now; hap_read_vbat(&kBus, &gHap.hap);}
         }
         report();
+        reportMotor();
     }
 }
 
@@ -242,10 +363,10 @@ int opStart(void *) {
     stage(10);
     gHap.lock = IOLockAlloc();
     if (!gHap.lock) {fail(10); return -1;}
-    if (!setupClocks()) {fail(20); return -1;}
+    const bool clocks = setupClocks();
     stage(20);
     if (!setupPins()) {fail(30); return -1;}
-    if (!setupBus()) {fail(31); return -1;}
+    if (!(clocks && setupBus()) && !setupSoftBus()) {report(); fail(31); return -1;}
     stage(40);
     // awinic_parse_chipid and sih688x_probe read the id up to 5 times, 2-2.5 ms apart, after the reset pulse; four times as many here (the
     // amplifiers NACKed four transfers, 20 ms, after theirs).
@@ -254,16 +375,11 @@ int opStart(void *) {
         found = hap_identify(&kBus, &gHap.hap) == 0;
         if (!found) IOSleep(3);
     }
-    if (!found) {report(); fail(40); return -1;}
+    if (!found) {report(); amethyst_haptics_stats[3] = gHap.softError; fail(40); return -1;}
     if (hap_init(&kBus, &gHap.hap)) {report(); fail(41); return -1;}
     stage(50);
     if (!loadLibrary()) {report(); fail(50); return -1;}
     stage(60);
-    if (gHap.mode & 2) {
-        if (!hap_play(&kBus, &gHap.hap, HAP_GAIN_FULL / 2)) amethyst_haptics_stats[4] = amethyst_haptics_stats[4] + 1;
-        IOSleep(200);
-        hap_stop(&kBus, &gHap.hap);
-    }
     report();
     thread_t thread;
     if (kernel_thread_start(worker, nullptr, &thread) != KERN_SUCCESS) {fail(61); return -1;}

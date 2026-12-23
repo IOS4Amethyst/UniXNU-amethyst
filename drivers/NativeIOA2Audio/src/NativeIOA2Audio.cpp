@@ -81,6 +81,8 @@ constexpr uint32_t kScopeGlobal = fourcc('g', 'l', 'o', 'b');
 constexpr uint32_t kSelectorIMic = fourcc('i', 'm', 'i', 'c');
 constexpr uint32_t kSelectorSMic = fourcc('s', 'm', 'i', 'c');
 constexpr uint32_t kPropPortType = fourcc('p', 't', 'y', 'p');
+constexpr uint32_t kPropSpeakerProtection = fourcc('s', 'p', 'a', 'c');
+constexpr uint32_t kScopeWildcard = fourcc('*', '*', '*', '*');
 constexpr uint32_t kCustomDataRaw = fourcc('r', 'a', 'w', 'w');
 
 NativeIOA2SharedState gDefaultState = {};
@@ -131,6 +133,22 @@ bool setStr(OSDictionary *dict, const char *key, const char *val) {
     if (!s) return false;
     const bool ok = dict->setObject(key, s);
     s->release();
+    return ok;
+}
+
+// One "custom property info" entry: a constant raw value read from the registry key.
+bool addCustomProperty(OSArray *list, uint32_t selector, const char *key, uint32_t scope) {
+    OSDictionary *entry = OSDictionary::withCapacity(7);
+    if (!entry) return false;
+    bool ok = setU32(entry, "property selector", selector);
+    ok &= setStr(entry, "registry key", key);
+    ok &= setU32(entry, "property scope", scope);
+    ok &= entry->setObject("property is invariant", kOSBooleanTrue);
+    ok &= entry->setObject("property is settable", kOSBooleanFalse);
+    ok &= setU32(entry, "property data type", kCustomDataRaw);
+    ok &= setU32(entry, "property qualifier data type", 0u);
+    ok = ok && list->setObject(entry);
+    entry->release();
     return ok;
 }
 
@@ -358,17 +376,16 @@ class NativeIOA2Device : public IOAudio2Device {
             setProperty("ptyp", ptypData);
             ptypData->release();
         }
-        if (OSArray *customList = OSArray::withCapacity(1)) {
-            if (OSDictionary *entry = OSDictionary::withCapacity(7)) {
-                bool ok = setU32(entry, "property selector", kPropPortType);
-                ok &= setStr(entry, "registry key", "ptyp");
-                ok &= setU32(entry, "property scope", kScopeGlobal);
-                ok &= entry->setObject("property is invariant", kOSBooleanTrue);
-                ok &= entry->setObject("property is settable", kOSBooleanFalse);
-                ok &= setU32(entry, "property data type", kCustomDataRaw);
-                ok &= setU32(entry, "property qualifier data type", 0u);
-                if (ok) customList->setObject(entry);
-                entry->release();
+        if (OSArray *customList = OSArray::withCapacity(2)) {
+            addCustomProperty(customList, kPropPortType, "ptyp", kScopeGlobal);
+            if (kind == EndpointKind::Speaker && gConfig.speaker_protection) {
+                const uint32_t active = 1u;
+                if (OSData *data = OSData::withBytes(&active, sizeof(active))) {
+                    setProperty("spac", data);
+                    data->release();
+                    // VirtualAudio asks with scope 2, not a four-character scope; the HAL matches a wildcard entry with any scope.
+                    addCustomProperty(customList, kPropSpeakerProtection, "spac", kScopeWildcard);
+                }
             }
             setProperty("custom property info", customList);
             customList->release();
@@ -552,6 +569,8 @@ public:
     IOReturn setControlValue(uint32_t controlID, uint32_t newValue, uint32_t *outValue) override {
         __atomic_add_fetch(&gState->control_sets, 1u, __ATOMIC_RELAXED);
         incServiceCounter(3u);
+        __atomic_store_n(&gState->control_last, static_cast<uint32_t>(kind) << 28 | (controlID & 0xfffu) << 16 |
+                         (newValue > 0xffffu ? 0xffffu : newValue), __ATOMIC_RELAXED);
         if (kind == EndpointKind::Actuator) {
             return kIOReturnBadArgument;
         }
@@ -569,6 +588,8 @@ public:
         volumeValue = newValue > 100u ? 100u : newValue;
         if (kind == EndpointKind::Speaker) {
             __atomic_store_n(&gState->speaker_volume, volumeValue, __ATOMIC_RELEASE);
+            __atomic_store_n(&gState->speaker_volumes,
+                             __atomic_load_n(&gState->speaker_volumes, __ATOMIC_RELAXED) << 8 | volumeValue, __ATOMIC_RELAXED);
         } else {
             __atomic_store_n(&gState->receiver_volume, volumeValue, __ATOMIC_RELEASE);
         }

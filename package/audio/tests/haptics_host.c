@@ -17,6 +17,8 @@ typedef struct {
     uint32_t ram_at;
     int playing, max_write, writes, wrong_address;
     uint8_t flip_read;          /* corrupts what the data port reads back */
+    uint8_t cont_reads;         /* AW86927: how often a tracked drive ran */
+    uint16_t adc[4], period;    /* codes by DET_SEQ0 input; F_LRA_F0 */
     uint8_t ram_init_reg, ram_init_bit, addr_h, port, go_reg, state_reg;
 } Model;
 
@@ -69,8 +71,23 @@ static int m_write(void *ctx, uint8_t address, const uint8_t *bytes, uint32_t le
     CHECK(length == 2);
     const uint8_t v = bytes[1];
     m->reg[reg] = v;
+    if (m->family == HAP_AW86927 && reg == 0x4d && (v & 3) == 1) {
+        CHECK(raminit(m) && !m->playing);
+        const uint16_t code = m->adc[(m->reg[0x4e] >> 3) & 3];
+        m->reg[0x4f] = (uint8_t)(code >> 8);
+        m->reg[0x50] = (uint8_t)code;
+    }
     if (reg == m->addr_h + 1) m->ram_at = (uint32_t)((m->reg[m->addr_h] & (m->family == HAP_SIH688X ? 0xff : 0x1f)) << 8 | v);
     if (reg == m->go_reg) {
+        if (m->family == HAP_AW86927 && (v & 1) && (m->reg[0x08] & 3) == 2) {
+            /* the tracked drive: trim off, detection, tracking and brake on; it ends by itself and leaves the measured period */
+            CHECK(m->reg[0x79] == 0 && (m->reg[0x18] & 0x20) && (m->reg[0x1d] & 0x80) && (m->reg[0x08] & 4) && !(m->reg[0x06] & 0x80));
+            m->reg[0x25] = m->reg[0x27] = (uint8_t)(m->period >> 8);
+            m->reg[0x26] = m->reg[0x28] = (uint8_t)m->period;
+            m->cont_reads++;
+            m->reg[reg] = 0;
+            return 0;
+        }
         if (m->family == HAP_AW86927) {if (v & 1) m->playing = 1; if (v & 2) m->playing = 0; m->reg[reg] = 0;}
         else m->playing = (v & 1) != 0;
     }
@@ -108,7 +125,9 @@ static void part(int family) {
         CHECK(m.reg[0x04] & 1);   /* standby */
         break;
     case HAP_AW86927:
-        CHECK((m.reg[0x06] & 0x7f) == 95 && ((m.reg[0x72] >> 4) & 15) == 8 && m.reg[0x5b] == 0 && !(m.reg[0x08] & 0x10));
+        CHECK((m.reg[0x06] & 0x7f) == 95 && ((m.reg[0x72] >> 4) & 15) == 8 && m.reg[0x5b] == 0 && !(m.reg[0x08] & 0x14));
+        CHECK((m.reg[0x46] & 1) && m.reg[0x47] == 0x5a && m.reg[0x48] == 0xa0 && (m.reg[0x4a] & 0x80) && (m.reg[0x71] & 0x80) && (m.reg[0x74] & 0x80));
+        CHECK(m.reg[0x21] == 8 && m.reg[0x24] == 0x62 && m.reg[0x1c] == 0x58 && (m.reg[0x4e] & 7) == 4);
         break;
     case HAP_SIH688X:
         CHECK(m.reg[0x43] == 96 && ((m.reg[0x45] >> 5) & 7) == 2 && ((m.reg[0x45] >> 1) & 7) == 3 && ((m.reg[0x46] >> 5) & 3) == 2);
@@ -168,7 +187,34 @@ static void part(int family) {
     free(lib);
 }
 
+/* The AW86927's measurements, battery compensation and click. */
+static void motor(uint16_t vbat_code, uint16_t period, uint16_t f0, uint8_t trim, uint8_t full) {
+    Model m;
+    model_reset(&m, HAP_AW86927);
+    m.adc[0] = vbat_code; m.adc[3] = 135; m.period = period;
+    const HapBus bus = {m_read, m_write, m_sleep, &m};
+    Hap h;
+    size_t size;
+    uint8_t *lib = library(5000, &size);
+    CHECK(hap_identify(&bus, &h) == 0 && hap_init(&bus, &h) == 0 && hap_load_ram(&bus, &h, lib, size) == 0);
+    CHECK(hap_calibrate(&bus, &h) == 0 && m.cont_reads == 1);
+    CHECK(h.f0 == f0 && h.cont_f0 == f0 && h.trim == trim && m.reg[0x79] == trim && m.reg[0x5b] == 0 && h.coil_mohm == 8009);
+    CHECK(!(m.reg[0x18] & 0x20) && !(m.reg[0x08] & 4) && !(m.reg[0x4c] & 0x40) && !raminit(&m) && !m.playing);
+    CHECK(hap_click(&bus, &h, HAP_GAIN_FULL) == 0 && m.playing && m.reg[0x0a] == 1 && !(m.reg[0x12] >> 4) && m.reg[0x06] == (0x80 | 95));
+    CHECK(m.reg[0x07] == full && h.gain == HAP_GAIN_FULL && full <= 151);
+    HapState s;
+    CHECK(hap_state(&bus, &h, &s) == 0 && s.glb == 7 && hap_stop(&bus, &h) == 0);
+    CHECK(hap_play(&bus, &h, HAP_GAIN_FULL) == 0 && m.reg[0x0a] == 11 && !(m.reg[0x06] & 0x80) && m.reg[0x07] == full);   /* unboosted again */
+    CHECK(hap_stop(&bus, &h) == 0);
+    free(lib);
+}
+
 int main(void) {
+    motor(674, 2259, 1699, 0, 132);          /* 3998 mV, 169.9 Hz */
+    motor(500, 2300, 1669, 0x38, 151);       /* below 3500 mV: the stock cap; -0.77 % is -8 steps of 0.24 % (stock rounding) */
+    motor(758, 2200, 1745, 0x0b, 118);       /* 4497 mV; +11 steps */
+    motor(900, 0, 0, 0, 118);                /* no back-EMF: untrimmed; battery limited to 4500 mV */
+    motor(674, 3000, 1280, 0, 132);          /* outside 7 %: untrimmed */
     part(HAP_AW8697);
     part(HAP_AW86927);
     part(HAP_SIH688X);

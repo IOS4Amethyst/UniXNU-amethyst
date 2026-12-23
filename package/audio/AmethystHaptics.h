@@ -11,8 +11,10 @@
  *
  * iOS drives the actuator with a 7-bit envelope (NativeIOA2Audio's Actuator endpoint, one amplitude per bucket). This file plays it the
  * way the stock drivers play a timed vibration: the long wave in RAM loop mode, boost bypassed, its gain following the envelope, stopped
- * when the envelope reaches zero. Not done: f0 calibration (the parts keep their efuse trim), RTP streaming, the stock vbat gain
- * compensation and the short effects (0-10). Pure code: the caller owns the bus, so the host test drives it with a register model. */
+ * when the envelope reaches zero. On the AW86927 (the part amethyst has) it also does what aw86927_haptic_init and set_gain do around
+ * that: the full register setup, the f0 measurement and trim, the battery-voltage gain compensation, and stock effect 0 (the click, wave 1
+ * at the boosted voltage) for a sharp start. Not done: RTP streaming and the other short effects; the AW8697 and SIH6887 keep their efuse
+ * trim. Pure code: the caller owns the bus, so the host test drives it with a register model. */
 #ifndef AMETHYST_HAPTICS_H
 #define AMETHYST_HAPTICS_H
 #include <stddef.h>
@@ -24,6 +26,7 @@ extern "C" {
 #define HAP_ADDRESS_AW 0x5au
 #define HAP_ADDRESS_SIH 0x6bu
 #define HAP_LOOP_WAVE 11u          /* vib_effect_id_boundary 10, plus one */
+#define HAP_CLICK_WAVE 1u           /* stock effect 0 (FF click), plus one */
 #define HAP_GAIN_FULL 0x80u        /* DATDBG, PLAYCFG2 and PWM_PRE_GAIN all take 0..0x80, 0x80 being full scale */
 #define HAP_RAM_MAX 6144u          /* SIH_RAMDATA_BUFFER_SIZE; the Awinic parts hold at least as much */
 #define HAP_VERIFY_BYTES 64u       /* how much of the upload is read back */
@@ -46,7 +49,14 @@ typedef struct {
     uint32_t ram_bytes;          /* bytes uploaded */
     int error;                   /* HAP_ERR_* of the last failure */
     uint32_t standby_timeouts;
+    /* AW86927 measurements (hap_calibrate); 0 until read. */
+    uint16_t vbat_mv;            /* battery at the part, within the stock 3500..4500 mV limits */
+    uint16_t f0, cont_f0;        /* the motor's resonance from its back-EMF after the drive, and while driven, in 0.1 Hz (stock 1700) */
+    uint32_t coil_mohm;          /* the motor coil's resistance */
+    uint8_t trim;                /* the LRA trim written */
 } Hap;
+
+typedef struct {uint8_t glb, sysst, sysst2, sysint;} HapState;
 
 /* Finds the part (the caller has pulsed its reset line) and soft-resets it. 0, or -1 with h->error. */
 int hap_identify(const HapBus *bus, Hap *h);
@@ -62,6 +72,15 @@ uint8_t hap_gain(uint8_t amplitude);
 int hap_play(const HapBus *bus, Hap *h, uint8_t gain);
 /* Changes the gain of the running loop. */
 int hap_set_gain(const HapBus *bus, Hap *h, uint8_t gain);
+/* AW86927: reads battery voltage and coil resistance, drives the motor for a few cycles to measure its resonance, and trims the wave clock to
+ * it as the stock driver does when that is within 7 % of 170 Hz. Other parts: nothing. 0, or -1 with h->error. */
+int hap_calibrate(const HapBus *bus, Hap *h);
+/* AW86927: reads the battery voltage the gain compensation uses (stops playback). Other parts: nothing. */
+int hap_read_vbat(const HapBus *bus, Hap *h);
+/* AW86927: plays stock effect 0 once at the boosted voltage; it stops by itself after 18 ms. -1 on the other parts. */
+int hap_click(const HapBus *bus, Hap *h, uint8_t gain);
+/* AW86927: global state (7 RAM playing, 0 standby), status, status 2 and the latched interrupts, which reading clears. */
+int hap_state(const HapBus *bus, Hap *h, HapState *state);
 /* Stops the loop and waits for standby (the part brakes on its own). */
 int hap_stop(const HapBus *bus, Hap *h);
 

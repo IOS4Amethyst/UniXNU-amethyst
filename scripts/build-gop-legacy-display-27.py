@@ -387,6 +387,8 @@ compile_cpp(keystore_source, OUT / 'KeyStoreProbe.o')
 compile_cpp(ROOT / 'kits' / KIT / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o')
 # The temperature sensors, read only, and the limits the CPU and GPU governors obey (thermal=0 turns both off).
 compile_cpp(ROOT / 'kits' / KIT / 'AmethystThermal.cpp', OUT / 'AmethystThermal.o')
+# Switches in /chosen for the drivers above and the GPU governor.
+compile_cpp(ROOT / 'kits' / KIT / 'AmethystChosen.cpp', OUT / 'AmethystChosen.o')
 
 # Touch and buttons: the iPadOS 17 amethyst drivers (Goodix Berlin over GENI SPI, PMIC keys) delivering through UniXNU-sheng's
 # NativeHidInput, compiled against the public IOHIDFamily headers (source API, so every IOHIDDevice virtual keeps its real name and
@@ -708,7 +710,7 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o', OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', gop_late,
-     OUT / 'KeyStoreProbe.o', OUT / 'CpuFreqProbe.o', OUT / 'AmethystThermal.o', keyevents_late, *input_objects])
+     OUT / 'KeyStoreProbe.o', OUT / 'CpuFreqProbe.o', OUT / 'AmethystThermal.o', OUT / 'AmethystChosen.o', keyevents_late, *input_objects])
 sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
             ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h', ROOT / 'drivers/GopFramebuffer/NativeGpuTrace.h', source,

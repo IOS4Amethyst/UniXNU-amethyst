@@ -83,10 +83,12 @@ void thermalThread(void *, wait_result_t) {
 }
 }  // namespace
 
+extern "C" bool amethyst_chosen_u32(const char *name, uint32_t *value);
 extern "C" void amethyst_thermal_probe(void) {
     if (amethyst_thermal_limits[0] != AMT_UNSET) return;
     unsigned mode = AMT_ON;
-    PE_parse_boot_argn("thermal", &mode, sizeof mode);
+    // The command line is full, so /chosen amethyst-thermal can turn this off too; thermal= wins.
+    if (!PE_parse_boot_argn("thermal", &mode, sizeof mode)) amethyst_chosen_u32("amethyst-thermal", &mode);
     if (mode > AMT_ON) mode = AMT_ON;
     for (unsigned g = 0; g < AMT_GROUPS; ++g) {gNow[g] = AMT_NONE; gPeak[g] = AMT_NONE;}
     amethyst_thermal_limits[4] = nowMs();

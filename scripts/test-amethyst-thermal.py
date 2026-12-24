@@ -65,6 +65,8 @@ extern "C" {extern volatile uint32_t amethyst_thermal_limits[8]; void sheng_cpuf
 uint64_t sheng_cpu_idle_mach(int); extern volatile uint32_t native_gpu_dcvs[15]; volatile uint32_t native_hid_input_events[8]; extern volatile uint32_t native_gpu_thermal[3] __attribute__((weak));}
 void gpuTest(void *, wait_result_t); extern unsigned gpuPerf; extern uint64_t gpuBusy;
 static uint64_t now = 5000000000ull; static int faults; static std::map<std::string, unsigned> argsMap; static unsigned failMap;
+static std::map<std::string, unsigned> chosen; static bool gpuIdle;
+extern "C" bool amethyst_chosen_u32(const char *n, uint32_t *v) {auto i = chosen.find(n); if (i == chosen.end()) return false; *v = i->second; return true;}
 static uint8_t *pages[4], *writable[4]; static uint32_t epss[3][0x400];
 static const uint64_t bases[4] = {0x0c228000, 0x0c229000, 0x0c222000, 0x0c223000};
 uint64_t mach_absolute_time() {return now;}
@@ -91,7 +93,7 @@ kern_return_t kernel_thread_start(void (*fn)(void *, wait_result_t), void *, thr
 void IOSleep(unsigned ms) {running->wake = now + ms * 1000000ull; swapcontext(&running->c, &scheduler);}
 static void each(uint64_t ms, const std::function<void()> &check = [] {}) {
     for (const uint64_t end = now + ms * 1000000; now < end;) {
-        now += 1000000; gpuBusy += 19200;                       // the GPU and every CPU stay fully busy: maximum demand
+        now += 1000000; gpuBusy += gpuIdle ? 0 : 19200;                       // the GPU and every CPU stay fully busy: maximum demand
         for (Thread *t : threads) if (!t->stopped && t->wake <= now) {running = t; swapcontext(&scheduler, &t->c); running = nullptr;}
         for (unsigned d = 0; d < 3; ++d) epss[d][0x20 / 4] = epss[d][0x100 / 4 + epss[d][0x320 / 4]] & 0xff;
         check();
@@ -118,6 +120,8 @@ int main(int argc, char **argv) {
     all(45000);
     if (test == "log-only") argsMap["thermal"] = 1;
     if (test == "off") argsMap["thermal"] = 0;
+    if (test == "off-chosen") chosen["amethyst-thermal"] = 0;
+    if (test == "rest") chosen["amethyst-gpu-rest"] = 1000;
     if (test == "nomap") failMap = 2;                        // tsens1, which has the GPU's sensors
     if (test == "version") {reg(2, 0, 0x10000000); reg(3, 0, 0x10000000);}
     if (test == "disabled") {reg(2, 4, 0); reg(3, 4, 0);}
@@ -161,8 +165,24 @@ int main(int argc, char **argv) {
         threads[0]->stopped = true; each(1500); expect("the same with the sampler stopped", gpuPerf == 1 && khz(1) == hot);
     } else if (test == "nomap") expect("tsens1 does not map: GPU safe, CPUs keep their sensors", gpuPerf == 6 && khz(1) == 125 * 19200);
     else if (test == "version" || test == "disabled") expect("controllers refused: safe maximum", safe());
-    else if (test == "nothread") expect("no sampler thread: GPU safe", gpuPerf == 6);
-    else {all(120000); each(3000); expect(what, full()); if (test == "off") {char r[400]; expect("off: no row", !amethyst_thermal_row(0, r, sizeof r));}}
+    else if (test == "rest" || test == "no-rest") {
+        const bool on = test == "rest"; auto busyFor = [](unsigned ms) {gpuIdle = false; each(ms);}; auto idleFor = [](unsigned ms) {gpuIdle = true; each(ms);};
+        busyFor(3000); expect("busy: 1050 MHz", gpuPerf == 9);
+        idleFor(400); expect(on ? "0.4 s pause: rests at 510 MHz" : "0.4 s pause: 264 MHz as before", gpuPerf == (on ? 3u : 1u));
+        busyFor(40); expect("full load: 1050 MHz again within 40 ms", gpuPerf == 9);
+        busyFor(3000); idleFor(1500); expect("1.5 s pause: 264 MHz", gpuPerf == 1);
+        busyFor(40); expect("full load after a long pause: 1050 MHz within 40 ms", gpuPerf == 9);
+        // One 60 Hz frame's work after a pause: how fast the clock is, on average, while the first 50 ms of it run.
+        const unsigned mhz[10] = {0, 264, 362, 510, 644, 688, 763, 895, 960, 1050};
+        for (unsigned pause : {300u, 1500u}) {busyFor(3000); idleFor(pause); double sum = 0; unsigned n = 0; gpuIdle = false; each(50, [&] {sum += mhz[gpuPerf]; ++n;});
+            printf("        first 50 ms after a %u ms pause: %.0f MHz on average\n", pause, sum / n);}
+        temp(1, 4, 105000); temp(1, 5, 105000); busyFor(500); expect("hot: 264 MHz", gpuPerf == 1);
+        unsigned high = 0; for (unsigned i = 0; i < 20; ++i) {gpuIdle = true; each(300, [&] {if (gpuPerf > high) high = gpuPerf;}); gpuIdle = false; each(100, [&] {if (gpuPerf > high) high = gpuPerf;});}
+        expect("hot: neither the rest nor the wake passes the limit", high == 1);
+        temp(1, 4, 45000); temp(1, 5, 45000); busyFor(6000); expect("full again", gpuPerf == 9);
+        idleFor(60000); expect("a long pause ends at 264 MHz", gpuPerf == 1);
+    } else if (test == "nothread") expect("no sampler thread: GPU safe", gpuPerf == 6);
+    else {all(120000); each(3000); expect(what, full()); if (test == "off" || test == "off-chosen") {char r[400]; expect("off: no row", !amethyst_thermal_row(0, r, sizeof r));}}
     for (unsigned i = 0; i < 2; ++i) for (unsigned size : {400u, 40u}) {
         char *row = (char *)malloc(size); if (amethyst_thermal_row(i, row, size) && size == 400) {printf("        (%zu) %s\n", strlen(row), row); expect("row fits", strlen(row) < 399);} free(row);}
     if (&native_gpu_thermal) printf("        [thermal gpu] ceiling=%u lowest=%u limited=%uw\n", native_gpu_thermal[0], native_gpu_thermal[2], native_gpu_thermal[1]);
@@ -200,7 +220,7 @@ with tempfile.TemporaryDirectory() as work:
                         '-fno-sanitize-recover=all', '-I', w, '-I', ROOT / 'package', w / 'main.cpp', w / name, w / 'arm.cpp', ROOT / 'package/AmethystThermal.cpp', '-o', w / out], check=True)
     # The one ARM instruction in CpuFreqProbe.cpp is a barrier.
     (w / 'arm.cpp').write_text((ROOT / 'package/CpuFreqProbe.cpp').read_text().replace('__asm__ volatile("dsb sy" ::: "memory");', ''))
-    for patch in ('a810-reset-check-mmio.patch', 'a810-thermal-dcvs.patch'):
+    for patch in ('a810-reset-check-mmio.patch', 'a810-thermal-dcvs.patch', 'a810-rest-level.patch'):
         if patch == 'a810-thermal-dcvs.patch': gpu('before.cpp')
         subprocess.run(['git', 'apply', '--whitespace=error', ROOT / 'patches/gpu-board' / patch], cwd=w, env=env, check=True)
     gpu('after.cpp'); build('before.cpp', 'before'); build('after.cpp', 'after')
@@ -208,6 +228,6 @@ with tempfile.TemporaryDirectory() as work:
     assert old.returncode == 1 and 'FAULT GPU sensor 5' in old.stdout, 'the unpatched GPU governor must fail the hot test: ' + old.stdout + old.stderr
     print('unpatched GPU governor: stays at 1050 MHz when hot, as expected')
     failed = 0
-    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off'):
+    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off', 'off-chosen', 'rest', 'no-rest'):
         print(test, flush=True); failed += subprocess.run([w / 'after', test]).returncode != 0
     raise SystemExit(f'{failed} test(s) failed' if failed else print('PASS'))

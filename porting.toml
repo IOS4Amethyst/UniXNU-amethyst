@@ -386,6 +386,7 @@ paths = [
   "drivers/QcomIris/*",
   "scripts/*video*",
   "patches/gpu-board/*",
+  "scripts/build-ios-shader-pack.py",
 ]
 inputs = [
   "Adreno 810 (chip 44010000, gen80300): gen80300_sqe.fw and gen80300_gmu.bin match UniXNU-asteroids; gen80300_zap.mbn is the OEM-signed amethyst copy.",
@@ -640,6 +641,7 @@ paths = [
   "package/*Power*",
   "package/*PlatformPower*",
   "package/AmethystThermal*",
+  "package/AmethystChosen.cpp",
   "package/QcomQmp*",
   "package/QcomRpmh*",
   "package/QcomScm.h",

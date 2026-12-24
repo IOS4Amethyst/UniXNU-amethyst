@@ -82,6 +82,18 @@ if args.negative_aes_kat:
     (out / 'OriginalAESABI.h').write_bytes(source.with_name('OriginalAESABI.h').read_bytes())
     source = out / 'NativeAES.cpp'
     source.write_text(text.replace(marker, '0x77,0x49,0xab,0xac'))
+# amethyst: the display driver stays at the pinned upstream revision; the board's fixes are applied to a copy, never to the submodule.
+fixes = sorted((ROOT / 'patches/gop-framebuffer').glob('*.patch')) if component == 'NativeLegacyDisplay' else []
+if fixes:
+    import shutil
+    patched = out / 'patched-source'
+    shutil.rmtree(patched, ignore_errors=True)
+    shutil.copytree(source.resolve().parent, patched, ignore=shutil.ignore_patterns('.git'))
+    for fix in fixes:
+        # patch(1), not git apply: git skips files under an ignored or foreign work tree without an error.
+        subprocess.run(['patch', '-p1', '--fuzz=0', '--batch', '--forward', '-i', str(fix.resolve())], cwd=patched, check=True)
+    source = patched / filename
+    print(f'build-arm-driver: {component}: applied {", ".join(fix.name for fix in fixes)}')
 destination = out / (component + '.o')
 arguments = record['arguments']
 command = []

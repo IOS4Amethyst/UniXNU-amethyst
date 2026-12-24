@@ -1,0 +1,38 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -740,11 +740,15 @@
+         transferred=false;gpuBypass=true;kickSwapQueue();
+     }
+     // Hands the pending head to the unchanged family's completion. Leaves transferred alone: the callers decide when the next frame may go.
+-    bool retireSwap(const OriginalLegacySwapRequest *request,bool force) {
++    bool retirementEnabled(bool force) const {
++        if(force)return true;
+         unsigned retire=0,cpuPresent=0;
+         PE_parse_boot_argn("offline-legacy-retire",&retire,sizeof(retire));
+         PE_parse_boot_argn("offline-legacy-cpu-present",&cpuPresent,sizeof(cpuPresent));
+-        if(!(retire==1 || cpuPresent==1 || force))return false;
++        return retire==1 || cpuPresent==1;
++    }
++    bool retireSwap(const OriginalLegacySwapRequest *request,bool force) {
++        if(!retirementEnabled(force))return false;
+         if(!activateOnlyPendingSwap(request))return false;
+         stat(11);note(6,-1,request);
+         removeValidated(request);
+@@ -756,7 +760,16 @@
+     void finishTransfer(const OriginalLegacySwapRequest *request,bool force=false) {
+         // Only after the real copy and store barrier: select the actual pending head and let the unchanged family release it and wake
+         // waiters. This reports memory scanout completion, not a panel vblank or hardware fence.
+-        if(!retireSwap(request,force))return;
++        if(!retireSwap(request,force)) {
++            // The request was already moved or cancelled: keeping transferred set would stop every later frame (upstream 33e1ccb, reported by
++            // TheTechGuy69). Only a retirement the boot arguments disable keeps the single-frame latch.
++            if(!retirementEnabled(force))return;
++            removeValidated(request);
++            transferred=false;
++            const OriginalLegacySwapRequest *head=pendingSwapRequest();
++            if(head && head!=request)kickSwapQueue();
++            return;
++        }
+         // The unchanged family has retired this generation and released its current reference. Permit the next independently validated
+         // single pending frame. Keep the latch set while completion can reenter this method, and whenever retirement remains disabled.
+         transferred=false;

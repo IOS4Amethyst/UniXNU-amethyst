@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add the two dictation entries UIKit's keyboard needs to the .GlobalPreferences.plist of a packed RAM Data seed, without macOS.
+"""Add the two dictation entries UIKit's keyboard needs, and two QuartzCore switches, to the .GlobalPreferences.plist of a packed RAM Data seed, without macOS.
 
 Why: with no network, -[AFDictationConnection forcedOfflineDictationIsAvailableForLanguage:synchronous:] builds its cached set of installed
 languages from the preference "Offline Dictation Status" (domain com.apple.assistant.support). When that is missing, the set stays nil, and
@@ -11,6 +11,10 @@ The third entry, CAEnableMedina = false (domain com.apple.coreanimation), is Qua
 and microphone dots drawn by secure display hardware. With product-id in the device tree the phone is known as an iPhone17,2, which has
 that hardware; here it is missing, no indicator name is valid, and SpringBoard aborts with CASecureIndicatorLayerInvalidName ("Invalid
 indicator name Camera", gpu42-16kaud14) until the system restarts. fuxi patches the check out of QuartzCore; the switch does it unpatched.
+The fourth, CAEnableDeepFramebuffer = false, is QuartzCore's switch for wide colour caches: for an extended colour display (MobileGestalt
+HasExtendedColorDisplay) CA::OGL::get_flatten_surface_format caches layer groups that have transparency as 'b3a8', two planes read through
+the private Metal format 550. The Adreno has no such format and NativeMetal returns no texture, so the group is not drawn. With the switch
+off the caches are BGRA. The panel is driven with 8 bits a channel in any case.
 Only preferences change: no Apple code is touched. They are read with CFPreferences' app functions, which also search .GlobalPreferences.
 
 The file must be stored uncompressed in one 4 KiB block (the seed's own files are). The edit rewrites that block, the inode's data stream
@@ -28,6 +32,7 @@ PAGE = 4096
 KEY = 'DictationLanguagesEnabled'
 STATUS = 'Offline Dictation Status'
 INDICATOR = 'CAEnableMedina'
+DEEP = 'CAEnableDeepFramebuffer'
 NAME = b'.GlobalPreferences.plist\0'
 MOBILE = 501
 
@@ -117,7 +122,11 @@ def main():
     size, block = struct.unpack_from('<Q', inode, size_at)[0], spans[0][2]
     old = plistlib.loads(raw[block][:size])
     names = args.languages.split(',')
-    new = {**old, KEY: {name: False for name in names}, STATUS: {name: {'Installed': False} for name in names if '-' in name}, INDICATOR: False}
+    new = {**old, KEY: {name: False for name in names}, STATUS: {name: {'Installed': False} for name in names if '-' in name}, INDICATOR: False, DEEP: False}
+    if new == old:
+        args.out.write_bytes(source)
+        print('nothing to change: the seed already has all four entries')
+        return
     data = plistlib.dumps(new, fmt=plistlib.FMT_BINARY)
     if len(data) > PAGE:
         raise SystemExit('the plist no longer fits its block')

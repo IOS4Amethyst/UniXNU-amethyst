@@ -24,7 +24,7 @@ commands = [shlex.split(line) for line in (root / "out/wpa-host/build.log").read
 if len(commands) != 1: raise SystemExit("missing actual supplicant link command")
 objects = [item for item in commands[0] if item.endswith(".o") and item not in
            (str(build / "main.o"), str(build / "src/drivers/nw_control_client.o"))]
-flags = ["-O1", "-g", "-pthread", "-DCONFIG_CTRL_IFACE", "-DCONFIG_DRIVER_SHENG", "-DCONFIG_SME", "-DCONFIG_NO_TKIP"]
+flags = ["-O1", "-g", "-pthread", "-DCONFIG_CTRL_IFACE", "-DCONFIG_DRIVER_SHENG", "-DCONFIG_SME"]   # TKIP built (group cipher only)
 for directory in ("out/wpa-src/src", "out/wpa-src/src/utils", "out/wpa-src/wpa_supplicant", "include", "userspace"):
     flags += ["-I", str(root / directory)]
 compiler = commands[0][0]
@@ -36,7 +36,7 @@ subprocess.run([compiler, *flags, str(root / "tests/supplicant_test.c"),
 config = out / "test.conf"
 config.write_text("ap_scan=1\n")
 output = ""
-for mode in ("wpa2", "open", "wrong"):
+for mode in ("wpa2", "open", "wrong", "mixed", "wpa1", "tkiponly", "mixedoff", "mic"):   # + mixed (TKIP group), WPA1-only, TKIP-pairwise-only
     try:
         result = subprocess.run([str(out / "supplicant-test"), str(config), mode], capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired as error:

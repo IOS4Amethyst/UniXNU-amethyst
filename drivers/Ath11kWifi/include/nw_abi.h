@@ -76,7 +76,7 @@ void nw_wifi_buffer_pool_trim(void);
 struct nw_bss_info {
   uint8_t bssid[6]; uint8_t ssid_len; uint8_t ssid[32];
   uint32_t freq_mhz; int8_t signal_dbm; uint16_t caps, beacon_int; uint32_t age_ms;
-  uint16_t ie_len; uint8_t ie[384];                  /* the information elements as the access point sent them */
+  uint16_t ie_len; uint8_t ie[1024];                 /* the information elements as the access point sent them (1024, was 384) */
 };
 enum { NW_STA_OFF, NW_STA_IDLE, NW_STA_SCANNING, NW_STA_AUTH, NW_STA_ASSOC, NW_STA_KEYS, NW_STA_UP };
 enum { NW_RES_OK = 0, NW_RES_NOT_FOUND = 1, NW_RES_TIMEOUT = 2, NW_RES_REJECTED = 3, NW_RES_BAD_KEY = 4, NW_RES_UNSUPPORTED = 5, NW_RES_FAILED = 6 };
@@ -126,6 +126,13 @@ void nw_wifi_poll(void);                    /* worker poll, including nested fir
 unsigned nw_wifi_wait_ms(unsigned maximum);
 void nw_wifi_stop(void);
 extern struct nw_wifi_stats nw_wifi_stats;
+/* Set once by the board before the first scan; 0 (the default) keeps the earlier behaviour. From TheTechGuy69's port (e3d4667).
+ * NW_WIFI_OPT_FULL_IES: scan records keep up to 1024 element bytes (else 384).
+ * NW_WIFI_OPT_TKIP_GROUP: a WPA/WPA2 mixed network may use TKIP as its group (broadcast) cipher; our own traffic stays CCMP. A TKIP
+ * pairwise cipher or key, WEP and WPA1 are refused either way. */
+#define NW_WIFI_OPT_FULL_IES 1u
+#define NW_WIFI_OPT_TKIP_GROUP 2u
+extern volatile unsigned nw_wifi_options;
 /* What the dispatcher runs now: kind (1 interrupt handler, 2 timer, 3 work, 4 board poll, 0 nothing), the function as an offset from
  * lx_now_ms, the nesting depth and the millisecond it started. A board can show it when the module stops making progress. */
 extern volatile uint64_t nw_wifi_where[4];

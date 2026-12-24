@@ -39,7 +39,12 @@ int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
 void sheng_fw_close(void *handle);
 }
 #include "AsteroidsRemote.h"
+#include "../modem/ModemShared.h"
 
+// The modem driver (package/modem/AmethystModem.cpp), when the build has it: 1 when it is switched on, and its doorbell (interrupt context).
+extern "C" int amethyst_modem_wanted(void) __attribute__((weak_import));
+extern "C" int amethyst_video_wanted(void) __attribute__((weak_import));   // package/video/AmethystVideo.cpp: 1 when its switch needs the rails
+extern "C" void amethyst_modem_doorbell(uint32_t signal) __attribute__((weak_import));
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" {volatile int32_t amethyst_wpss_remote_stats[12];}
 // The DSP half, as asteroids' AdspProbe.cpp numbers it (BootLog.c [adsp] row): [0] stage (see DspStage; negative: the step that failed),
@@ -55,6 +60,7 @@ constexpr uint64_t kSmem = 0x81d00000, kSmemSize = 0x200000, kMutex = 0x1f40000 
 constexpr uint64_t kRscDrv = 0x17a20000, kRscTcs = 0xd00, kCmdDb = 0x81c60000, kCmdDbSize = 0x20000;
 constexpr uint32_t kSpiIpcc = 229, kSpiRsc = 5;
 constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16, kEvWpss = 32;
+constexpr uint32_t kEvShared = 64;   // a request of another thread (ModemShared.h)
 constexpr uint32_t kEvAll = kEvSmp2p | kEvGlink | kEvAop | kEvRsc | kEvSend | kEvWpss;
 // The audio DSP (amethyst devicetree: remoteproc-adsp@03000000 qcom,volcano-adsp-pas, glink remote pid 2, IPCC client LPASS).
 enum DspStage {
@@ -141,6 +147,7 @@ uint32_t drainIpcc() {
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= kEvSmp2p;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
         else if ((id >> 16) == asteroids_remote::kIpccWpss) bits |= kEvWpss;
+        else if ((id >> 16) == SHARED_IPCC_MODEM && amethyst_modem_doorbell) amethyst_modem_doorbell(id & 0xffff);
     }
     return bits;
 }
@@ -191,7 +198,10 @@ void unlockSmem() {wr(gMutex, 0, 0);}
 void serviceSmp2p();
 void serviceDspGlink();
 void applyClients();
+bool gHolding;        // a shared request runs: the DSP's and the WPSS's events wait in gHeld, so no vote of theirs starts inside one of ours
+uint32_t gHeld;
 void service(uint32_t bits) {
+    if (gHolding) {gHeld |= bits & ~(kEvAop | kEvRsc); bits &= kEvAop;}
     if (bits & kEvAop) qcom_qmp_step(&gQmp);
     if (bits & kEvWpss) asteroids_wpss_service();
     if (gAdspMode >= 2) {
@@ -226,14 +236,15 @@ bool readCmdDb() {
     amethyst_wpss_remote_stats[11] = 1;
     return true;
 }
-int voteResources(const QcomRpmhResource &ra, const QcomRpmhResource &rb, uint32_t va, uint32_t vb) {
+bool gVoteDone;   // the last vote's done bit was seen
+int voteResources(const QcomRpmhResource &ra, const QcomRpmhResource &rb, uint32_t va, uint32_t vb, unsigned count = 2) {
     if (!gRscIrqBits) {
         gRscIrqBits = 1u << kTcs;
         wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);  // IRQ_ENABLE for our TCS
     }
     const uint32_t addresses[2] = {ra.address, rb.address}, values[2] = {va, vb};
     QcomRpmhWrite writes[16];
-    const unsigned n = qcom_rpmh_active_request(&gLayout, kTcs, addresses, values, 2, writes, 16);
+    const unsigned n = qcom_rpmh_active_request(&gLayout, kTcs, addresses, values, count, writes, 16);
     if (!n) return -22;
     __atomic_store_n(&gRscDone, 0, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
@@ -247,6 +258,7 @@ int voteResources(const QcomRpmhResource &ra, const QcomRpmhResource &rb, uint32
         }
         service(waitEvents(gPoll ? 1 : 20));
     }
+    gVoteDone = (__atomic_load_n(&gRscDone, __ATOMIC_ACQUIRE) & gRscIrqBits) != 0;
     const unsigned m = qcom_rpmh_finish(&gLayout, kTcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     return 0;
@@ -254,14 +266,16 @@ int voteResources(const QcomRpmhResource &ra, const QcomRpmhResource &rb, uint32
 
 // ---- secure world calls ----
 struct ScmResult {int64_t x0; uint64_t x1;};
-ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c) {
+IOLock *gScmLock;   // set when the modem's thread makes secure calls too: one standard call at a time, as Linux's qcom_scm_lock
+ScmResult scmCall(uint32_t service, uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
     ScmResult result = {-1, 0};
+    if (gScmLock) IOLockLock(gScmLock);
     for (unsigned busy = 0; busy < 20; ++busy) {
-        uint64_t function = qcom_scm_fn(QCOM_SCM_SVC_PIL, command), session = 0;
+        uint64_t function = qcom_scm_fn(service, command), session = 0;
         unsigned resumes = 0;
         for (;;) {
             register uint64_t x0 __asm__("x0") = function, x1 __asm__("x1") = arginfo, x2 __asm__("x2") = a, x3 __asm__("x3") = b,
-                              x4 __asm__("x4") = c, x5 __asm__("x5") = 0, x6 __asm__("x6") = session, x7 __asm__("x7") = 0;
+                              x4 __asm__("x4") = c, x5 __asm__("x5") = d, x6 __asm__("x6") = session, x7 __asm__("x7") = 0;
             __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
                              :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
             result = {(int64_t)x0, x1};
@@ -272,6 +286,11 @@ ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64
         if (result.x0 != QCOM_SCM_V2_EBUSY) break;
         IOSleep(30);
     }
+    if (gScmLock) IOLockUnlock(gScmLock);
+    return result;
+}
+ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c) {
+    const ScmResult result = scmCall(QCOM_SCM_SVC_PIL, command, arginfo, a, b, c, 0);
     amethyst_wpss_remote_stats[8] = (int32_t)result.x0;
     amethyst_wpss_remote_stats[9] = (int32_t)result.x1;
     if (gAdspMode) {native_adsp_stats[13] = (int32_t)result.x0; native_adsp_stats[14] = (int32_t)result.x1;}
@@ -502,6 +521,25 @@ void shutdownDsp(bool dtb, bool adsp) {
     if (adsp) scm(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasAdsp, 0, 0);
     if (dtb) scm(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasDtb, 0, 0);
 }
+// The microphone codec's rails, for audio/AmethystAudioProbe.cpp (amethyst-audio bit 8), which asks through amethyst_codec_rails(): ldob7 and
+// ldob8, high power mode, 1800 mV (their only level, volcano-regulators.dtsi:290-333), on. Voted on this thread, never from inside service().
+volatile int32_t gCodecRails;   // 0 not asked, 1 asked, 2 on, negative failed
+void codecRails() {
+    if (__atomic_load_n(&gCodecRails, __ATOMIC_ACQUIRE) != 1) return;
+    QcomRpmhResource a, b;
+    int rc = qcom_cmd_db_find(gDb, kCmdDbSize, "ldob7", &a) || qcom_cmd_db_find(gDb, kCmdDbSize, "ldob8", &b) ? -2 : 0;
+    static const uint32_t steps[3][2] = {{8, 7}, {0, 1800}, {4, 1}};   // VRM offsets: mode, voltage (mV), enable
+    for (unsigned i = 0; i < 3 && !rc; ++i) {
+        QcomRpmhResource ra = a, rb = b;
+        ra.address += steps[i][0];
+        rb.address += steps[i][0];
+        __atomic_store_n(&gRscDone, 0, __ATOMIC_RELEASE);
+        rc = voteResources(ra, rb, steps[i][1], steps[i][1]);
+        if (!rc && !(__atomic_load_n(&gRscDone, __ATOMIC_ACQUIRE) & gRscIrqBits)) rc = -60;
+    }
+    __atomic_store_n(&gCodecRails, rc ? rc : 2, __ATOMIC_RELEASE);
+}
+
 // Called after the IPCC lines, the AOSS link and the command DB are up (the WPSS needs the same three).
 bool dspStart() {
     Image *pair = static_cast<Image *>(IOMallocData(2 * sizeof(Image)));
@@ -584,6 +622,67 @@ bool dspGlink() {
     return true;
 }
 
+// ---- requests of other threads (ModemShared.h): one at a time, run between events by this thread, which stays the only owner of the
+// AOSS mailbox, TCS 1 and the SMEM allocator. ----
+enum {ReqIdle = 0, ReqPosted = 1, ReqRunning = 2, ReqDone = 3};
+struct SharedRequest {uint32_t op, client, a, b; const char *x, *y; const QcomSmemPartition *part; int result;} gRequest;
+volatile uint32_t gRequestState;
+IOLock *gRequestLock;
+RailVotes gVotes;       // cx.lvl and mx.lvl have two wishers now: the WPSS (client 0) and the modem
+int voteLevels(uint32_t client, const char *a, const char *b, uint32_t level_a, uint32_t level_b) {
+    QcomRpmhResource ra, rb;
+    uint32_t ia = 0, ib = 0;
+    if (!gDb || !gDbRead) return -19;
+    if (qcom_cmd_db_find(gDb, kCmdDbSize, a, &ra) || (b && qcom_cmd_db_find(gDb, kCmdDbSize, b, &rb))) return -2;
+    if (!b) rb = ra;
+    const int64_t top_a = rail_votes_set(&gVotes, a, client, level_a), top_b = b ? rail_votes_set(&gVotes, b, client, level_b) : 0;
+    if (top_a < 0 || top_b < 0) return -22;
+    if (qcom_rpmh_level_index(&ra, (uint32_t)top_a, &ia) || qcom_rpmh_level_index(&rb, (uint32_t)top_b, &ib)) return -22;
+    return voteResources(ra, rb, ia, ib, b ? 2 : 1);
+}
+void runShared() {
+    uint32_t posted = ReqPosted;
+    if (!__atomic_compare_exchange_n(&gRequestState, &posted, ReqRunning, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    SharedRequest &r = gRequest;
+    gHeld = 0;
+    gHolding = true;
+    int rc = -22;
+    if (r.op == SharedOpRails) {
+        rc = voteLevels(r.client, r.x, r.y, r.a, r.b);
+        if (!rc && !gVoteDone) rc = -60;
+    } else if (r.op == SharedOpBcm) {
+        QcomRpmhResource bcm;
+        rc = qcom_cmd_db_find(gDb, kCmdDbSize, r.x, &bcm) ? -2 : voteResources(bcm, bcm, r.a, r.a, 1);
+        if (!rc && !gVoteDone) rc = -60;
+    } else if (r.op == SharedOpAoss) {
+        rc = asteroids_remote::qmp(r.x);
+    } else if (r.op == SharedOpSmem) {
+        rc = asteroids_remote::allocItem(*r.part, (uint16_t)r.a, r.b);
+    }
+    gHolding = false;
+    if (gHeld) wake(gHeld);
+    r.result = rc;
+    __atomic_store_n(&gRequestState, ReqDone, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gRequestState);
+}
+int sharedCall(const SharedRequest &request) {
+    if (amethyst_wpss_remote_stats[0] != StRunning || !gRequestLock) return -11;
+    IOLockLock(gRequestLock);
+    gRequest = request;
+    __atomic_store_n(&gRequestState, ReqPosted, __ATOMIC_RELEASE);
+    wake(kEvShared);
+    int rc = -60;
+    for (unsigned waited = 0;; ++waited) {   // the thread needs at most a second for a message and 100 ms for a vote once it has begun
+        if (__atomic_load_n(&gRequestState, __ATOMIC_ACQUIRE) == ReqDone) {rc = gRequest.result; break;}
+        uint32_t posted = ReqPosted;
+        if (waited >= 1500 && __atomic_compare_exchange_n(&gRequestState, &posted, ReqIdle, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
+        IOSleep(2);
+    }
+    __atomic_store_n(&gRequestState, ReqIdle, __ATOMIC_RELEASE);
+    IOLockUnlock(gRequestLock);
+    return rc;
+}
+
 // ---- the thread ----
 bool attachIrqs() {
     unsigned poll = 0;
@@ -642,13 +741,17 @@ void remoteThread(void *, wait_result_t) {
         dspStage(DsSurveyed);
         if (gAdspMode >= 2 && dspStart()) dspGlink();
     }
+    codecRails();
     asteroids_wpss_run();  // WpssProbe.cpp: with wifi=2 or more, the WPSS and its GLINK edge; returns at once without it
     stage(StRunning);
     for (;;) {
         bool sends = false;
         for (unsigned i = 0; i < gClientCount; ++i) sends |= gClients[i].count != 0;
+        codecRails();
         const bool pending = asteroids_wpss_pending() != 0;
-        service(waitEvents(pending || sends ? 1000 : 3600u * 1000u) | (pending ? kEvWpss : 0) | (sends ? kEvSend : 0));
+        const uint32_t bits = waitEvents(pending || sends ? 1000 : 3600u * 1000u);
+        service(bits | (pending ? kEvWpss : 0) | (sends ? kEvSend : 0));
+        if (gRequestLock) runShared();
     }
 }
 }  // namespace
@@ -678,14 +781,7 @@ int qmp(const char *message) {
     if (!::waitUntil(1000, [] {return qcom_qmp_step(&gQmp) == QcomQmpOpen;})) {qcom_qmp_abandon(&gQmp); return -60;}
     return 0;
 }
-int voteRails(const char *a, const char *b, uint32_t level_a, uint32_t level_b) {
-    QcomRpmhResource ra, rb;
-    uint32_t ia = 0, ib = 0;
-    if (!gDb || !gDbRead) return -19;
-    if (qcom_cmd_db_find(gDb, kCmdDbSize, a, &ra) || qcom_cmd_db_find(gDb, kCmdDbSize, b, &rb)) return -2;
-    if (qcom_rpmh_level_index(&ra, level_a, &ia) || qcom_rpmh_level_index(&rb, level_b, &ib)) return -22;
-    return voteResources(ra, rb, ia, ib);
-}
+int voteRails(const char *a, const char *b, uint32_t level_a, uint32_t level_b) {return voteLevels(SharedClientWpss, a, b, level_a, level_b);}
 int voteVrm(const char *name, uint32_t mv) {
     QcomRpmhResource r, e;
     if (!gDb || !gDbRead) return -19;
@@ -722,7 +818,9 @@ extern "C" void amethyst_wpss_remote_start(void) {
     unsigned mode = 0;
     PE_parse_boot_argn("wifi", &mode, sizeof mode);
     PE_parse_boot_argn("adsp", &gAdspMode, sizeof gAdspMode);
-    if ((mode < 2 && !gAdspMode) || amethyst_wpss_remote_stats[0]) return;
+    const bool shared = (amethyst_modem_wanted && amethyst_modem_wanted()) || (amethyst_video_wanted && amethyst_video_wanted());
+    if ((mode < 2 && !gAdspMode && !shared) || amethyst_wpss_remote_stats[0]) return;
+    if (shared) {gScmLock = IOLockAlloc(); gRequestLock = gScmLock ? IOLockAlloc() : nullptr;}
     if (gAdspMode >= 2) {
         gClientLock = IOLockAlloc();
         if (!gClientLock) gAdspMode = 1;
@@ -732,6 +830,12 @@ extern "C" void amethyst_wpss_remote_start(void) {
     thread_t thread = nullptr;
     if (kernel_thread_start(remoteThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
     thread_deallocate(thread);
+}
+
+extern "C" int amethyst_codec_rails(void) {
+    int32_t none = 0;
+    if (__atomic_compare_exchange_n(&gCodecRails, &none, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {wake(kEvSend); return 1;}
+    return none;
 }
 
 extern "C" ShengAdspChannel *sheng_adsp_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
@@ -770,4 +874,43 @@ extern "C" int sheng_adsp_send(ShengAdspChannel *c, const void *data, uint32_t l
     IOLockUnlock(gClientLock);
     wake(kEvSend);
     return 0;
+}
+
+// ---- ModemShared.h ----
+extern "C" int amethyst_shared_ready(void) {
+    const int at = amethyst_wpss_remote_stats[0];
+    return at == StRunning && gRequestLock ? 1 : at < 0 && at != -100 ? -1 : 0;
+}
+extern "C" int amethyst_shared_rails(uint32_t client, const char *a, uint32_t level_a, const char *b, uint32_t level_b) {
+    if (!a || client == SharedClientWpss || client >= RAIL_CLIENTS) return -22;
+    SharedRequest r = {}; r.op = SharedOpRails; r.client = client; r.x = a; r.y = b; r.a = level_a; r.b = level_b;
+    return sharedCall(r);
+}
+extern "C" int amethyst_shared_bcm(const char *name, uint32_t value) {
+    if (!name) return -22;
+    SharedRequest r = {}; r.op = SharedOpBcm; r.x = name; r.a = value;
+    return sharedCall(r);
+}
+extern "C" int amethyst_shared_aoss(const char *message) {
+    if (!message) return -22;
+    SharedRequest r = {}; r.op = SharedOpAoss; r.x = message;
+    return sharedCall(r);
+}
+extern "C" int amethyst_shared_smem_alloc(const QcomSmemPartition *part, uint16_t item, uint32_t bytes) {
+    if (!part) return -22;
+    SharedRequest r = {}; r.op = SharedOpSmem; r.part = part; r.a = item; r.b = bytes;
+    return sharedCall(r);
+}
+extern "C" const QcomSmem *amethyst_shared_smem(void) {return amethyst_shared_ready() == 1 ? &gSmem : nullptr;}
+extern "C" void amethyst_shared_ring(uint32_t client, uint32_t signal) {if (amethyst_shared_ready() == 1) ::ring(client, signal);}
+extern "C" void amethyst_shared_doorbell(uint32_t client, uint32_t signal, int on) {
+    if (amethyst_shared_ready() == 1) wr(gIpcc, on ? QCOM_IPCC_RECV_ENABLE : QCOM_IPCC_RECV_DISABLE, qcom_ipcc_id(client, signal));
+}
+extern "C" int amethyst_shared_scm(uint32_t service, uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c, uint64_t d, int64_t *x0,
+                                   uint64_t *x1) {
+    if (amethyst_shared_ready() != 1) return -11;
+    const ScmResult r = scmCall(service, command, arginfo, a, b, c, d);
+    if (x0) *x0 = r.x0;
+    if (x1) *x1 = r.x1;
+    return scmOk(r) ? 0 : -1;
 }

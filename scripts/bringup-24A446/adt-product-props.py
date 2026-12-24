@@ -6,7 +6,8 @@ This writes the profile's string, u32 and bytes tables into /product of a given 
 place, a new one is appended. A table below ["adt"."product"] (haptics, audio) is a child node, created when it is missing. Nothing else
 in the tree changes.
 
-Usage: adt-product-props.py <profile.toml> <in.adt> <out.adt> [--only name,name]
+Usage: adt-product-props.py <profile.toml> <in.adt> <out.adt> [--only name,name] [--chosen name=u32 ...]
+--chosen also sets a u32 property of /chosen (a driver switch, e.g. amethyst-wifi-opts=2).
 """
 import argparse
 import struct
@@ -84,6 +85,7 @@ def main():
     ap.add_argument('adt_in', type=Path)
     ap.add_argument('adt_out', type=Path)
     ap.add_argument('--only', help='comma-separated property names to set (default: every property of the tables)')
+    ap.add_argument('--chosen', action='append', default=[], metavar='NAME=U32', help='set a u32 property of /chosen')
     args = ap.parse_args()
     table = tomllib.loads(args.profile.read_text())['adt']['product']
     wanted = set(args.only.split(',')) if args.only else None
@@ -111,6 +113,11 @@ def main():
             product[1].append(child)
             print(f'add     /product/{name}')
         set_props(child[0], data, name + '/')
+    if args.chosen:
+        chosen = next((c for c in tree[1] if node_name(c) == 'chosen'), None)
+        if chosen is None:
+            raise SystemExit('no /chosen node')
+        set_props(chosen[0], {name: encode('u32', value) for name, _, value in (item.partition('=') for item in args.chosen)}, '/chosen/')
     out = serialize(tree)
     if serialize(parse(blob)[0]) != blob:
         raise SystemExit('round trip of the input tree differs: refusing to write')

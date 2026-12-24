@@ -382,14 +382,20 @@ paths = [
   "package/*Metal*",
   "scripts/shader_tools.py",
   "scripts/*asteroids*",
+  "package/video/*",
+  "drivers/QcomIris/*",
+  "scripts/*video*",
+  "patches/gpu-board/*",
 ]
 inputs = [
   "Adreno 810 (chip 44010000, gen80300): gen80300_sqe.fw and gen80300_gmu.bin match UniXNU-asteroids; gen80300_zap.mbn is the OEM-signed amethyst copy.",
   "GMU_Pool reserved by firmware.",
+  "Video decoder: UniXNU QcomIris aff7b7f with marble's VPU2 changes (99942eb), GPL-2.0-only; Linux v7.3.3 iris files are fetched and checked by hash. Firmware vpu20_2v.mbn from the phone's own ROM, not stored here.",
 ]
 configuration = [
   "sheng-gpu-power=19 sheng-gpu-addon=1 sheng-gpu-irq=0 sheng-fb-gpu=1 sheng-vsync=120.",
   "GPU add-on (Metal plugin + Turnip) and owner trust bundle built by the gpu-addon branch CI.",
+  "AMETHYST_VIDEO=1 at build time links the video decoder; /chosen amethyst-video=1..8 (or avid=N) runs it in steps, off without it. Host-tested only.",
 ]
 procedure = [
   "Build the add-on on the gpu-addon branch, pack with pack-log.py --gpu-power 19 --gpu-addon <addon> --owner-trust <bundle> --fb-gpu, boot.",
@@ -436,6 +442,9 @@ status = "planned"
 components = []
 paths = [
   "package/BluetoothFirmware.*",
+  "package/bluetooth/*",
+  "drivers/QcaBluetooth/*",
+  "scripts/*bluetooth*",
   "package/touch/AmethystWifiProbe.cpp",
   "package/touch/WpssGlinkVersion.h",
   "package/touch/WpssIpcrtrOpen.h",
@@ -454,16 +463,22 @@ paths = [
   "package/MhiBoot*",
   "scripts/*wifi*",
   "scripts/*mhi*",
+  "scripts/adt-chosen-u32.py",
 ]
 inputs = [
-  "WCN6750 WPSS on the APPS-WPSS GLINK-SMEM edge (SMEM 478/479/480, IPCC 0x18:0); Xiaomi qca6750 WPSS firmware. Bluetooth is out of scope.",
+  "WCN6750 WPSS on the APPS-WPSS GLINK-SMEM edge (SMEM 478/479/480, IPCC 0x18:0); Xiaomi qca6750 WPSS firmware.",
+  "Bluetooth: rootstockos/UniXNU-asteroids a3683b0 drivers/QcaBluetooth and package/BluetoothProbe.cpp (same SoC and WCN6750), Linux v6.18.60 btqca.c.",
+  "TKIP group key and the en0 packet taps: TheTechGuy69's w5-safari work (e3d4667, 77cd8ce), ported; group IV layout from Linux ath12k wifi7/hal_qcn9274.c.",
 ]
 configuration = [
   "No network component is selected.",
+  "bt=1..5 (off without it) runs package/bluetooth in stages behind a settled Wi-Fi: 1 reads and logs, 2 UART loopback, 3 chip version, 4 firmware, 5 transport for bluetoothd. Host-tested only (scripts/test-bluetooth.py).",
   "amethyst-wifi=3 keeps VERSION/ACK only; amethyst-wifi=4 opts into one IPCRTR OPEN/ACK probe.",
   "amethyst-wifi=7 adds one RX_INTENT_REQ grant (a 1,024-byte intent then RX_INTENT_REQ_ACK) to the mode 6 receive checkpoint; mode 6 is unchanged.",
   "amethyst-wifi=9 runs QRTR name-service discovery on the open IPCRTR channel for up to 10 s: Sheng QcomQrtr (vendored unchanged, node 1) over a GLINK pump with a remote intent table, TX_DATA, RX_DONE, intent requests and READ_NOTIF.",
   "amethyst-wifi=10 adds the WLFW QMI client of Linux ath11k for WCN6750 (fixed firmware memory, hybrid bus): IND_REGISTER, HOST_CAP, CAP, DEVICE_INFO, then BDF_DOWNLOAD of addon regdb.bin (type 4, a refusal is ignored like ath11k) and the board file (cnss names: bdwlan.elf for board 0xff, bdwlan.e%02x below, bdwlan.e%03x above, then BIN fallbacks), then waits for FW_READY/FW_INIT_DONE. It stops before WLAN_CFG/WLAN_MODE.",
+  "/chosen amethyst-bt=N does the same as bt=N; the boot argument wins.",
+  "/chosen amethyst-wifi-opts (u32, off without it): 1 whole scan elements, 2 TKIP group key. Host-tested only.",
 ]
 procedure = [
   "Boot WPSS from the firmware addon, negotiate GLINK v1, then in mode 4 acknowledge the peer's IPCRTR OPEN and wait for acknowledgment of the host's OPEN.",
@@ -499,12 +514,14 @@ paths = [
   "package/*Qmi*",
   "scripts/*modem*",
   "scripts/*qmi*",
+  "package/modem/*",
 ]
 inputs = [
   "The device has a modem; firmware, EFS/NV and QRTR/QMI interfaces are not inventoried.",
 ]
 configuration = [
   "No cellular component is selected.",
+  "Only the shared rail owner is built (ModemShared.h, ModemCore.c); ModemOff.c stands in for the modem driver, which is not in this tree.",
 ]
 procedure = [
   "Inventory the modem firmware and the remoteproc/QRTR path on Android.",
@@ -552,10 +569,10 @@ inputs = [
   "Vibration motor: one part on QUPv3 SE7 (wrapper 1 SE0, 0x880000, gpio32/33), reset gpio125, interrupt gpio124 (stock dtbo amethyst-haptics.dtsi): Awinic AW8697 or AW86927 at 0x5A, or SI SIH6887 at 0x6B. Its waveform library is the phone's /vendor/firmware/aw8697_haptic.bin, which must be in the GPU add-on (addon-trustcache.py addfiles).",
 ]
 configuration = [
-  "amethyst-audio bits: 1 publishes the NativeIOA2Audio endpoints (silent alone), 2 plays the Speaker through the DSP and amplifiers (needs adsp=2), 4 plays a 750 Hz tone at boot. 0 or absent: nothing runs.",
+  "amethyst-audio bits: 1 publishes the NativeIOA2Audio endpoints (silent alone), 2 plays the Speaker through the DSP and amplifiers (needs adsp=2), 4 plays a 750 Hz tone at boot, 8 (with 2) adds the bottom microphone as HPMic (AmethystMic.c, host-tested only), 16 (with 2) the software speaker limiter (AmethystGuard.c, guessed constants). 0 or absent: nothing runs.",
   "amethyst-haptics: 1 offers the Actuator endpoint to NativeIOA2Audio (so amethyst-audio must publish: any of 1, 3, 7), 3 also plays two 600 ms vibrations at the stock full level and three clicks once the motor is up, and again 60 s after boot (package/audio/AmethystHapticsProbe.cpp).",
   "amethyst-audio-rate sets the port rate: 96000 by default with FS19xx parts, 48000 otherwise.",
-  "amethyst-audio-bus picks the port (0: I2S 2 x 32 bits on data line 0 for AW882xx parts, TDM 4 x 16-bit slots for FS19xx parts); amethyst-audio-atten (default 6 dB), amethyst-audio-fs-vol, amethyst-audio-lag, amethyst-audio-prm, amethyst-audio-pa, amethyst-audio-tone-ms and -tone-atten tune it (package/audio/AmethystAudioProbe.cpp).",
+  "amethyst-audio-bus picks the port (0: I2S 2 x 32 bits on data line 0 for AW882xx parts, TDM 4 x 16-bit slots for FS19xx parts); amethyst-audio-atten (default and least 6 dB), amethyst-audio-fs-vol (default and most 249, stock's speaker volume), amethyst-audio-lag, amethyst-audio-prm, amethyst-audio-pa, amethyst-audio-tone-ms and -tone-atten tune it (package/audio/AmethystAudioProbe.cpp).",
 ]
 procedure = [
   "Boot with adsp=2 amethyst-audio=7 and read the [adsp], [audio], [amps] and [audio-ioa2] rows: stage 60 is serving, amps= the parts found, [amps] family << 16 | id per part, [audio-ioa2] pub=1 when the endpoints are published.",
@@ -577,13 +594,14 @@ findings = [
   "The haptics bus follows the stock drivers' I2C policy: each transfer tried twice 2 ms apart (aw_haptic.h AW_I2C_RETRIES), the part's id read up to 5 times after the reset pulse (awinic_parse_chipid, sih688x_probe), since the amplifiers on this board NACK their first transfers after reset.",
   "The three motor drivers share one library (aw8697_haptic.bin: checksum, RAM base, image) and one effect numbering: vib_effect_id_boundary is 10 on every node, and a timed or constant vibration loops wave 11 in RAM loop mode with the boost bypassed (aw8697_haptic_play_effect_seq, aw86927_haptic_play_effect_seq, si_haptic haptic.c). AmethystHaptics.c plays iOS's Actuator envelope that way, its gain (0..0x80 on all three parts) following the envelope.",
   "drivers/NativeIOA2Audio/.gitignore keeps build/, the output of the vendored driver's scripts/run_host_tests.sh, out of the tree.",
+  "Stock's FS1945 speaker protection is a FourSemi module inside the ADSP firmware (fs_algo_* and CAPI_PARAM_FSADSP_* strings in adsp.b36), fed by V/I feedback on TDM-LPAIF_WSA-TX-PRIMARY (resourcemanager_volcano_mtp.xml: 4 channels, 96 kHz, 16-bit) and the speakers' calibrated Re25. This driver runs neither; AmethystGuard.c only reacts to the parts' own fault bits.",
   "Not run on hardware: the senary port settings, the amplifier start sequences and the D94 bindings are checked on the host only.",
 ]
 completion = [
   "Each declared route carries the selected audio format through playback or capture and handles start/stop correctly.",
 ]
 limits = [
-  "Untested on the phone. Speaker only: no earpiece (Receiver), microphone or headphone route.",
+  "No earpiece (Receiver) or headphone route. The microphone, the fault guard and the limiter are host-tested only.",
   "AW882xx parts run without the vendor's tuning container.",
   "Haptics: one long wave with a gain envelope, and on the AW86927 the stock click (wave 1) at a sharp start; no other short effects, no RTP streaming. The AW8697 and SIH6887 have no f0 calibration and no battery-voltage gain compensation.",
 ]
@@ -621,9 +639,11 @@ paths = [
   "package/*Battmgr*",
   "package/*Power*",
   "package/*PlatformPower*",
+  "package/AmethystThermal*",
   "package/QcomQmp*",
   "package/QcomRpmh*",
   "package/QcomScm.h",
+  "scripts/*thermal*",
   "scripts/*power*",
   "scripts/*battery*",
   "scripts/*pmgr*",
@@ -639,6 +659,7 @@ procedure = [
 ]
 findings = [
   "The D94 bring-up includes GPU and CPU power probes; sustained thermal/clock behavior remains unqualified.",
+  "package/AmethystThermal.cpp reads both TSENS controllers through read-only mappings and publishes limits that only lower the CPU and GPU maximum; host-tested (scripts/test-amethyst-thermal.py), not run on the phone.",
   "The guarded ApplePMGR provider only publishes what AMFI needs; unimplemented power operations panic rather than touch unqualified registers.",
   "watchdogd traps without a backend, so the Data seed disables it.",
   "GPU power-up (CX GDSC, SMMU vote clock, GMU votes) runs from GpuPowerProbe modes 1-19; scripts/log/check-gpu-power.c covers the GMU pool round trip on the host.",
@@ -752,12 +773,15 @@ paths = [
   "scripts/log/.gitignore",
   "scripts/log/BoardClasses.h",
   "scripts/log/analyze-*.py",
+  "package/usb/*",
+  "scripts/*usb*",
 ]
 inputs = [
   "LineageOS Recovery with adb; the last 32 MiB of the unixnu partition as the log window.",
 ]
 configuration = [
   "sheng-log=1 (test images) writes the message buffer and periodic snapshot slots to the log window.",
+  "usb=N or /chosen amethyst-usb=N (off without it): the kernel log as a USB serial device, in steps (package/usb/UsbHw.h). Host-tested only.",
 ]
 procedure = [
   "Boot the image, reboot to recovery, run python3 scripts/log/pull-log.py --out <dir> --serial <serial>, read latest.txt, slots.txt and msgbuf.txt.",

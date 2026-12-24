@@ -81,6 +81,11 @@ static int join(struct wpa_supplicant *supplicant, const struct nw_control_view 
     if (result) goto fail;
     os_snprintf(text, sizeof(text), "SET_NETWORK %d proto RSN", id);
     if (command(supplicant, text, 0)) goto fail;
+    /* our own traffic is CCMP only; TKIP only as a mixed network's group cipher (the module refuses it unless allowed). */
+    os_snprintf(text, sizeof(text), "SET_NETWORK %d pairwise CCMP", id);
+    if (command(supplicant, text, 0)) goto fail;
+    os_snprintf(text, sizeof(text), "SET_NETWORK %d group %s", id, (supplicant->drv_enc & WPA_DRIVER_CAPA_ENC_TKIP) ? "CCMP TKIP" : "CCMP");
+    if (command(supplicant, text, 0)) goto fail;
     os_snprintf(text, sizeof(text), "SET_NETWORK %d ieee80211w 1", id);
     if (command(supplicant, text, 0)) goto fail;
   }

@@ -8,6 +8,7 @@
 #include "cfg80211/trace.h"
 #include "nw_control_endpoint.h"
 #include "nw_cfg80211_control.h"
+#include "nw_abi.h"   /* nw_wifi_options */
 
 static struct net_device *primary;
 static struct nw_cfg80211_observer observer;
@@ -55,6 +56,12 @@ static const u8 *span(const struct nw_control_view *view, unsigned attribute, si
 static bool cipher_supported(struct wiphy *wiphy, u32 cipher) {
   for (int i = 0; i < wiphy->n_cipher_suites; i++) if (wiphy->cipher_suites[i] == cipher) return true;
   return false;
+}
+/* TKIP only as a group cipher, only with NW_WIFI_OPT_TKIP_GROUP; WEP never (the supplicant offers neither). */
+static bool cipher_allowed(struct wiphy *wiphy, u32 cipher, bool pairwise) {
+  if (cipher == WLAN_CIPHER_SUITE_WEP40 || cipher == WLAN_CIPHER_SUITE_WEP104) return false;
+  if (cipher == WLAN_CIPHER_SUITE_TKIP && (pairwise || !(nw_wifi_options & NW_WIFI_OPT_TKIP_GROUP))) return false;
+  return cipher_supported(wiphy, cipher);
 }
 static int scan(struct cfg80211_registered_device *rdev, const struct nw_control_view *view) {
   struct wiphy *wiphy = &rdev->wiphy;
@@ -184,9 +191,10 @@ static int associate(struct cfg80211_registered_device *rdev, const struct nw_co
       nw_control_get_u32(request, NW_CONTROL_ATTR_GROUP_CIPHER, &group) ||
       nw_control_get_u32(request, NW_CONTROL_ATTR_AKM, &akm) ||
       nw_control_get_u32(request, NW_CONTROL_ATTR_MFP, &mfp) || mfp > 1) return -EINVAL;
-  if ((pairwise && !cipher_supported(&rdev->wiphy, pairwise)) ||
-      (group && !cipher_supported(&rdev->wiphy, group)) ||
+  if ((pairwise && !cipher_allowed(&rdev->wiphy, pairwise, true)) ||
+      (group && !cipher_allowed(&rdev->wiphy, group, false)) ||
       (akm && akm != WLAN_AKM_SUITE_PSK && akm != WLAN_AKM_SUITE_PSK_SHA256)) return -EOPNOTSUPP;
+  if (group == WLAN_CIPHER_SUITE_TKIP && pairwise != WLAN_CIPHER_SUITE_CCMP) return -EOPNOTSUPP;
   struct cfg80211_assoc_request assoc_request = { .link_id = -1, .use_mfp = mfp };
   assoc_request.bss = find_bss(rdev, request);
   if (!assoc_request.bss) return -ENOENT;
@@ -223,12 +231,14 @@ static int set_key_request(struct cfg80211_registered_device *rdev, const struct
   if (pairwise && (!address || !is_valid_ether_addr(address))) return -EINVAL;
   if (!cfg80211_valid_key_idx(rdev, index, pairwise)) return -EINVAL;
   if (flags & NW_CONTROL_KEY_DELETE) return rdev->ops->del_key ? rdev_del_key(rdev, primary, -1, index, pairwise, address) : -EOPNOTSUPP;
-  if (!rdev->ops->add_key || !cipher_supported(&rdev->wiphy, cipher)) return -EOPNOTSUPP;
+  if (!rdev->ops->add_key || !cipher_allowed(&rdev->wiphy, cipher, pairwise)) return -EOPNOTSUPP;
   size_t key_length, sequence_length;
   struct key_params key = { .cipher = cipher, .mode = NL80211_KEY_RX_TX };
   key.key = (void *)nw_control_get(request, NW_CONTROL_ATTR_KEY, &key_length);
   key.seq = (void *)nw_control_get(request, NW_CONTROL_ATTR_KEY_SEQUENCE, &sequence_length);
   if (!key.key || key_length > 32 || sequence_length > 16) return -EINVAL;
+  /* A TKIP key only ever receives: a group index, the key and both Michael keys, and never the default transmit key. */
+  if (cipher == WLAN_CIPHER_SUITE_TKIP && (key_length != WLAN_KEY_LEN_TKIP || index < 1 || index > 3 || flags)) return -EINVAL;
   key.key_len = key_length; key.seq_len = sequence_length;
   int result = cfg80211_validate_key_settings(rdev, &key, index, pairwise, address);
   if (!result) result = rdev_add_key(rdev, primary, -1, index, pairwise, address, &key);
@@ -263,7 +273,10 @@ static int request_locked(struct cfg80211_registered_device *rdev, const struct 
     }
     u8 ciphers[128]; unsigned count = rdev->wiphy.n_cipher_suites;
     if (count > sizeof(ciphers) / 4) return NW_CONTROL_UNSUPPORTED;
-    for (unsigned i = 0; i < count; i++) put_unaligned_le32(rdev->wiphy.cipher_suites[i], ciphers + i * 4);
+    unsigned listed = 0;   /* only ciphers a key may use (no WEP; TKIP only with NW_WIFI_OPT_TKIP_GROUP) */
+    for (unsigned i = 0; i < count; i++)
+      if (cipher_allowed(&rdev->wiphy, rdev->wiphy.cipher_suites[i], false)) put_unaligned_le32(rdev->wiphy.cipher_suites[i], ciphers + listed++ * 4);
+    count = listed;
     if (nw_control_put(reply, NW_CONTROL_ATTR_MAC, primary->dev_addr, ETH_ALEN) ||
         nw_control_put(reply, NW_CONTROL_ATTR_CIPHERS, ciphers, count * 4) ||
         nw_control_put_u32(reply, NW_CONTROL_ATTR_MAX_SCAN_SSIDS, rdev->wiphy.max_scan_ssids) ||

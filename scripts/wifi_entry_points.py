@@ -8,5 +8,5 @@ KEEP = {'_nw_wifi_start', '_nw_wifi_step', '_nw_wifi_stop', '_nw_wifi_stats', '_
         '_nw_wifi_irq_mode', '_nw_wifi_irq_pending', '_nw_wifi_wait_ms', '_nw_wifi_poll'}
 KEEP.update({'_nw_wifi_control_transport_set', '_nw_wifi_control_attach', '_nw_wifi_control_detach',
              '_nw_wifi_control_receive', '_nw_wifi_control_writable', '_nw_wifi_control_stats_get'})
-KEEP.update({'_nw_wifi_set_platform', '_nw_wifi_qrtr_rx', '_nw_wifi_qrtr_down', '_nw_wifi_qrtr_up', '_nw_wifi_debug_mask', '_nw_wifi_cpr_mv', '_nw_wifi_wmi_mem', '_nw_wifi_idle_ps', '_nw_wifi_self_scan', '_nw_fw_diag_dump', '_nw_wifi_irq_vectors', '_nw_wifi_irq_backstop',
+KEEP.update({'_nw_wifi_set_platform', '_nw_wifi_qrtr_rx', '_nw_wifi_qrtr_down', '_nw_wifi_qrtr_up', '_nw_wifi_debug_mask', '_nw_wifi_cpr_mv', '_nw_wifi_wmi_mem', '_nw_wifi_idle_ps', '_nw_wifi_self_scan', '_nw_wifi_options', '_nw_fw_diag_dump', '_nw_wifi_irq_vectors', '_nw_wifi_irq_backstop',
              '_nw_wifi_ring_sample', '_nw_wifi_ring_state', '_nw_wifi_remote_dump', '_nw_wifi_peer_state', '_nw_wifi_quiesce', '_nw_wifi_ddr_ranges'})

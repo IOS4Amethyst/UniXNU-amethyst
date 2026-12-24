@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include "lx_plat.h"
 #include "../src/nw_cfg80211_control.c"
+volatile unsigned nw_wifi_options;   /* (defined by nw_wifi.c in the module) */
 
 static u64 ticks;
 static unsigned allocations, frees, opens, stops, auths, assocs, keys, ports, eapols, observed;
@@ -86,7 +87,12 @@ int cfg80211_scan(struct cfg80211_registered_device *device) {
 }
 static int add_key(struct wiphy *wiphy, struct net_device *dev, int link, u8 index, bool pairwise,
   const u8 *address, struct key_params *key) {
-  locked(); assert(wiphy == &rdev->wiphy && dev == primary && link == -1 && index == 0 && pairwise);
+  locked(); assert(wiphy == &rdev->wiphy && dev == primary && link == -1);
+  if (!pairwise) {   /* only a 32-byte TKIP group key (index 1-3) with NW_WIFI_OPT_TKIP_GROUP reaches the radio */
+    assert((nw_wifi_options & NW_WIFI_OPT_TKIP_GROUP) && index >= 1 && index <= 3 && !address);
+    assert(key->cipher == WLAN_CIPHER_SUITE_TKIP && key->key_len == 32); keys++; return 0;
+  }
+  assert(index == 0);
   assert(ether_addr_equal(address, ap) && key->cipher == WLAN_CIPHER_SUITE_CCMP && key->key_len == 16); keys++; return 0;
 }
 static int change_station(struct wiphy *wiphy, struct net_device *dev, const u8 *address, struct station_parameters *parameters) {
@@ -130,7 +136,7 @@ int main(void) {
   lx_plat = &platform; lx_root_init();
   rdev = calloc(1, sizeof(*rdev)); assert(rdev); rdev->ops = &operations;
   mutex_init(&rdev->wiphy.mtx); INIT_LIST_HEAD(&rdev->bss_list);
-  static const u32 ciphers[] = {WLAN_CIPHER_SUITE_CCMP, WLAN_CIPHER_SUITE_AES_CMAC};
+  static const u32 ciphers[] = {WLAN_CIPHER_SUITE_CCMP, WLAN_CIPHER_SUITE_AES_CMAC, WLAN_CIPHER_SUITE_TKIP, WLAN_CIPHER_SUITE_WEP40, WLAN_CIPHER_SUITE_WEP104};
   rdev->wiphy.cipher_suites = ciphers; rdev->wiphy.n_cipher_suites = ARRAY_SIZE(ciphers);
   rdev->wiphy.max_scan_ssids = 16; rdev->wiphy.max_scan_ie_len = 2048; rdev->wiphy.signal_type = CFG80211_SIGNAL_TYPE_MBM;
   struct ieee80211_channel channel = { .band = NL80211_BAND_5GHZ, .center_freq = 5180 };
@@ -153,6 +159,15 @@ int main(void) {
   nl80211_notify_iface(rdev, &wdev, NL80211_CMD_NEW_INTERFACE);
   assert(!nw_wifi_control_attach(&socket_owner)); begin(NW_CONTROL_INFO); assert(exchange() == NW_CONTROL_OK && opens == 1);
   assert(registrations == 1);
+  { /* the listed ciphers are the ones a key may use: no WEP, TKIP only with NW_WIFI_OPT_TKIP_GROUP */
+    struct nw_control_view info; size_t n; assert(!nw_control_decode(last_reply, reply_length, &info));
+    const u8 *list = nw_control_get(&info, NW_CONTROL_ATTR_CIPHERS, &n);
+    assert(list && n == 8 && get_unaligned_le32(list) == WLAN_CIPHER_SUITE_CCMP && get_unaligned_le32(list + 4) == WLAN_CIPHER_SUITE_AES_CMAC);
+    nw_wifi_options = NW_WIFI_OPT_TKIP_GROUP; begin(NW_CONTROL_INFO); assert(exchange() == NW_CONTROL_OK);
+    assert(!nw_control_decode(last_reply, reply_length, &info)); list = nw_control_get(&info, NW_CONTROL_ATTR_CIPHERS, &n);
+    assert(list && n == 12 && get_unaligned_le32(list + 8) == WLAN_CIPHER_SUITE_TKIP);
+    nw_wifi_options = 0;
+  }
   begin(NW_CONTROL_GET_CHANNELS); assert(exchange() == NW_CONTROL_OK);
   struct nw_control_view channels; size_t channel_length;
   assert(!nw_control_decode(last_reply, reply_length, &channels));
@@ -177,6 +192,45 @@ int main(void) {
   nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, NW_CONTROL_KEY_PAIRWISE); nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_CCMP);
   nw_control_put(&request, NW_CONTROL_ATTR_BSSID, ap, ETH_ALEN); nw_control_put(&request, NW_CONTROL_ATTR_KEY, key, 15);
   assert(exchange() == NW_CONTROL_INVALID && keys == 1);
+  { /* a TKIP group key only with NW_WIFI_OPT_TKIP_GROUP; a TKIP pairwise key and WEP never; a TKIP group association refused when off */
+    u8 tkip[32] = {7};
+    begin(NW_CONTROL_SET_KEY); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_INDEX, 1); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, 0);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put(&request, NW_CONTROL_ATTR_KEY, tkip, sizeof(tkip));
+    assert(exchange() != NW_CONTROL_OK && keys == 1);
+    begin(NW_CONTROL_ASSOCIATE); bss_attributes(); nw_control_put_u32(&request, NW_CONTROL_ATTR_PAIRWISE_CIPHER, WLAN_CIPHER_SUITE_CCMP);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_GROUP_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put_u32(&request, NW_CONTROL_ATTR_AKM, WLAN_AKM_SUITE_PSK);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_MFP, 0); assert(exchange() != NW_CONTROL_OK && assocs == 1);
+    nw_wifi_options = NW_WIFI_OPT_TKIP_GROUP;
+    begin(NW_CONTROL_ASSOCIATE); bss_attributes(); nw_control_put_u32(&request, NW_CONTROL_ATTR_PAIRWISE_CIPHER, WLAN_CIPHER_SUITE_TKIP);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_GROUP_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put_u32(&request, NW_CONTROL_ATTR_AKM, WLAN_AKM_SUITE_PSK);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_MFP, 0); assert(exchange() != NW_CONTROL_OK && assocs == 1);   /* TKIP pairwise: never */
+    begin(NW_CONTROL_SET_KEY); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_INDEX, 1); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, 0);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put(&request, NW_CONTROL_ATTR_KEY, tkip, sizeof(tkip));
+    assert(exchange() == NW_CONTROL_OK && keys == 2);   /* group TKIP: allowed */
+    begin(NW_CONTROL_SET_KEY); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_INDEX, 2); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, 0);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put(&request, NW_CONTROL_ATTR_KEY, tkip, sizeof(tkip));
+    assert(exchange() == NW_CONTROL_OK && keys == 3);   /* group rekey (next index) */
+    begin(NW_CONTROL_SET_KEY); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_INDEX, 0); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, NW_CONTROL_KEY_PAIRWISE);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put(&request, NW_CONTROL_ATTR_BSSID, ap, ETH_ALEN);
+    nw_control_put(&request, NW_CONTROL_ATTR_KEY, tkip, sizeof(tkip)); assert(exchange() != NW_CONTROL_OK && keys == 3);   /* TKIP pairwise key: never */
+    begin(NW_CONTROL_SET_KEY); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_INDEX, 1); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, 0);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_WEP40); nw_control_put(&request, NW_CONTROL_ATTR_KEY, tkip, 5);
+    assert(exchange() != NW_CONTROL_OK && keys == 3);   /* WEP: never */
+    begin(NW_CONTROL_SET_KEY); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_INDEX, 1); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, 0);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_WEP104); nw_control_put(&request, NW_CONTROL_ATTR_KEY, tkip, 13);
+    assert(exchange() != NW_CONTROL_OK && keys == 3);   /* WEP-104: never */
+    /* Malformed TKIP group keys: too short, index 0, asked for as the default transmit key; and a TKIP group beside no CCMP pairwise. */
+    static const struct { unsigned index, flags, length; } bad[] = {{1, 0, 16}, {0, 0, 32}, {1, NW_CONTROL_KEY_DEFAULT_TX, 32}, {5, 0, 32}};
+    for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
+      begin(NW_CONTROL_SET_KEY); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_INDEX, bad[i].index); nw_control_put_u32(&request, NW_CONTROL_ATTR_KEY_FLAGS, bad[i].flags);
+      nw_control_put_u32(&request, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put(&request, NW_CONTROL_ATTR_KEY, tkip, bad[i].length);
+      assert(exchange() != NW_CONTROL_OK && keys == 3);
+    }
+    begin(NW_CONTROL_ASSOCIATE); bss_attributes(); nw_control_put_u32(&request, NW_CONTROL_ATTR_PAIRWISE_CIPHER, 0);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_GROUP_CIPHER, WLAN_CIPHER_SUITE_TKIP); nw_control_put_u32(&request, NW_CONTROL_ATTR_AKM, WLAN_AKM_SUITE_PSK);
+    nw_control_put_u32(&request, NW_CONTROL_ATTR_MFP, 0); assert(exchange() != NW_CONTROL_OK && assocs == 1);
+    nw_wifi_options = 0;
+  }
   begin(NW_CONTROL_SET_PORT); nw_control_put_u32(&request, NW_CONTROL_ATTR_AUTHORIZED, 1); assert(exchange() == NW_CONTROL_OK && ports == 1);
   begin(NW_CONTROL_TX_EAPOL); nw_control_put(&request, NW_CONTROL_ATTR_BSSID, ap, ETH_ALEN);
   nw_control_put(&request, NW_CONTROL_ATTR_EAPOL, "\2\3\0\0", 4); nw_control_put_u32(&request, NW_CONTROL_ATTR_ETHERTYPE, ETH_P_PAE);

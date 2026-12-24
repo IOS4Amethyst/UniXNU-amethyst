@@ -18,6 +18,7 @@ struct sheng_driver {
   unsigned references;
   unsigned join_frequency;
   int closing, failed, drain_scheduled;
+  int countermeasures;   /* two Michael failures within a minute: no TKIP group cipher for 60 s */
 };
 static void sheng_drain(void *context, void *unused);
 static void sheng_read(int fd, void *context, void *unused);
@@ -212,6 +213,9 @@ static int sheng_associate(void *priv, struct wpa_driver_associate_params *param
   u32 pairwise = parameters->pairwise_suite == WPA_CIPHER_NONE ? 0 : wpa_cipher_to_suite(WPA_PROTO_RSN, parameters->pairwise_suite);
   u32 group = parameters->group_suite == WPA_CIPHER_NONE ? 0 : wpa_cipher_to_suite(WPA_PROTO_RSN, parameters->group_suite);
   u32 akm = wpa_akm_to_suite(parameters->key_mgmt_suite);
+  if (driver->countermeasures && group == RSN_CIPHER_SUITE_TKIP) {
+    wpa_printf(MSG_WARNING, "sheng: TKIP countermeasures are active: association refused"); return -1;
+  }
   if (sheng_begin(driver, &b, bytes, sizeof(bytes), NW_CONTROL_ASSOCIATE)) return -1;
   if (nw_control_put(&b, NW_CONTROL_ATTR_BSSID, parameters->bssid, ETH_ALEN) ||
       nw_control_put(&b, NW_CONTROL_ATTR_SSID, parameters->ssid, parameters->ssid_len) ||
@@ -224,6 +228,11 @@ static int sheng_associate(void *priv, struct wpa_driver_associate_params *param
       (parameters->prev_bssid && nw_control_put(&b, NW_CONTROL_ATTR_PREVIOUS_BSSID, parameters->prev_bssid, ETH_ALEN)))
     return sheng_invalid(&b);
   return sheng_rpc(driver, &b, &reply);
+}
+static int sheng_countermeasures(void *priv, int enabled)
+{
+  ((struct sheng_driver *)priv)->countermeasures = enabled;
+  return 0;
 }
 static int sheng_deauthenticate(void *priv, const u8 *address, u16 reason)
 {
@@ -244,6 +253,7 @@ static int sheng_set_key(void *priv, struct wpa_driver_set_key_params *parameter
   switch (parameters->alg) {
   case WPA_ALG_NONE: flags |= NW_CONTROL_KEY_DELETE; break;
   case WPA_ALG_CCMP: cipher = RSN_CIPHER_SUITE_CCMP; break;
+  case WPA_ALG_TKIP: cipher = RSN_CIPHER_SUITE_TKIP; break;   /* group key only (checked below) */
   case WPA_ALG_GCMP: cipher = RSN_CIPHER_SUITE_GCMP; break;
   case WPA_ALG_GCMP_256: cipher = RSN_CIPHER_SUITE_GCMP_256; break;
   case WPA_ALG_CCMP_256: cipher = RSN_CIPHER_SUITE_CCMP_256; break;
@@ -255,6 +265,7 @@ static int sheng_set_key(void *priv, struct wpa_driver_set_key_params *parameter
   }
   if ((parameters->key_flag & KEY_FLAG_PAIRWISE) ||
       (parameters->addr && !is_broadcast_ether_addr(parameters->addr))) flags |= NW_CONTROL_KEY_PAIRWISE;
+  if (cipher == RSN_CIPHER_SUITE_TKIP && ((flags & NW_CONTROL_KEY_PAIRWISE) || parameters->set_tx || parameters->key_len != 32)) return -1;
   if (parameters->set_tx) flags |= parameters->key_idx >= 4 ? NW_CONTROL_KEY_DEFAULT_MGMT : NW_CONTROL_KEY_DEFAULT_TX;
   if (sheng_begin(driver, &b, bytes, sizeof(bytes), NW_CONTROL_SET_KEY)) return -1;
   if (nw_control_put_u32(&b, NW_CONTROL_ATTR_CIPHER, cipher) ||
@@ -491,6 +502,7 @@ static void *sheng_init(void *context, const char *ifname)
   for (size_t i = 0; i < cipher_length; i += 4) {
     switch (WPA_GET_LE32(ciphers + i)) {
     case RSN_CIPHER_SUITE_CCMP: driver->capability.enc |= WPA_DRIVER_CAPA_ENC_CCMP; break;
+    case RSN_CIPHER_SUITE_TKIP: driver->capability.enc |= WPA_DRIVER_CAPA_ENC_TKIP; break;   /* listed only when the board allows it */
     case RSN_CIPHER_SUITE_GCMP: driver->capability.enc |= WPA_DRIVER_CAPA_ENC_GCMP; break;
     case RSN_CIPHER_SUITE_GCMP_256: driver->capability.enc |= WPA_DRIVER_CAPA_ENC_GCMP_256; break;
     case RSN_CIPHER_SUITE_CCMP_256: driver->capability.enc |= WPA_DRIVER_CAPA_ENC_CCMP_256; break;
@@ -516,6 +528,6 @@ const struct wpa_driver_ops wpa_driver_sheng_ops = {
   .authenticate = sheng_authenticate, .associate = sheng_associate,
   .deauthenticate = sheng_deauthenticate, .set_key = sheng_set_key,
   .set_supp_port = sheng_port, .set_operstate = sheng_operstate,
-  .tx_control_port = sheng_eapol,
+  .tx_control_port = sheng_eapol, .set_countermeasures = sheng_countermeasures,
   .send_mlme = sheng_send_mlme, .send_action = sheng_send_action
 };

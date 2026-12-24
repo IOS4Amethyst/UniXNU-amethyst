@@ -18,6 +18,7 @@ int lx_register_ath11k_ahb_driver(void);
 void lx_unregister_ath11k_ahb_driver(void);
 
 struct nw_wifi_stats nw_wifi_stats;
+volatile unsigned nw_wifi_options;   /* (nw_abi.h) */
 static struct ieee80211_hw *g_hw;
 void nw_wifi_hw_ready(struct ieee80211_hw *hw) { g_hw = hw; }
 int lx_init_cfg80211_init(void);

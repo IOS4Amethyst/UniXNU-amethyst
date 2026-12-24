@@ -9,6 +9,7 @@ void nw_sheng_wireless_event(void *, const struct nw_control_view *);
 static unsigned received;
 static enum wpa_event_type expected;
 static u8 message[512];
+static int unicast;
 static size_t length;
 void wpa_supplicant_event(void *context, enum wpa_event_type type, union wpa_event_data *event) {
   assert(context == message && type == expected); received++;
@@ -16,6 +17,7 @@ void wpa_supplicant_event(void *context, enum wpa_event_type type, union wpa_eve
   if (type == EVENT_CH_SWITCH) assert(event->ch_switch.freq == 5180 && event->ch_switch.cf1 == 5190 &&
     event->ch_switch.ch_offset == 1 && event->ch_switch.ch_width == CHAN_WIDTH_40);
   if (type == EVENT_RX_MGMT) assert(event->rx_mgmt.frame_len == 28 && event->rx_mgmt.ssi_signal == -42);
+  if (type == EVENT_MICHAEL_MIC_FAILURE) assert(event->michael_mic_failure.unicast == unicast && event->michael_mic_failure.src[5] == 5);
   if (type == EVENT_UNPROT_DEAUTH) assert(event->unprot_deauth.reason_code == 6);
   if (type == EVENT_DRIVER_GTK_REKEY) assert(event->driver_gtk_rekey.replay_ctr[7] == 9 && event->driver_gtk_rekey.bssid[0] == 2);
 }
@@ -58,5 +60,13 @@ int main(void) {
   attribute(NL80211_ATTR_MAC, bssid, sizeof(bssid)); nest = attribute(NL80211_ATTR_REKEY_DATA, NULL, 0);
   attribute(NL80211_REKEY_DATA_REPLAY_CTR, replay, sizeof(replay)); finish_nested(nest);
   expected = EVENT_DRIVER_GTK_REKEY; deliver(); assert(received == 6);
-  puts("wireless event decoder: CQM/beacon/RSSI, channel width, PMF management/unprotected deauth, rekey, malformed/duplicate notifications passed");
+  /* Michael MIC failure: group key, pairwise key, no key type (pairwise), and a malformed or missing address. */
+  begin(NL80211_CMD_MICHAEL_MIC_FAILURE); attribute(NL80211_ATTR_MAC, bssid, sizeof(bssid)); scalar(NL80211_ATTR_KEY_TYPE, NL80211_KEYTYPE_GROUP);
+  expected = EVENT_MICHAEL_MIC_FAILURE; unicast = 0; deliver(); assert(received == 7);
+  begin(NL80211_CMD_MICHAEL_MIC_FAILURE); attribute(NL80211_ATTR_MAC, bssid, sizeof(bssid)); scalar(NL80211_ATTR_KEY_TYPE, NL80211_KEYTYPE_PAIRWISE);
+  unicast = 1; deliver(); assert(received == 8);
+  begin(NL80211_CMD_MICHAEL_MIC_FAILURE); attribute(NL80211_ATTR_MAC, bssid, sizeof(bssid)); deliver(); assert(received == 9);
+  begin(NL80211_CMD_MICHAEL_MIC_FAILURE); attribute(NL80211_ATTR_MAC, bssid, 5); deliver(); assert(received == 9);
+  begin(NL80211_CMD_MICHAEL_MIC_FAILURE); scalar(NL80211_ATTR_KEY_TYPE, NL80211_KEYTYPE_GROUP); deliver(); assert(received == 9);
+  puts("wireless event decoder: Michael MIC failure, CQM/beacon/RSSI, channel width, PMF management/unprotected deauth, rekey, malformed/duplicate notifications passed");
 }

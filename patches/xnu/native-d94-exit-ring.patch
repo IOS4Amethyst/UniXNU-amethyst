@@ -36,8 +36,8 @@ diff -ruN a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +	int pid;
 +	char name[24];
 +};
-+/* The first crash of each of six programs, with its stack and message. */
-+#define AMETHYST_CRASHES 6
++/* The first crash of each of fourteen programs, with its stack and message. */
++#define AMETHYST_CRASHES 14
 +#define AMETHYST_FRAMES 36
 +struct amethyst_crash {
 +	uint32_t ms, frames;

@@ -181,6 +181,9 @@ extern volatile uint32_t native_adreno_stall_log_count __attribute__((weak_impor
 extern volatile uint32_t native_gpu_dcvs_log_count __attribute__((weak_import));
 extern volatile uint32_t native_gop_wait_reasons[4] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_direct[13] __attribute__((weak_import));
+extern volatile uint32_t native_board_scan[26] __attribute__((weak_import));       // AmethystDpuScanout.h
+extern volatile uint32_t native_board_scan_raw[16] __attribute__((weak_import));
+extern void native_board_scan_vsync_stats(uint32_t *vsyncs, uint32_t *strays) __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
 extern uint32_t native_ufs_dpu_live(unsigned reg) __attribute__((weak_import));
@@ -201,13 +204,19 @@ extern const ShengAudioDiag *sheng_audio_diag(void) __attribute__((weak_import))
 extern volatile uint64_t native_audio_pa __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_ioa2[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_diag[8] __attribute__((weak_import));
+extern volatile int32_t amethyst_audio_safe[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_diag[13] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
+extern volatile int32_t amethyst_video_stats[24] __attribute__((weak_import));
+extern volatile uint32_t amethyst_video_survey[16] __attribute__((weak_import));
+extern char amethyst_video_text[128] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
+extern char amethyst_usb_rows[3][256] __attribute__((weak_import));   // usb/AmethystUsb.cpp
+extern void amethyst_usb_log_slot(const char *text) __attribute__((weak_import));
 extern char native_qrtr_text[96] __attribute__((weak_import));
 extern volatile uint32_t native_swipe_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_touch_extent[4] __attribute__((weak_import));
@@ -283,6 +292,8 @@ extern char native_cpufreq_row[120] __attribute__((weak_import));
 extern uint32_t native_gpu_perf_vote[2] __attribute__((weak_import));
 extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_gov[9] __attribute__((weak_import));
+unsigned amethyst_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));   // AmethystThermal.cpp
+extern volatile uint32_t native_gpu_thermal[3] __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_boosts __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_frame[2] __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_throttle[9] __attribute__((weak_import));
@@ -688,10 +699,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       }
     }
   }
-  if (log_gpu_on && (&native_adreno_metal_rows && native_adreno_metal_rows[0][0])) {
-    at = put(out, at, cap, "[metal table]", 14);
-    for (unsigned r = 0; r < 48 && at + 130 < cap; ++r)
-      if (native_adreno_metal_rows[r][0]) at = put(out, at, cap, (const char *)native_adreno_metal_rows[r], 96);
+  // What the Metal driver refused, one row per distinct message (the driver picks the row from a hash): always logged, it is short.
+  if (&native_adreno_metal_rows) {
+    for (unsigned r = 0, shown = 0; r < 48 && at + 130 < cap; ++r) {
+      if (!native_adreno_metal_rows[r][0]) continue;
+      if (!shown++) at = put(out, at, cap, "[metal table]", 14);
+      at = put(out, at, cap, (const char *)native_adreno_metal_rows[r], 96);
+    }
   }
   // The framebuffer user clients' notification slots (is the render server's vsync registered?).
   if (log_gpu_on && &native_legacy_clients_dump) {
@@ -1143,6 +1157,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              &sheng_edge_idle_beside_excess ? sheng_edge_idle_beside_excess[0] : 0, &sheng_edge_idle_beside_excess ? sheng_edge_idle_beside_excess[1] : 0);
     at = put(out, at, cap, row, sizeof row);
   }
+  if (amethyst_thermal_row) {
+    static char row[400];
+    for (unsigned i = 0; i < 2; ++i)
+      if (amethyst_thermal_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);
+    if (&native_gpu_thermal && native_gpu_thermal[0]) {
+      snprintf(row, sizeof row, "[thermal gpu] ceiling=%u lowest=%u limited=%uw", native_gpu_thermal[0], native_gpu_thermal[2], native_gpu_thermal[1]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+  }
   // CPU clusters and L3 as voted (CpuFreqProbe, refreshed every round) and the GPU's initial HFI perf/bandwidth vote.
   if (&native_cpufreq_row && native_cpufreq_row[0]) {
     char row[200];
@@ -1409,6 +1432,28 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
   }
+  // Direct scanout and vsync (AmethystDpuScanout.h, /chosen amethyst-scan or dpu=): only there when switched on.
+  if (&native_board_scan && native_board_scan[0]) {
+    char row[600];
+    const volatile uint32_t *b = native_board_scan;
+    uint32_t vsyncs = 0, strays = 0;
+    if (native_board_scan_vsync_stats) native_board_scan_vsync_stats(&vsyncs, &strays);
+    int n = snprintf(row, sizeof row, "[scan] m=%u on=%u why=%u/%u hw=%x pipe=%u ctl=%u src=%x/%x/%x/%x fetch=%x smmu=%x cbar=%x sctlr=%x fault=%x/%x%08x/%x",
+                     b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[17], b[16], b[18]);
+    if (&native_legacy_direct) {
+      const volatile uint32_t *d = native_legacy_direct;
+      n += snprintf(row + n, sizeof row - (size_t)n, " | flips=%u home=%u surfaces=%u/%u late=%u latch=%u/%uus copied=%u gpu wait=%u/%uus",
+                    d[0], b[20], d[1], d[2], d[3], d[0] ? d[5] / d[0] : 0, d[4], d[7], d[9], d[11]);
+    }
+    snprintf(row + n, sizeof row - (size_t)n, " | vsync irq=%u stray=%u attach=%d", vsyncs, strays, (int)b[22]);
+    at = put(out, at, cap, row, sizeof row);
+    if (b[2] && &native_board_scan_raw) {
+      const volatile uint32_t *r = native_board_scan_raw;
+      snprintf(row, sizeof row, "[scan pipes] vig0 %x/%x/%x/%x dma0 %x/%x/%x/%x dma1 %x/%x/%x/%x dma2 %x/%x/%x/%x", r[0], r[1], r[2], r[3], r[4], r[5],
+               r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+  }
   // The compositor's swapped surfaces (NativeLegacyDisplay.cpp): distinct, swaps, then per surface allocation KiB, physical segments, largest KiB.
   if (log_display_on && &native_legacy_surfaces && native_legacy_surfaces[0]) {
     char row[200];
@@ -1624,6 +1669,28 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
   }
+  // Video hardware (video/AmethystVideo.cpp, /chosen amethyst-video or avid=N): last step passed / limit, the step that failed and its
+  // error, bank | asid | output bits, interrupts / thread passes, core state, system error, recoveries, firmware result and KiB, clock
+  // step | value, secure call, table status, 4 KiB pages, buffers, test step | different samples, HFI error, shared owner; then step 1's
+  // readings (both arrays are described in AmethystVideo.cpp) and the firmware's version or last error text.
+  if (&amethyst_video_stats && amethyst_video_stats[3]) {
+    char row[240];
+    const volatile int32_t *n = amethyst_video_stats;
+    snprintf(row, sizeof row, "[video] st=%d/%d fail=%d err=%d dom=%x irq=%d/%d core=%d sys=%x rec=%d fw=%d/%dK clk=%x scm=%x/%x tlb=%x pg=%d buf=%d test=%x hfi=%x own=%d",
+             n[0], n[3], n[1], n[2], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16], n[17], n[18], n[19], n[20]);
+    at = put(out, at, cap, row, sizeof row);
+    const volatile uint32_t *u = amethyst_video_survey;
+    snprintf(row, sizeof row, "[video-survey] id=%x/%x/%x scr0=%x free=%d busy=%d:%x/%x gcc=%x/%x/%x gdsc=%x/%x pll=%x/%x mvs0=%x",
+             u[0], u[1], u[2], u[3], u[4], (int)u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+    at = put(out, at, cap, row, sizeof row);
+    if (&amethyst_video_text && amethyst_video_text[0]) {
+      snprintf(row, sizeof row, "[video-text] %.127s", (const char *)amethyst_video_text);
+      at = put(out, at, cap, row, sizeof row);
+    }
+  }
+  // USB log device (usb/AmethystUsb.cpp, amethyst-usb or usb=N): state, then the port's clocks and controller as first read.
+  if (&amethyst_usb_rows)
+    for (unsigned i = 0; i < 3; ++i) if (amethyst_usb_rows[i][0]) at = put(out, at, cap, amethyst_usb_rows[i], sizeof amethyst_usb_rows[i]);
   // Vibration motor (audio/AmethystHapticsProbe.cpp, amethyst-haptics=1 with amethyst-audio publishing): stage (70 ready; negative: the
   // failing step), part (1 AW8697, 2 AW86927, 3 SIH6887) and its id, library bytes in the part's RAM (-10 no aw8697_haptic.bin in the
   // add-on, -11 bad checksum, -3/-4 upload or read-back failed), loops started, envelope samples, last gain, bus failures << 16 |
@@ -1687,6 +1754,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, "[audio-diag] fail=%x/%d errs=%d last=%x/%x sg=%x rate=%d fsm=%x",
                amethyst_audio_diag[0], amethyst_audio_diag[1], amethyst_audio_diag[2], amethyst_audio_diag[3], amethyst_audio_diag[4],
                amethyst_audio_diag[5], amethyst_audio_diag[6], amethyst_audio_diag[7]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    // Speaker safety and start-up (AmethystAudioProbe.cpp amethyst_audio_safe): volume, the guard's cut in dB, hard/soft faults, fault bits
+    // seen, the limiter's lowest gain, failed guard reads; the first failed amplifier transfers; ms to amplifiers, DSP, graphs, published.
+    if (&amethyst_audio_safe && amethyst_audio_safe[0]) {
+      snprintf(row, sizeof row, "[audio-safe] vol=%d cut=%d trips=%d/%d seen=%x lim=%d miss=%d i2c=%x/%x/%x/%x ms=%d/%d/%d/%d", amethyst_audio_safe[0],
+               amethyst_audio_safe[1], amethyst_audio_safe[2], amethyst_audio_safe[3], amethyst_audio_safe[4], amethyst_audio_safe[5], amethyst_audio_safe[6],
+               amethyst_audio_safe[8], amethyst_audio_safe[9], amethyst_audio_safe[10], amethyst_audio_safe[11], amethyst_audio_safe[12],
+               amethyst_audio_safe[13], amethyst_audio_safe[14], amethyst_audio_safe[15]);
       at = put(out, at, cap, row, sizeof row);
     }
     // The audio channel's GLINK sends (AdspProbe.cpp noteChannel): sent, deferred, refused, queued, intent asked, remote intents, the
@@ -2059,6 +2135,7 @@ static const char *const log_group_arg[LogGroups] = {"log-gpu", "log-display", "
 static uint32_t log_group_on;
 // Tag prefixes by group, the first match wins ("gpu dcvs" before "gpu"); a tag in no list is a system row.
 static const struct {const char *prefix; uint8_t group;} log_tags[] = {
+  {"metal table", LogSys},   // the Metal driver's refusals, short and wanted in every log
   {"gpu dcvs", LogPower}, {"gpu", LogGpu}, {"ring", LogGpu}, {"ib]", LogGpu}, {"fence", LogGpu}, {"metal", LogGpu}, {"mfb", LogGpu},
   {"bo ", LogGpu}, {"vm ", LogGpu}, {"import", LogGpu}, {"walk", LogGpu}, {"coherence", LogGpu},
   {"display", LogDisplay}, {"direct scanout", LogDisplay}, {"scanout", LogDisplay}, {"dpu", LogDisplay}, {"swap", LogDisplay},
@@ -2156,6 +2233,7 @@ static void writer(void *arg, wait_result_t result) {
       "#slot %u t=%us tag=%s latency-issues=7 export-at=%us\n",h.slots_written,now,
       &boot_progress_tag?boot_progress_tag():"",diag_at);
     else log_groups_filter((char *)boot_log_buffer, compose((char *)boot_log_buffer, LogSlotBlocks * LogBlock, h.slots_written, now));
+    if (diag != 1 && &amethyst_usb_log_slot) amethyst_usb_log_slot((const char *)boot_log_buffer);
     ok &= native_ufs_log_write(LogSlotFirst + (uint64_t)(h.slots_written % slot_count) * LogSlotBlocks, LogSlotBlocks, boot_log_buffer);
     h.msg_bytes = copy_msgbuf(boot_log_buffer);
     if(diag==1)h.msg_bytes=bl_latency_messages((char *)boot_log_buffer,h.msg_bytes);

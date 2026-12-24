@@ -193,6 +193,10 @@ old3 = '\tcase ATH11K_STATE_RESTARTING:\n\t\tar->state = ATH11K_STATE_RESTARTED;
 assert s.count(old3) == 1, "mac.c restarting mark"
 s = s.replace(old3, '\tcase ATH11K_STATE_RESTARTING:\n\t\tar->state = ATH11K_STATE_RESTARTED;\n\t\tath11k_mac_wait_reconfigure(ab);\n'
               '\t\tclear_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);\n', 1)
+# Every way a scan ends runs the channel list update that waited for it (reg.c below).
+rerun = 'if (!list_empty(&ar->channel_update_queue))\n\t\t\tqueue_work(ar->ab->workqueue, &ar->channel_update_work);\n'
+assert s.count('ar->scan.state = ATH11K_SCAN_IDLE;\n') == 3, "mac.c scan end marks"
+s = s.replace('ar->scan.state = ATH11K_SCAN_IDLE;\n', 'ar->scan.state = ATH11K_SCAN_IDLE;\n\t\t' + rerun)
 assert 'void nw_board_mac' in s
 open(dst, 'w').write(s)
 PY
@@ -212,8 +216,18 @@ old = '\t\tif (ar->state_11d != ATH11K_11D_IDLE) {\n\t\t\tleft = wait_for_comple
 assert s.count(old) == 1, "reg.c 11d wait mark"
 s = s.replace(old, '\t\tif (0) { /* Ath11kWifi: no 11d wait (tools/prepare-ath11k.sh) */\n'
               '\t\t\tleft = wait_for_completion_timeout(&ar->completed_11d_scan,\n', 1)
+# The same work also waits up to 20 s for a running scan. On the one dispatcher everything outside that wait is held up, and an interface
+# removal nested in it cancels the running work (the BUG above). The copy leaves the lists queued; the end of the scan (mac.c) runs it again.
+start = s.index('\tspin_lock_bh(&ar->data_lock);\n\tlist_splice_tail_init(&ar->channel_update_queue, &local_update_list);')
+s = s[:start] + s[start:].replace('\tspin_lock_bh(&ar->data_lock);\n', '\tspin_lock_bh(&ar->data_lock);\n'
+    '\tif (ar->scan.state != ATH11K_SCAN_IDLE) { /* Ath11kWifi: queued until the scan ends (tools/prepare-ath11k.sh) */\n'
+    '\t\tspin_unlock_bh(&ar->data_lock);\n\t\treturn;\n\t}\n', 1)
+first = s.index('\t\tif ((ar->scan.state == ATH11K_SCAN_STARTING ||')
+last = s.index('\t\tath11k_wmi_send_scan_chan_list_cmd(ar, params);', first)
+s = s[:first] + s[last:]
 open(dst, 'w').write(s)
 PY
+grep -q 'queued until the scan ends' $O/reg.c && ! grep -q 'scan.completed' $O/reg.c || { echo "reg.c scan wait patch missed" >&2; exit 1; }
 grep -q 'if (0) { /\* Ath11kWifi: no 11d wait' $O/reg.c || { echo "reg.c patch missed" >&2; exit 1; }
 # The capability reply carries the open-loop voltage the chip's CX rail needs (voltage_mv; icnss2 votes the "qcom,vreg_ol_cpr" rail, smpb3
 # here, to it). ath11k decodes it and drops it: the copy of qmi.c logs it and leaves it in nw_wifi_cpr_mv for the board.
@@ -401,6 +415,16 @@ helper = """static void nw_dp_rx_put_crypto_param(struct ath11k *ar, struct sk_b
 		const u32 key_id = FIELD_GET(RX_MPDU_START_INFO12_KEY_ID, __le32_to_cpu(desc->u.qcn9074.mpdu_start.info12));
 
 		iv[0] = pn0; iv[1] = pn0 >> 8; iv[2] = 0; iv[3] = 0x20 | ((key_id & 3) << 6);
+		iv[4] = pn0 >> 16; iv[5] = pn0 >> 24; iv[6] = pn1; iv[7] = pn1 >> 8;
+		break;
+	}
+	/* A mixed network's group key: TSC1, WEPSeed (unused: the chip decrypted), TSC0, key id, TSC2-5. */
+	case HAL_ENCRYPT_TYPE_TKIP_NO_MIC:
+	case HAL_ENCRYPT_TYPE_TKIP_MIC: {
+		const u32 pn0 = __le32_to_cpu(desc->u.qcn9074.mpdu_start.pn[0]), pn1 = __le32_to_cpu(desc->u.qcn9074.mpdu_start.pn[1]);
+		const u32 key_id = FIELD_GET(RX_MPDU_START_INFO12_KEY_ID, __le32_to_cpu(desc->u.qcn9074.mpdu_start.info12));
+
+		iv[0] = pn0 >> 8; iv[1] = 0; iv[2] = pn0; iv[3] = 0x20 | ((key_id & 3) << 6);
 		iv[4] = pn0 >> 16; iv[5] = pn0 >> 24; iv[6] = pn1; iv[7] = pn1 >> 8;
 		break;
 	}

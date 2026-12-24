@@ -3,9 +3,7 @@
 #define SHENG_BLUETOOTH_FIRMWARE_H
 #include <stddef.h>
 #include <stdint.h>
-/* stage-bluetooth-firmware.py consumes this exact addon-relative prefix. */
-#define SHENG_BT_FIRMWARE_PREFIX "firmware/qca"
-#define SHENG_BT_FIRMWARE_ROOT "/private/var/ngpu/" SHENG_BT_FIRMWARE_PREFIX
+/* btqca.c's "qca/<name>"; the add-on holds <name>. Positive errno. */
 #ifdef __cplusplus
 extern "C" {
 #endif

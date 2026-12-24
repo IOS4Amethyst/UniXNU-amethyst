@@ -1,0 +1,25 @@
+Persistent Data store: clear the old header before the bitmap, so a power cut during a reset cannot leave a half-cleared store that is accepted.
+For the drivers/RamBlock submodule of the core: git apply -p1 there. Not in any image yet.
+
+--- a/PersistOverlay.h
++++ b/PersistOverlay.h
+@@ -77,7 +77,7 @@
+   bool has (uint64_t i) const { return bitmap[i >> 3] >> (i & 7) & 1; }
+ 
+   // `readOnly`: never write; a stale or blank window is reported (Blank) and left alone. Otherwise a window without this seed's
+-  // overlay is initialised only with `reset` (bitmap first, header last, so a tear leaves no valid header), and kept as it is
++  // overlay is initialised only with `reset` (old header cleared, then the bitmap, the new header last, so a tear leaves no valid header), and kept as it is
+   // without (Kept). `reset` also drops this seed's own overlay.
+   template <class Ops> Open open (Ops &ops, uint64_t pageCount, const uint8_t seed[32], bool ro, uint8_t *bits, bool reset = false)
+   {
+@@ -98,7 +98,10 @@
+     memset (bitmap, 0, bb * kBlock);
+     if (ro) return Open::Blank;
+     if (!reset) return Open::Kept;
++    // The old header goes first: while the bitmap is being cleared nothing may accept the window. A power cut from here until the new
++    // header is written leaves a window without an overlay (Kept at the next boot: Data runs from the seed until the next reset).
+     uint8_t zero[kBlock] = {};
++    if (!ops.write (0, 1, zero) || !ops.sync ()) return Open::Failed;
+     for (uint64_t b = 0; b < bb; ++b) if (!ops.write (1 + b, 1, zero)) return Open::Failed;
+     if (!ops.sync ()) return Open::Failed;
+     generation = (header == 3 || header == 2) ? generation + 1 : 1;

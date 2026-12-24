@@ -83,7 +83,7 @@ if args.negative_aes_kat:
     source = out / 'NativeAES.cpp'
     source.write_text(text.replace(marker, '0x77,0x49,0xab,0xac'))
 # amethyst: the display driver stays at the pinned upstream revision; the board's fixes are applied to a copy, never to the submodule.
-fixes = sorted((ROOT / 'patches/gop-framebuffer').glob('*.patch')) if component == 'NativeLegacyDisplay' else []
+fixes = sorted((ROOT / 'patches/gop-framebuffer').glob('*.patch')) if component in ('NativeLegacyDisplay', 'NativeGOPPresenter') else []
 if fixes:
     import shutil
     patched = out / 'patched-source'

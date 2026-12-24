@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Host checks for the amethyst speaker path (package/audio): builds package/audio/tests/audio_host.c with AmethystAmps.c and
 ShengAudioReach.c, writes a synthetic FourSemi preset in the fs19xx.fsm layout (fsm-dev.h: preset_header, dev_list, reg_comm,
-reg_scene, info list; CRC-16/ARC as fsm_calc_checksum) and runs the checks on it.
+reg_scene, info list; CRC-16/ARC as fsm_calc_checksum) and runs the checks on it. It also runs tests/guard_host.c (AmethystGuard.c, the
+speaker guard and limiter) and tests/mic_host.c (AmethystMic.c, the microphone sequence against a codec model), and checks that the
+probe's limits on the speaker drive are in place.
 
 With --modules <android_kernel_xiaomi_sm7635-modules checkout> it also checks AmethystAmps.c's AW882xx variant table against Xiaomi's
 register headers (xiaomi/aw882xx/aw882xx_pid_*_reg.h) and the CRC table's first words against fsm_core.c.
@@ -92,6 +94,20 @@ def check_modules(modules):
     print(f'PASS: AW variant table matches {base} (6 variants), fsm CRC table is CRC-16/ARC')
 
 
+def check_limits():
+    """No boot argument may drive the speakers harder than 6 dB off and stock's amplifier volume (249)."""
+    probe = (AUDIO / 'AmethystAudioProbe.cpp').read_text()
+    for text in ('kFsVolumeStock = 249, kAttenLeast = 6;', 'if (gAudio.atten < kAttenLeast) gAudio.atten = kAttenLeast;',
+                 'if (gAudio.toneAtten < kAttenLeast) gAudio.toneAtten = kAttenLeast;',
+                 'if (gAudio.fsVolume > kFsVolumeStock) gAudio.fsVolume = kFsVolumeStock;', 'cfg.speaker_protection = gAudio.atten >= 6;'):
+        if probe.count(text) != 1:
+            raise SystemExit(f'AmethystAudioProbe.cpp: speaker limit missing: {text}')
+    last_argument = probe.rindex('PE_parse_boot_argn(')
+    if probe.index('if (gAudio.atten < kAttenLeast)') < last_argument:
+        raise SystemExit('AmethystAudioProbe.cpp: a boot argument is read after the limits')
+    print('PASS: speaker drive limits (6 dB, volume 249)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--modules', help='android_kernel_xiaomi_sm7635-modules checkout for the register table check')
@@ -107,6 +123,13 @@ def main():
         result = subprocess.run([str(exe), str(tmp / 'fs19xx.fsm')])
         if result.returncode:
             raise SystemExit(result.returncode)
+        for name, module in (('guard_host', 'AmethystGuard.c'), ('mic_host', 'AmethystMic.c')):
+            exe = tmp / name
+            subprocess.run([args.cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-I', str(AUDIO),
+                            str(AUDIO / f'tests/{name}.c'), str(AUDIO / module), '-lm', '-o', str(exe)], check=True)
+            if subprocess.run([str(exe)]).returncode:
+                raise SystemExit(1)
+    check_limits()
     if args.modules:
         check_modules(args.modules)
 

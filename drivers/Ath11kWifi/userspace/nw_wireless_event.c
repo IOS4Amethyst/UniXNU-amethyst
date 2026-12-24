@@ -80,6 +80,13 @@ void nw_sheng_wireless_event(void *context, const struct nw_control_view *view) 
       message[16] == NL80211_CMD_CH_SWITCH_NOTIFY ? EVENT_CH_SWITCH : EVENT_CH_SWITCH_STARTED, &event);
     return;
   }
+  case NL80211_CMD_MICHAEL_MIC_FAILURE: {   /* the supplicant reports it to the access point and runs the TKIP countermeasures */
+    struct attribute source = find(attrs, size, NL80211_ATTR_MAC);
+    if (!source.data || source.length != ETH_ALEN) return;
+    event.michael_mic_failure.src = source.data;
+    event.michael_mic_failure.unicast = value(attrs, size, NL80211_ATTR_KEY_TYPE, NL80211_KEYTYPE_PAIRWISE) != NL80211_KEYTYPE_GROUP;
+    wpa_supplicant_event(context, EVENT_MICHAEL_MIC_FAILURE, &event); return;
+  }
   case NL80211_CMD_FRAME:
     if (!frame.data || frame.length < 24) return;
     event.rx_mgmt.frame = frame.data; event.rx_mgmt.frame_len = frame.length;

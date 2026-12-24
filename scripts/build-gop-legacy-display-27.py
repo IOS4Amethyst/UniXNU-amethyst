@@ -385,6 +385,8 @@ keystore_source = ROOT / 'kits' / KIT / 'KeyStoreProbe.cpp'
 compile_cpp(keystore_source, OUT / 'KeyStoreProbe.o')
 # The EPSS CPU frequency governor (sheng-cpufreq=4), our iPadOS 17 CpuFreqProbe.cpp; its idle helper is an XNU patch.
 compile_cpp(ROOT / 'kits' / KIT / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o')
+# The temperature sensors, read only, and the limits the CPU and GPU governors obey (thermal=0 turns both off).
+compile_cpp(ROOT / 'kits' / KIT / 'AmethystThermal.cpp', OUT / 'AmethystThermal.o')
 
 # Touch and buttons: the iPadOS 17 amethyst drivers (Goodix Berlin over GENI SPI, PMIC keys) delivering through UniXNU-sheng's
 # NativeHidInput, compiled against the public IOHIDFamily headers (source API, so every IOHIDDevice virtual keeps its real name and
@@ -620,10 +622,73 @@ compile_cpp(AUDIO_KIT / 'AmethystHapticsReady.cpp', OUT / 'AmethystHapticsReady.
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystHapticsReady.cpp',
      OUT / 'AmethystHapticsReady.o', OUT / 'AmethystHapticsReady.late.o'])
 touch_objects.append(OUT / 'AmethystHapticsReady.late.o')
-for stem in ('GeniI2c', 'SoftI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps', 'AmethystHaptics'):
+for stem in ('GeniI2c', 'SoftI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps', 'AmethystGuard', 'AmethystMic', 'AmethystHaptics'):
     compile_c(AUDIO_KIT / (stem + '.c'), OUT / (stem + '.o'), audio_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
 print('Audio: NativeIOA2Audio bound to the D94 IOAudio2Family, speaker path and haptics built')
+# Video (package/video, drivers/QcomIris): left out of the kernel unless AMETHYST_VIDEO=1 is set for the build, and even then nothing runs
+# without /chosen amethyst-video (or avid=N). It uses the ArmSmmu4K objects of the GPU archive, so it needs the GPU link. The driver is
+# GPL-2.0-only (drivers/QcomIris/ORIGIN.md). No encoder.
+if os.environ.get('AMETHYST_VIDEO') == '1':
+    VIDEO_KIT = ROOT / 'kits' / KIT / 'video'
+    IRIS = (ROOT / 'kits' / KIT).resolve().parent / 'drivers/QcomIris'
+    IRIS_OUT = OUT / 'qcom-iris'
+    IRIS_OUT.mkdir(parents=True, exist_ok=True)
+    print(run(['python3', IRIS / 'tools/fetch-sources.py'], text=True), end='')
+    iris_linux = IRIS / 'deps/linux/drivers/media/platform/qcom/iris'
+    # Same version as the objects in the GPU archive (build-amethyst-adreno-archive.py HELPER_PINS), or the structures would not match.
+    SMMU4K = Path(os.environ.get('ARM_SMMU_4K_DIR') or ROOT / 'kits/ArmSmmu4K')
+    require((SMMU4K / 'ArmSmmu4KLive.h').is_file(), f'{SMMU4K}: set ARM_SMMU_4K_DIR to the ArmSmmu4K sources of the GPU archive')
+    require(run(['git', '-C', SMMU4K, 'rev-parse', 'HEAD'], text=True).strip() == '83969cd874503e65997ff7639f7dcf3d0a92cd17' and
+            not run(['git', '-C', SMMU4K, 'status', '--porcelain', '-uno'], text=True).strip(), f'{SMMU4K}: not the GPU archive\'s ArmSmmu4K 83969cd')
+    video_flags = ('-DQCOM_IRIS_HEAP_TABLES=1', '-DQCOM_IRIS_MAX_4K=1', '-DVT_BOARD_REGISTER=1', '-mgeneral-regs-only')
+    for directory in (VIDEO_KIT, WIFI_KIT, ROOT / 'kits' / KIT, IRIS / 'include', IRIS / 'src', IRIS / 'kernel', IRIS / 'amethyst', IRIS / 'shim',
+                      iris_linux, SMMU4K):
+        video_flags += ('-I', str(directory))
+    for src in (VIDEO_KIT / 'AmethystVideoSmmu.c', VIDEO_KIT / 'AmethystVideoStage.c', IRIS / 'amethyst/AmethystVideoCc.c',
+                IRIS / 'amethyst/AmethystVideoTest.c', *sorted((IRIS / 'src').glob('*.c')), iris_linux / 'iris_vpu_buffer.c'):
+        compile_c(src, IRIS_OUT / (src.stem + '.o'), video_flags + touch_c_kept)
+        touch_objects.append(IRIS_OUT / (src.stem + '.o'))
+    for src in (VIDEO_KIT / 'AmethystVideo.cpp', IRIS / 'kernel/IrisMedia.cpp', IRIS / 'kernel/VtHost.cpp', IRIS / 'kernel/VtParavirt.cpp'):
+        compile_cpp(src, IRIS_OUT / (src.stem + '.o'), video_flags + touch_cpp_kept)
+    # Registered under the kext lock when step 8 is reached (VtParavirt.cpp VT_BOARD_REGISTER).
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_VtParavirt.cpp',
+         IRIS_OUT / 'VtParavirt.o', IRIS_OUT / 'VtParavirt.late.o'])
+    touch_objects += [IRIS_OUT / (stem + '.o') for stem in ('AmethystVideo', 'IrisMedia', 'VtHost', 'VtParavirt.late')]
+    print('Video: QcomIris for SM7635 built (off without its switch)')
+else:
+    compile_c(ROOT / 'kits' / KIT / 'video/AmethystVideoOff.c', OUT / 'AmethystVideoOff.o', touch_c_kept)
+    touch_objects.append(OUT / 'AmethystVideoOff.o')
+# USB (amethyst-usb; package/usb/AmethystUsb.cpp): the port as a serial device with the kernel log, no Apple classes.
+USB_KIT = ROOT / 'kits' / KIT / 'usb'
+usb_flags = ('-I', str(USB_KIT), '-I', str(WIFI_KIT), '-I', str(ROOT / 'kits' / KIT))
+compile_cpp(USB_KIT / 'AmethystUsb.cpp', OUT / 'AmethystUsb.o', usb_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
+touch_objects.append(OUT / 'AmethystUsb.o')
+for stem in ('UsbHw', 'UsbGadget'):
+    compile_c(USB_KIT / (stem + '.c'), OUT / (stem + '.o'), usb_flags + touch_c_kept)
+    touch_objects.append(OUT / (stem + '.o'))
+# ModemShared.h's rail votes (package/modem/ModemCore.c), which AmethystWpssRemote.cpp keeps for the video hardware too. The modem driver
+# itself is not in this build.
+compile_c(ROOT / 'kits' / KIT / 'modem/ModemCore.c', OUT / 'ModemCore.o', ('-I', str(ROOT / 'kits' / KIT / 'modem')) + wifi_flags + touch_c_kept)
+touch_objects.append(OUT / 'ModemCore.o')
+compile_c(ROOT / 'kits' / KIT / 'modem/ModemOff.c', OUT / 'ModemOff.o', touch_c_kept)
+touch_objects.append(OUT / 'ModemOff.o')
+# Bluetooth (bt=N; package/bluetooth/AmethystBluetooth.cpp): drivers/QcaBluetooth, with Linux's btqca.c fetched at its locked commit and checked by
+# hash (QBT_LINUX_TREE names a local tree). BSD flags: the UART.SK front end uses kernel control and sysctls. BluetoothFirmware.c is built by
+# the core's build-sheng-source-storage.py.
+QBT = Path(os.environ.get('QCA_BLUETOOTH_DIR') or (ROOT / 'kits' / KIT).resolve().parent / 'drivers/QcaBluetooth')
+require((QBT / 'include/qbt.h').is_file(), f'{QBT}: the QcaBluetooth driver is missing')
+run(['python3', QBT / 'tools/prepare-linux.py'])
+BT_KIT = ROOT / 'kits' / KIT / 'bluetooth'
+bt_flags = ('-DQBT_SOC_TYPE=QCA_WCN6750', '-Wno-sign-compare', '-Wno-misleading-indentation', '-Wno-dangling-else',
+            *(f for d in ('include', 'src', 'shim', 'out/linux') for f in ('-I', str(QBT / d))), '-I', str(BT_KIT))
+for source in (QBT / 'src/qbt_core.c', QBT / 'src/qbt_linux.c', QBT / 'src/qbt_geni.c', QBT / 'src/qbt_transport.c', QBT / 'out/linux/btqca.c',
+               BT_KIT / 'AmethystBtUart.c'):
+    compile_c(source, OUT / (source.stem + '.o'), bt_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))
+    touch_objects.append(OUT / (source.stem + '.o'))
+compile_cpp(BT_KIT / 'AmethystBluetooth.cpp', OUT / 'AmethystBluetooth.o', bt_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
+touch_objects.append(OUT / 'AmethystBluetooth.o')
+print('Bluetooth: QcaBluetooth for the WCN6750 and the staged board driver built (off without bt=N)')
 # AmethystBacklight registers under the kext lock (AmethystPanel.cpp OSKextRegisterBoardClasses) and runs its globalized initializer there.
 backlight_late = OUT / 'AmethystBacklight.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystBacklight.cpp',
@@ -643,7 +708,7 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o', OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', gop_late,
-     OUT / 'KeyStoreProbe.o', OUT / 'CpuFreqProbe.o', keyevents_late, *input_objects])
+     OUT / 'KeyStoreProbe.o', OUT / 'CpuFreqProbe.o', OUT / 'AmethystThermal.o', keyevents_late, *input_objects])
 sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
             ROOT / 'drivers/GopFramebuffer/NativeHalfCodes.h', ROOT / 'drivers/GopFramebuffer/NativeGpuTrace.h', source,

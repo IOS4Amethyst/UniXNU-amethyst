@@ -1,0 +1,289 @@
+--- a/NativeGOPPresenter.cpp
++++ b/NativeGOPPresenter.cpp
+@@ -91,6 +91,7 @@
+ };
+ OSDefineMetaClassAndStructors(NativeGOPPresenter,IOService)
+ OSDefineMetaClassAndStructors(NativeGOPClient,IOUserClient)
++extern "C" bool native_board_scan_wide(uint64_t *address,uint32_t *stride,uint64_t *bytes) __attribute__((weak_import));
+ IOService *native_gop_presenter_create(void) {return new NativeGOPPresenter;}
+ bool NativeGOPPresenter::start(IOService *provider) {
+     if(!IOService::start(provider))return false;
+@@ -105,6 +106,17 @@
+        mapping->getLength()!=video.v_rowBytes*video.v_height)return false;
+     gate=IOLockAlloc();if(!gate)return false;
+     {unsigned v=0;PE_parse_boot_argn("sheng-fb-gpu",&v,sizeof v);gpuMode=(v==1);}
++    // amethyst: with the board's wide frame buffer on, the GPU client writes that one; the display driver moves the plane to it.
++    {
++        uint64_t address=0,bytes=0;uint32_t stride=0;
++        if(gpuMode && &native_board_scan_wide && native_board_scan_wide(&address,&stride,&bytes) && stride>=video.v_width*4 && uint64_t(stride)*video.v_height<=bytes) {
++            IODeviceMemory *memory=IODeviceMemory::withRange(address,bytes);
++            IOMemoryMap *wide=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
++            OSSafeReleaseNULL(memory);
++            if(!wide || !wide->getVirtualAddress()){OSSafeReleaseNULL(wide);IOLockFree(gate);gate=nullptr;return false;}
++            OSSafeReleaseNULL(mapping);mapping=wide;video.v_rowBytes=stride;
++        }
++    }
+     mode={NGP_VERSION,NGP_BGRX8888,video.v_width,video.v_height,video.v_rowBytes,mapping->getLength()};
+     native_gop_physical=mapping->getPhysicalAddress();native_gop_virtual=mapping->getVirtualAddress();
+     online=true;native_gop_ready=1;if(gpuMode)gHandoff=this;registerService();return true;
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -11,6 +11,7 @@
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IOWorkLoop.h>
+ #include <IOKit/IOTimerEventSource.h>
++#include <IOKit/IOInterruptEventSource.h>
+ #include <IOKit/IODeviceMemory.h>
+ #include <kern/clock.h>
+ #include <IOKit/pwr_mgt/IOPM.h>
+@@ -66,6 +67,21 @@
+ extern "C" {volatile uint64_t (*native_legacy_ring)[2]=nullptr;volatile uint32_t native_legacy_ring_cap=0;volatile uint32_t native_legacy_ring_count;volatile uint64_t native_legacy_snap[64][2];volatile uint32_t native_legacy_snap_count;volatile uint32_t native_legacy_swapstat[16];}
+ extern "C" uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
+ extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
++// amethyst: the board's own display controller code (AmethystDpuScanout.h), all off unless its switch is set. Mode bits: 2 vsync from the display
++// interrupt, 4 the GPU copies into the board's wide frame buffer, 8 the plane shows the compositor's surfaces.
++extern "C" {
++uint32_t native_board_scan_mode(void) __attribute__((weak_import));
++uint32_t native_board_scan_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
++bool native_board_scan_flip(unsigned where,uint32_t iova,uint32_t stride) __attribute__((weak_import));
++int native_board_scan_poll(void) __attribute__((weak_import));
++bool native_board_scan_settle(void) __attribute__((weak_import));
++void native_board_scan_fail(unsigned why) __attribute__((weak_import));
++bool native_board_scan_vsync(void (*to)(void *),void *context) __attribute__((weak_import));
++void native_board_scan_vsync_on(bool on) __attribute__((weak_import));
++void native_board_scan_vsync_lost(void) __attribute__((weak_import));
++void native_board_scan_vsync_stats(uint32_t *vsyncs,uint32_t *strays) __attribute__((weak_import));
++bool native_gpu_fences(uint32_t *submitted,uint32_t *completed) __attribute__((weak_import));
++}
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+     static OSObject *seen[4];
+@@ -264,8 +280,65 @@
+     bool fenceCaptured=false,fenceSlow=false;
+     IOTimerEventSource *fenceTimer=nullptr;
+     bool directOn=false,directBoot=true;
++    // amethyst: no initializers here either (see validatedAt). boardMode: bits 4 and 8 of the board's switch while they work; boardWide: the
++    // GPU client was given the wide frame buffer, for good; boardShown: 0 the boot memory, 1 the wide frame buffer, 2 a surface.
++    uint32_t boardMode;
++    bool boardWide,boardSkip,boardVsyncUp;
++    unsigned boardShown,boardFences,boardMaps;
++    IOInterruptEventSource *boardVsync;
++    volatile uint64_t boardVsyncAt;
++    uint32_t boardVsyncSeen;
++    void boardFail(unsigned why) {
++        native_board_scan_fail(why);
++        boardMode=0;boardShown=0;directOn=false;directBoot=true;shownSlot=-1;pendingSlot=-1;
++    }
++    // Shows the boot memory (0) or the wide frame buffer (1) and waits until the display has left the surface it was fetching.
++    bool boardShow(unsigned where) {
++        if(boardShown==where)return true;
++        if(!native_board_scan_flip(where,0,0) || !native_board_scan_settle()){boardFail(30);return where==0;}
++        boardShown=where;shownSlot=-1;directBoot=true;
++        native_legacy_direct[8]=native_legacy_direct[8]+1;
++        return true;
++    }
++    void startBoard() {
++        boardMode=native_board_scan_mode()&12;boardWide=boardMode&4;
++        if(!(boardMode&8))return;
++        IOWorkLoop *loop=getWorkLoop();
++        directPages=static_cast<uint64_t *>(IOMallocData(8192*sizeof(uint64_t)));
++        latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;
++        fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
++        if(!directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {
++            boardFail(50);return;
++        }
++        directOn=true;gDirectDisplay=this;
++    }
++    // From the interrupt handler.
++    static void boardVsyncSignal(void *context) {
++        NativeLegacyDisplay *d=static_cast<NativeLegacyDisplay *>(context);
++        d->boardVsyncAt=mach_absolute_time();d->boardVsync->interruptOccurred(nullptr,nullptr,0);
++    }
++    static void boardVsyncFired(OSObject *owner,IOInterruptEventSource *,int) {static_cast<NativeLegacyDisplay *>(owner)->boardVsyncTick();}
++    void boardVsyncTick() {
++        if(!boardVsyncUp || !vsyncArmed || !vsyncTimer)return;
++        if(!vsyncWanted()) {
++            vsyncArmed=false;native_board_scan_vsync_on(false);vsyncTimer->cancelTimeout();native_legacy_vsync_observed(2,vsyncHz);return;
++        }
++        const uint64_t at=boardVsyncAt,late=mach_absolute_time()-at;
++        native_legacy_vsync_notify(this,at,mach_continuous_time()-late,vsyncInterval);
++        native_legacy_vsync_observed(1,vsyncHz);
++        vsyncTimer->setTimeoutMS(50);
++    }
++    // The source stays on its loop for good: an interrupt may still be on its way when it is given up.
++    void startBoardVsync(IOWorkLoop *loop) {
++        if(!&native_board_scan_mode || !(native_board_scan_mode()&2) || vsyncHz!=120)return;   // the panel's only rate
++        boardVsync=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::boardVsyncFired);
++        if(!boardVsync || loop->addEventSource(boardVsync)!=kIOReturnSuccess){OSSafeReleaseNULL(boardVsync);return;}
++        loop->retain();boardVsync->enable();
++        boardVsyncUp=native_board_scan_vsync(&NativeLegacyDisplay::boardVsyncSignal,this);
++    }
+     static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
+     void startDirect() {
++        if(primary && &native_board_scan_mode && (native_board_scan_mode()&12)){startBoard();return;}
+         unsigned mode=0;PE_parse_boot_argn("sheng-dpu-scanout",&mode,sizeof(mode));
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+@@ -297,6 +370,7 @@
+     }
+     void flip(uint32_t iova,uint32_t stride) {
+         shownStride=stride;
++        if(boardMode){native_board_scan_flip(2,iova,stride);boardShown=2;return;}
+         for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}
+         __asm__ volatile("dsb sy" ::: "memory");
+         mdp[kCtlFlush/4]=0x3;
+@@ -326,8 +400,8 @@
+             for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;
+             offset+=length;
+         }
+-        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
+-        if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
++        const uint32_t iova=!ok?0:boardMode?native_board_scan_map(unsigned(pick),directPages,count):native_ufs_dpu_map(unsigned(pick),directPages,count);
++        if(!iova){memory->complete();slot={};if(boardMode && ++boardMaps>=8)boardFail(32);native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+         surface->retain();memory->retain();
+         slot={surface,memory,iova,directClock,directPages[0]};
+         native_legacy_direct[1]=native_legacy_direct[1]+1;
+@@ -338,15 +412,16 @@
+     bool traceGpuComplete=false;
+     bool gpuWrote(const OriginalLegacySwapRequest *request) {
+         traceGpuComplete=false;
++        boardSkip=false;
+         if(fenceFor!=request) {
+             fenceFor=request;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
+         }
+         uint32_t submitted=0,retired=0,detail[3]={0,0,4};
+         // Preserve the CPU-only backend when no GPU fence interface is linked.
+-        if(!&native_adreno_fences_detail && !&native_adreno_fences) {
++        if(!boardMode && !&native_adreno_fences_detail && !&native_adreno_fences) {
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),0,0,0,0,0,0,0,4);return true;
+         }
+-        const bool known=&native_adreno_fences_detail?native_adreno_fences_detail(&submitted,&retired,detail):
++        const bool known=(boardMode && &native_gpu_fences && native_gpu_fences(&submitted,&retired)) ? true : &native_adreno_fences_detail?native_adreno_fences_detail(&submitted,&retired,detail):
+             (&native_adreno_fences && native_adreno_fences(&submitted,&retired));
+         if(known && !fenceCaptured) {
+             fenceTarget=submitted;fenceCaptured=true;
+@@ -371,6 +446,11 @@
+             native_legacy_direct[12]=native_legacy_direct[12]+1;
+             fenceSlow=true;
+         }
++        // amethyst: never wait without an end. The GPU copy runs behind the rendering, so this frame goes that way.
++        if(boardMode && (ns>=1000000000ull || (!fenceCaptured && ns>=100000000ull))) {
++            if(!fenceCaptured && ++boardFences>=8)boardFail(34);
++            fenceFor=nullptr;boardSkip=true;return true;
++        }
+         gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),known?3:4,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
+         fenceTimer->setTimeoutUS(200);
+         return false;
+@@ -380,9 +460,19 @@
+     static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
+     void latchTick() {
+         if(!latchRequest)return;
++        if(boardMode) {
++            const int state=native_board_scan_poll();
++            uint64_t waited=0;absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&waited);
++            if(!state && waited<50000000ull){latchTimer->setTimeoutUS(500);return;}
++            if(state<=0) {
++                // Not shown: the boot memory again, and the same swap goes through the copy.
++                native_legacy_direct[3]=native_legacy_direct[3]+1;
++                latchRequest=nullptr;boardFail(state?31:30);transferred=false;kickSwapQueue();return;
++            }
++        }
+         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&ns);
+-        gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),mdp[kCtlFlush/4],ns,shownSlot,pendingSlot);
+-        if((mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(500);return;}
++        gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),boardMode?0:mdp[kCtlFlush/4],ns,shownSlot,pendingSlot);
++        if(!boardMode && (mdp[kCtlFlush/4]&0x3) && ns<50000000ull){latchTimer->setTimeoutUS(500);return;}
+         if(ns>=50000000ull)native_legacy_direct[3]=native_legacy_direct[3]+1;
+         const uint32_t us=uint32_t(ns/1000);
+         if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
+@@ -394,6 +484,7 @@
+     }
+     // Back to the boot loader's memory (the blank frame and the copy are drawn there).
+     void directToBoot() {
++        if(boardMode){boardShow(0);return;}
+         if(!directOn || directBoot)return;
+         flip(kBootIova,kBootStride);directBoot=true;shownSlot=-1;
+         native_legacy_direct[8]=native_legacy_direct[8]+1;
+@@ -405,11 +496,19 @@
+     // the last client is removed.
+     void armVsync() {
+         if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
++        if(boardVsyncUp) {   // the timer only watches that the interrupts come
++            vsyncArmed=true;native_board_scan_vsync_on(true);vsyncTimer->setTimeoutMS(50);native_legacy_vsync_observed(0,vsyncHz);return;
++        }
+         vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
+         vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
+     }
+     static void vsyncFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->vsyncTick();}
+     void vsyncTick() {
++        if(boardVsyncUp && vsyncArmed && vsyncTimer) {
++            uint32_t seen=0,strays=0;native_board_scan_vsync_stats(&seen,&strays);
++            if(seen!=boardVsyncSeen){boardVsyncSeen=seen;vsyncTimer->setTimeoutMS(50);return;}
++            boardVsyncUp=false;native_board_scan_vsync_lost();   // the timer keeps the pace from here on
++        }
+         vsyncArmed=false;
+         if(!vsyncTimer)return;
+         if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
+@@ -430,6 +529,7 @@
+         if(loop->addEventSource(timer)!=kIOReturnSuccess){timer->release();return;}
+         nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);
+         vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);
++        startBoardVsync(loop);
+         // A client may already have registered: arm under the gate, like the registration does.
+         loop->runAction([](OSObject *owner,void *,void *,void *,void *)->IOReturn {
+             static_cast<NativeLegacyDisplay *>(owner)->armVsync();return kIOReturnSuccess;
+@@ -437,6 +537,7 @@
+     }
+     void stopVsync() {
+         if(!vsyncTimer)return;
++        if(boardVsyncUp){boardVsyncUp=false;native_board_scan_vsync_on(false);}
+         vsyncTimer->cancelTimeout();
+         if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vsyncTimer);
+         OSSafeReleaseNULL(vsyncTimer);vsyncArmed=false;
+@@ -630,7 +731,7 @@
+         if(directOn && !half && !gpuBypass && latchRequest)stat(5);
+         if(directOn && !half && !gpuBypass && !latchRequest) {
+             if(!gpuWrote(request)) {transferred=true;return;}
+-            const int slot=directSlot(surface,memory);
++            const int slot=boardSkip?-1:directSlot(surface,memory);
+             if(slot>=0) {
+                 native_legacy_swap_stage(1);
+                 flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
+@@ -642,9 +743,11 @@
+             }
+             native_legacy_direct[7]=native_legacy_direct[7]+1;
+         }
+-        directToBoot();
++        // amethyst: while the GPU copies, the display keeps what it shows; finishGpuSwap moves it. Only the CPU draws into what is on screen.
++        const bool boardSurface=boardMode && boardShown==2;
++        if(!boardMode)directToBoot();
+         stat(7);note(7,-1,request);
+-        if(!gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
++        if(!gpuBypass && (!boardWide || (boardMode&4)) && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
+             // The GPU writes the scanout memory behind the CPU's back: the differential copy's picture of it is stale from now on.
+             native_legacy_swap_stage(1);
+             shadowValid=false;gpuRequest=request;gpuTraceRequest=traceId(request);gpuLength=length;transferred=true;
+@@ -653,11 +756,13 @@
+             // frame's memory, the previous frame's copy has finished (transferred held this one back), and the next swap still waits for
+             // the copy because transferred stays set until finishGpuSwap.
+             unsigned early=1;PE_parse_boot_argn("sheng-early-retire",&early,sizeof(early));
+-            if(early==1 && retireSwap(request,true)) {
++            // amethyst: not while the display still fetches the surface before this one, which the retirement would hand back.
++            if(early==1 && !boardSurface && retireSwap(request,true)) {
+                 gpuRetired=true;native_legacy_early_retires=native_legacy_early_retires+1;
+             }
+             return;
+         }
++        if(boardMode)directToBoot();
+         // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
+         // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
+         IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
+@@ -724,6 +829,8 @@
+         const OriginalLegacySwapRequest *request=gpuRequest;
+         if(!request)return;
+         gpuRequest=nullptr;
++        if(status==0 && boardWide && !(boardMode&4))status=kIOReturnIOError;   // written where nobody looks any more
++        if(status==0 && boardMode && !boardShow(boardWide?1:0))status=kIOReturnIOError;
+         if(gpuRetired) {
+             // The swap retired when the client took it; its copy ending only releases the next frame. A failed copy loses this frame
+             // (the next one takes the CPU copy).

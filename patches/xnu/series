@@ -16,3 +16,5 @@ native-wcomb-dram-carveouts.patch
 native-wifi-supplicant-mounts.patch
 # amethyst: define the platform sleep and PSCI idle hooks UniXNU v2 ArmCpu links against; never installed on this board (no platform-sleep / armcpu-psci-idle)
 native-armcpu-platform-hooks.patch
+# amethyst: Safari, App Store and the other staged system apps over /Applications (UniXNU-sheng native_staged_apps_union + bindfs_vget)
+native-staged-apps-union.patch

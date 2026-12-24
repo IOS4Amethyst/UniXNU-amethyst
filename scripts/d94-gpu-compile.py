@@ -80,6 +80,10 @@ def stage(archive, output, cpu_page_bytes=4096):
     patches = Path(__file__).resolve().parents[1] / 'patches'
     run(['git', 'apply', '--whitespace=error', patches / 'gpu-board/a810-reset-check-mmio.patch'],
         cwd=board, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(board.parent.resolve())))
+    # The GPU governor obeys the temperature limit (package/AmethystThermal.cpp publishes it).
+    (board / 'AmethystThermalPolicy.h').write_bytes((patches.parent / 'package/AmethystThermalPolicy.h').read_bytes())
+    run(['git', 'apply', '--whitespace=error', patches / 'gpu-board/a810-thermal-dcvs.patch'],
+        cwd=board, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(board.parent.resolve())))
     for name in ('a810-recovery-isolate-vm.patch', 'a810-no-replay-on-context-fault.patch',
                  'a810-capture-hung-job.patch', 'a810-optional-hung-replay.patch', 'a810-client-pacing.patch',
                  'a810-slow-job-trace.patch', 'a810-switch-wait-busy.patch', 'a810-rp-reasons.patch',

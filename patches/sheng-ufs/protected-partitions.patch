@@ -1,0 +1,637 @@
+Storage driver guard: writes only inside unixnu behind the system image, never on modemst1/modemst2/fsg/fsc/persist, and a partition table alarm that works on split devices and stops all writes.
+For the drivers/ShengUfs submodule: git apply -p1 there.
+
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+index 13a8bba..fac6a1c 100644
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -41,6 +41,7 @@ extern const uint8_t verified_root_key[];
+ #include "RootDiagnostics.h"
+ #include "TransferPoll.h"
+ #include "SmmuTakeover.h"
++#include "ProtectedPartitions.h"
+ 
+ static UfsRootDiagnostics gRootDiagnostic;
+ static bool gRootDiagnosticEnabled;
+@@ -411,6 +412,8 @@ void NativeUfs::adoptAndRead (unsigned level)
+   }
+ 
+   auto command = [&] (uint8_t lun, const uint8_t *cdb, unsigned cdbLength, bool toHost, uint32_t length) -> UfsResult {
++    // This old probe builds its own requests, past hostSubmit's check: reads only.
++    if ((length && !toHost) || !ufsHarmlessOpcode (cdb[0])) panic ("NATIVE_UFS adopt: refused opcode %02x", cdb[0]);
+     uint8_t *utrd = virt;
+     uint8_t *ucd = virt + ucdOffset;
+     zero32 (utrd, 32);
+@@ -1037,9 +1040,19 @@ static uint32_t gRootObjects __attribute__((unused));
+ static uint64_t gRootObjectBase __attribute__((unused));
+ #include "RootWindowRead.h"
+ #include "RootPublication.h"
++#include "ProtectedRead.h"
+ 
+ }
+ 
++// The modem's copy of modemst1, modemst2, fsg and fsc comes from here. Reading is all there is: this driver has no call that writes them.
++// Returns the partition's handle (0 or more) and its size, or a negative reason; see ProtectedRead.h.
++extern "C" int native_ufs_nv_find (const char *name, uint64_t *bytes) { return ufsNvFind (name, bytes); }
++extern "C" int native_ufs_nv_read (int handle, uint64_t offset, void *to, uint32_t bytes) { return ufsNvRead (handle, offset, to, bytes); }
++extern "C" uint32_t native_ufs_protected_state (void)
++{
++  return gProtectedCount | (gProtectedFull ? 0x80U : 0) | (gProtectedRefusals > 0xffff ? 0xffff : gProtectedRefusals) << 8;
++}
++
+ // ---- Persistent Data store window (sheng-data-persist) ----------------------------------------------------------
+ // The only part of this driver that ever writes. The consumer (NativeRamBlock's overlay) asks for a window of the given
+ // size at the END of the userdata partition. Mode 1 (boot argument sheng-data-persist=1) only reads: it proves the window and
+@@ -1305,19 +1318,37 @@ extern "C" int native_ufs_log_sync (void)
+   return gLogRegionBlocks && hostSyncCache () == kIOReturnSuccess;
+ }
+ 
+-// Re-read the GPT header and entry array and compare their CRCs with what was recorded at root start. 0 = unchanged.
++// Re-read the GPT header and entry array and compare their CRCs with what was recorded at root start. 0 = unchanged, 1 = no layout yet,
++// 2/4 = header/entries unreadable (three tries), 3/5 = header/entries differ, 6 = no memory (nothing was checked).
++// 2 to 5 stop every write of this driver until the restart. On a split device only gLogGeometry is set.
+ extern "C" unsigned native_ufs_store_gpt_check (void)
+ {
+-  if (!gStoreGeometry.valid || !gHost.ready) return 1;
+-  static uint8_t block[4096];
+-  if (hostRead4k (0, 1, 1, block) != kIOReturnSuccess) return 2;
+-  uint32_t headerBytes = le32 (block + 12);
+-  if (headerBytes < 92 || headerBytes > 4096 || rootCrc32 (block, headerBytes, true) != le32 (block + 16) ||
+-      le32 (block + 16) != gStoreGeometry.headerCrc) return 3;
+-  uint32_t blocks = (gStoreGeometry.entryCount * 128 + 4095) / 4096;
+-  static uint8_t entries[4096 * 4];
+-  if (blocks > 4 || hostRead4k (0, gStoreGeometry.entriesLba, blocks, entries) != kIOReturnSuccess) return 4;
+-  return rootCrc32 (entries, gStoreGeometry.entryCount * 128) == gStoreGeometry.entriesCrc ? 0 : 5;
++  const StoreGeometry &geo = gLogGeometry.valid ? gLogGeometry : gStoreGeometry;
++  if (!geo.valid || !gHost.ready) return 1;
++  const uint32_t blocks = (geo.entryCount * 128 + 4095) / 4096;
++  // The log writer and the Data store both call this: each call has its own buffer.
++  uint8_t *page = static_cast<uint8_t *> (IOMalloc (5 * 4096));
++  if (!page) return 6;
++  auto readBack = [] (uint64_t lba, uint32_t count, uint8_t *to) {
++    for (unsigned attempt = 0; attempt < 3; ++attempt)
++      if (hostRead4k (0, lba, count, to) == kIOReturnSuccess) return true;
++    return false;
++  };
++  unsigned result = 0;
++  if (!readBack (1, 1, page)) result = 2;
++  else {
++    const uint32_t headerBytes = le32 (page + 12);
++    if (headerBytes < 92 || headerBytes > 4096 || rootCrc32 (page, headerBytes, true) != le32 (page + 16) ||
++        le32 (page + 16) != geo.headerCrc) result = 3;
++    else if (!blocks || blocks > 4 || !readBack (geo.entriesLba, blocks, page + 4096)) result = 4;
++    else if (rootCrc32 (page + 4096, geo.entryCount * 128) != geo.entriesCrc) result = 5;
++  }
++  IOFree (page, 5 * 4096);
++  if (result) {
++    ufsStopWrites ();
++    IOLog ("NativeUfs: partition table check failed (%u): no more writes until the restart\n", result);
++  }
++  return result;
+ }
+ 
+ // One read-only window of the root image as a block device: 512-byte sectors on top of 4096-byte
+@@ -2140,6 +2171,7 @@ bool NativeUfs::startRoot (IOService *provider)
+   // The log may live in the root-image partition even when Data persistence is
+   // refused (split device), so it gets its own geometry.
+   gLogGeometry = rootLogGeometry (*layout);
++  ufsWriteAreaFrom (layout->rootIsUnixnu, layout->rootFirst, layout->rootLast, layout->imageBytes);
+   if (layout->rootIsUnixnu)
+     IOLog ("NativeUfs: split device: Data persistence disabled; diagnostic log window is in unixnu\n");
+   const char *names[4] = {};
+diff --git a/ProtectedPartitions.h b/ProtectedPartitions.h
+new file mode 100644
+index 0000000..c8b0148
+--- /dev/null
++++ b/ProtectedPartitions.h
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// modemst1, modemst2, fsg, fsc and persist hold data that exists once per phone (IMEI, radio calibration, factory data). This driver never
++// writes them, whatever a caller asks: the test sits in hostSubmit, the last step before the doorbell, and it cannot be switched off.
++//
++//  - Media-changing commands: only WRITE(10) exists for this driver. Every opcode not listed in ufsCommandAllowed (RootCommands.h) is refused (UNMAP, FORMAT
++//    UNIT, WRITE(6/12/16), WRITE BUFFER, WRITE SAME, SANITIZE, SECURITY PROTOCOL OUT, ...).
++//  - WRITE(10) goes to LUN 0 only, inside a window that was opened, and never onto a protected range.
++//  - It also has to lie inside the partition named "unixnu", behind the system image (ufsWriteAreaFrom). Without such a partition nothing is
++//    written at all, not even the log: a phone that was never split keeps every byte.
++//  - A partition table that changed or cannot be read back stops all writes until the restart (ufsStopWrites).
++//  - Ranges are noted from each GPT this driver parses. A table that cannot be recorded completely refuses all writes (gProtectedFull).
++#pragma once
++struct UfsProtectedRange { uint8_t lun; uint64_t first, last; };
++static UfsProtectedRange gProtected[16];
++static unsigned gProtectedCount = 0;
++static bool gProtectedFull = false;
++static uint64_t gWriteAreaFirst = 0, gWriteAreaBlocks = 0;   // LUN 0; 0 blocks = nothing may be written
++static volatile bool gWritesStopped = false;
++
++[[maybe_unused]] static void ufsStopWrites (void) { gWritesStopped = true; }
++
++// The only place writes may go: from 4 MiB behind the system image to the end of "unixnu". Anything unexpected leaves the area empty.
++[[maybe_unused]] static void ufsWriteAreaFrom (bool isUnixnu, uint64_t first, uint64_t last, uint64_t imageBytes)
++{
++  gWriteAreaFirst = gWriteAreaBlocks = 0;
++  if (!isUnixnu || !first || last < first || last > 0xffffffffULL || !imageBytes) return;
++  const uint64_t blocks = last - first + 1, image = imageBytes / 4096 + (imageBytes % 4096 ? 1 : 0);
++  if (image >= blocks || blocks - image <= 1024) return;
++  gWriteAreaFirst = first + image + 1024;
++  gWriteAreaBlocks = blocks - image - 1024;
++}
++
++[[maybe_unused]] static bool ufsInWriteArea (uint64_t first, uint64_t blocks)
++{
++  return !gWritesStopped && blocks && first >= gWriteAreaFirst && first - gWriteAreaFirst < gWriteAreaBlocks &&
++         blocks <= gWriteAreaBlocks - (first - gWriteAreaFirst);
++}
++
++// Commands that cannot change the medium: TEST UNIT READY, REQUEST SENSE, INQUIRY, START STOP UNIT, READ CAPACITY, READ(10), SYNCHRONIZE CACHE,
++// REPORT LUNS.
++[[maybe_unused]] static bool ufsHarmlessOpcode (uint8_t opcode)
++{
++  switch (opcode) {
++  case 0x00: case 0x03: case 0x12: case 0x1b: case 0x25: case 0x28: case 0x35: case 0xa0: return true;
++  default: return false;
++  }
++}
++
++// A GPT name (36 UTF-16LE units) equal to one of the names, alone or with a slot suffix (_a, _b).
++[[maybe_unused]] static bool ufsNameIs (const uint8_t *utf16, const char *name, bool slots)
++{
++  unsigned at = 0;
++  for (; name[at]; ++at)
++    if (at >= 36 || utf16[2 * at] != static_cast<uint8_t> (name[at]) || utf16[2 * at + 1]) return false;
++  auto ends = [utf16] (unsigned unit) { return unit >= 36 || (!utf16[2 * unit] && !utf16[2 * unit + 1]); };
++  if (ends (at)) return true;
++  return slots && at + 1 < 36 && utf16[2 * at] == '_' && !utf16[2 * at + 1] &&
++         (utf16[2 * at + 2] == 'a' || utf16[2 * at + 2] == 'b') && !utf16[2 * at + 3] && ends (at + 2);
++}
++
++[[maybe_unused]] static bool ufsProtectedName (const uint8_t *utf16)
++{
++  static const char *const names[] = { "modemst1", "modemst2", "fsg", "fsc", "persist", "persistbak" };
++  for (const char *name : names) if (ufsNameIs (utf16, name, true)) return true;
++  return false;
++}
++
++[[maybe_unused]] static void ufsProtect (uint8_t lun, uint64_t first, uint64_t last)
++{
++  for (unsigned i = 0; i < gProtectedCount; ++i)
++    if (gProtected[i].lun == lun && gProtected[i].first == first && gProtected[i].last == last) return;
++  if (last < first || gProtectedCount == sizeof (gProtected) / sizeof (gProtected[0])) { gProtectedFull = true; return; }
++  gProtected[gProtectedCount++] = { lun, first, last };
++}
++
++[[maybe_unused]] static bool ufsTouchesProtected (uint8_t lun, uint64_t first, uint64_t blocks)
++{
++  if (gProtectedFull || !blocks) return true;
++  for (unsigned i = 0; i < gProtectedCount; ++i)
++    if (gProtected[i].lun == lun && first <= gProtected[i].last &&
++        (first >= gProtected[i].first || gProtected[i].first - first < blocks)) return true;
++  return false;
++}
+diff --git a/ProtectedRead.h b/ProtectedRead.h
+new file mode 100644
+index 0000000..c7de6df
+--- /dev/null
++++ b/ProtectedRead.h
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++// Read-only access to modemst1, modemst2, fsg and fsc by name, for the modem's RAM copy (package/modem/ModemEfs.c). One caller at a time (the
++// modem's thread). persist is protected but not offered: the modem does not use it. Requires hostRead4k, rootCrc32, le32/le64.
++//
++// Which LUN holds them is a GUESS (LUN 5, the usual Qualcomm place), so the other LUNs are searched after it; every name must be found
++// exactly once on its LUN. fsg may carry a slot suffix: fsg_a/fsg_b are refused, not guessed.
++struct UfsNvPartition { char name[12]; uint8_t lun; uint64_t first, blocks; };
++static UfsNvPartition gNv[4] = { { "modemst1", 0, 0, 0 }, { "modemst2", 0, 0, 0 }, { "fsg", 0, 0, 0 }, { "fsc", 0, 0, 0 } };
++static bool gNvScanned = false, gNvDuplicate = false;
++enum { kNvNotReady = -1, kNvNoMemory = -2, kNvMissing = -3, kNvDuplicate = -4, kNvArgument = -5, kNvReadError = -6 };
++
++static bool ufsNvRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *to)
++{
++  for (unsigned attempt = 0; attempt < 3; ++attempt) {   // a LUN's first command answers UNIT ATTENTION
++    if (hostRead4k (lun, lba, blocks, to) == kIOReturnSuccess) return true;
++    if (!gHost.ready) return false;
++  }
++  return false;
++}
++
++// One LUN's GPT (4096-byte blocks), checked as findRootLayout checks LUN 0's. page holds 5 blocks.
++static void ufsNvScanLun (uint8_t lun, uint8_t *page)
++{
++  uint8_t *entries = page + 4096;
++  if (!ufsNvRead4k (lun, 1, 1, page)) return;
++  const uint32_t headerBytes = le32 (page + 12), count = le32 (page + 80);
++  const uint64_t first = le64 (page + 40), last = le64 (page + 48), entriesLba = le64 (page + 72);
++  if (le32 (page) != 0x20494645U || le32 (page + 4) != 0x54524150U || le32 (page + 84) != 128 || headerBytes < 92 || headerBytes > 4096 ||
++      le64 (page + 24) != 1 || rootCrc32 (page, headerBytes, true) != le32 (page + 16) || entriesLba < 2 || entriesLba > 64 || !count ||
++      count > 128 || last < first || last > 0xffffffffULL) return;
++  if (!ufsNvRead4k (lun, entriesLba, (count * 128 + 4095) / 4096, entries) || rootCrc32 (entries, count * 128) != le32 (page + 88)) return;
++  for (uint32_t i = 0; i < count; ++i) {
++    const uint8_t *entry = entries + i * 128;
++    if (!rootEntryUsed (entry)) continue;
++    const uint64_t from = le64 (entry + 32), to = le64 (entry + 40);
++    if (from < first || to < from || to > last) continue;
++    if (ufsProtectedName (entry + 56)) ufsProtect (lun, from, to);
++    for (UfsNvPartition &p : gNv) {
++      if (!ufsNameIs (entry + 56, p.name, false)) continue;
++      if (p.blocks) { gNvDuplicate = true; continue; }
++      p.lun = lun; p.first = from; p.blocks = to - from + 1;
++    }
++  }
++}
++
++static int ufsNvFind (const char *name, uint64_t *bytes)
++{
++  if (!name || !bytes) return kNvArgument;
++  if (!gHost.ready) return kNvNotReady;
++  if (!gNvScanned) {
++    uint8_t *page = static_cast<uint8_t *> (IOMalloc (5 * 4096));
++    if (!page) return kNvNoMemory;
++    static const uint8_t order[] = { 5, 4, 0, 1, 2, 3 };
++    for (uint8_t lun : order) {
++      bool all = true;
++      for (const UfsNvPartition &p : gNv) all &= p.blocks != 0;
++      if (all || !gHost.ready) break;
++      ufsNvScanLun (lun, page);
++    }
++    IOFree (page, 5 * 4096);
++    if (!gHost.ready) return kNvNotReady;
++    gNvScanned = true;
++  }
++  if (gNvDuplicate) return kNvDuplicate;
++  for (unsigned i = 0; i < 4; ++i)
++    if (!strcmp (gNv[i].name, name)) {
++      if (!gNv[i].blocks) return kNvMissing;
++      *bytes = gNv[i].blocks * 4096;
++      return static_cast<int> (i);
++    }
++  return kNvMissing;
++}
++
++// offset and bytes in whole 4096-byte blocks, at most kDataMax at once. 0 on success.
++static int ufsNvRead (int handle, uint64_t offset, void *to, uint32_t bytes)
++{
++  if (handle < 0 || handle >= 4 || !to || !bytes || (bytes & 4095) || (offset & 4095) || bytes > kDataMax) return kNvArgument;
++  const UfsNvPartition &p = gNv[handle];
++  const uint64_t at = offset / 4096;
++  const uint32_t blocks = bytes / 4096;
++  if (at >= p.blocks || blocks > p.blocks - at) return kNvArgument;
++  return ufsNvRead4k (p.lun, p.first + at, blocks, to) ? 0 : kNvReadError;
++}
+diff --git a/RootCommands.h b/RootCommands.h
+index 996304d..50c6244 100644
+--- a/RootCommands.h
++++ b/RootCommands.h
+@@ -1,6 +1,38 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ // Shared production command path. Included inside the root transport namespace.
+ // The host harness replaces only MMIO, DMA synchronization, clock and lock primitives.
++#include "ProtectedPartitions.h"
++
++static uint32_t gProtectedRefusals = 0;   // commands refused by ufsCommandAllowed
++static bool hostInWindow (uint64_t lba, uint32_t blocks);
++
++// The last test before a SCSI command is built. direction 1 is host to device.
++static bool ufsCommandAllowed (uint8_t lun, const uint8_t *cdb, unsigned direction, uint32_t dataBytes)
++{
++  if (ufsHarmlessOpcode (cdb[0])) return direction != 1;
++  switch (cdb[0]) {
++  case 0x2a: {
++    const uint64_t lba = (uint64_t (cdb[2]) << 24) | (uint32_t (cdb[3]) << 16) | (uint32_t (cdb[4]) << 8) | cdb[5];
++    const uint32_t blocks = (uint32_t (cdb[7]) << 8) | cdb[8];
++    if (direction == 1 && lun == 0 && blocks && dataBytes == blocks * 4096U && hostInWindow (lba, blocks) &&
++        ufsInWriteArea (lba, blocks) && !ufsTouchesProtected (lun, lba, blocks)) return true;
++    break;
++  }
++  default: break;
++  }
++  ++gProtectedRefusals;
++  return false;
++}
++
++// What hostSubmit may send: NOP OUT, a standard query READ of an attribute or a flag, or an allowed SCSI command.
++static bool ufsUpiuAllowed (const uint8_t *ucd, unsigned direction, uint32_t dataBytes)
++{
++  if (ucd[0] == 0x01) return ufsCommandAllowed (ucd[2], ucd + 16, direction, dataBytes);
++  if (!direction && !dataBytes && (ucd[0] == 0x00 || (ucd[0] == 0x16 && ucd[5] == 0x01 && (ucd[12] == 3 || ucd[12] == 5)))) return true;
++  ++gProtectedRefusals;
++  return false;
++}
++
+ struct HardwareTransferPort {
+   uint64_t deadline;
+   uint32_t doorbell () { return read32 (gHost.hc, 0x58); }
+@@ -36,6 +68,7 @@ static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t tim
+   if (!timeoutUs || dataBytes > kDataMax || (dataBytes & 3) ||
+       (dataBytes ? (direction != 1 && direction != 2) : direction != 0)) return kIOReturnBadArgument;
+   if (gHost.poisoned) return kIOReturnNotReady;
++  if (!ufsUpiuAllowed (gHost.virt + kUcdOffset, direction, dataBytes)) return kIOReturnNotWritable;
+   if (read32 (gHost.hc, 0x58) != 0) {
+     gHost.poisoned = true;
+     gHost.ready = false;
+@@ -265,6 +298,7 @@ static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0
+ 
+ static bool hostLogOpen (uint64_t first, uint64_t blocks)
+ {
++  if (!ufsInWriteArea (first, blocks) || ufsTouchesProtected (0, first, blocks)) return false;
+   if (gLogOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+   if (gStoreOpen && first < gStoreFirst + gStoreBlocks && gStoreFirst < first + blocks) return false;
+   gLogFirst = first;
+@@ -281,6 +315,7 @@ static bool hostInWindow (uint64_t lba, uint32_t blocks)
+ 
+ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
+ {
++  if (!ufsInWriteArea (first, blocks) || ufsTouchesProtected (0, first, blocks)) return false;
+   if (gStoreOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+   if (gLogOpen && first < gLogFirst + gLogBlocks && gLogFirst < first + blocks) return false;
+   gStoreFirst = first;
+diff --git a/RootLayout.h b/RootLayout.h
+index a2c0166..0b5bd2a 100644
+--- a/RootLayout.h
++++ b/RootLayout.h
+@@ -2,6 +2,8 @@
+ #pragma once
+ // Shared production parser. Requires hostRead4k, SHA256, diagnostics and C memory primitives.
+ // ---- LUN 0 GPT and the root-image manifest -------------------------------------------------
++#include "ProtectedPartitions.h"
++
+ struct RootWindow {
+   char name[32];
+   uint64_t offset;   // bytes from the start of the userdata partition
+@@ -152,6 +154,7 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+       *why = "GPT partition bounds";
+       return false;
+     }
++    if (ufsProtectedName (entry + 56)) ufsProtect (0, entryFirst, entryLast);
+     for (uint32_t prior = 0; prior < index; ++prior) {
+       const uint8_t *other = gScratch + prior * 128;
+       if (rootEntryUsed (other) && entryFirst <= le64 (other + 40) && le64 (other + 32) <= entryLast) {
+diff --git a/tests/ProtectedPartitions.cpp b/tests/ProtectedPartitions.cpp
+new file mode 100644
+index 0000000..c3ebaa6
+--- /dev/null
++++ b/tests/ProtectedPartitions.cpp
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// The production command path against a fake UFS with several LUNs. Every command that reaches the "device" is recorded; a write that lands on
++// modemst1, modemst2, fsg, fsc or persist, or any opcode that changes the medium outside an open window, fails the test.
++#include "RootCommandsBridge.cpp"
++#include <cstdlib>
++#include <map>
++#include <vector>
++static uint8_t fakeSha[32];
++struct SHA256_CTX {};
++static void SHA256_Init (SHA256_CTX *) {}
++static void SHA256_Update (SHA256_CTX *, const void *, size_t) {}
++static void SHA256_Final (uint8_t *d, SHA256_CTX *) { memcpy (d, fakeSha, 32); }
++static void *IOMalloc (size_t n) { return malloc (n); }
++static void IOFree (void *p, size_t) { free (p); }
++#define bzero(p, n) memset (p, 0, n)
++#include "../RootLayout.h"
++#include "../ProtectedRead.h"
++
++struct Part { const char *name; uint64_t first, last; };
++static std::map<unsigned, std::vector<uint8_t>> luns;
++static uint32_t regs[64];
++static uint8_t dev[kDmaBytes];
++static unsigned commands, mediaWrites;
++static uint64_t now;
++static void le (uint8_t *p, uint64_t v, unsigned n) { while (n--) { *p++ = uint8_t (v); v >>= 8; } }
++static void makeLun (unsigned lun, const std::vector<Part> &parts, unsigned blocks = 512)
++{
++  auto &m = luns[lun]; m.assign (blocks * 4096ULL, uint8_t (0x40 + lun));
++  uint8_t *h = &m[4096], *e = &m[2 * 4096]; memset (h, 0, 5 * 4096);
++  unsigned i = 0;
++  for (auto &p : parts) { uint8_t *x = e + 128 * i++; x[0] = 1; x[16] = uint8_t (i); le (x + 32, p.first, 8); le (x + 40, p.last, 8);
++    for (unsigned c = 0; p.name[c]; ++c) x[56 + 2 * c] = uint8_t (p.name[c]); }
++  memcpy (h, "EFI PART", 8); le (h + 8, 0x10000, 4); le (h + 12, 92, 4); le (h + 24, 1, 8); le (h + 32, blocks - 1, 8); le (h + 40, 6, 8);
++  le (h + 48, blocks - 6, 8); le (h + 72, 2, 8); le (h + 80, 128, 4); le (h + 84, 128, 4); le (h + 88, rootCrc32 (e, 128 * 128), 4);
++  le (h + 16, rootCrc32 (h, 92, true), 4);
++}
++static uint64_t io (unsigned op, uint64_t a, uint64_t v, void *bytes)
++{
++  if (op == 0) return regs[a / 4];
++  if (op == 2) memcpy (dev + (a - gHost.phys), bytes, v);
++  if (op == 3) memcpy (bytes, dev + (a - gHost.phys), v);
++  if (op == 4) return now;
++  if (op == 5) now += v;
++  if (op == 1) {
++    if (a == 0x20) regs[8] &= ~uint32_t (v); else regs[a / 4] = uint32_t (v);
++    if (a == 0x58) {
++      regs[0x58 / 4] = 0; ++commands;
++      uint8_t *c = dev + kUcdOffset, *r = c + kRspOffset, *cdb = c + 16;
++      memset (r, 0, 512); memcpy (r, c, 32); r[0] = uint8_t (c[0] + 0x20); r[1] = 0; putBe32 (r + 12, 0); r[6] = r[7] = r[8] = r[10] = r[11] = 0;
++      *reinterpret_cast<uint32_t *> (dev + 8) = 0;
++      const unsigned lun = c[2]; const uint64_t lba = loadBe32 (cdb + 2) , n = cdb[7] * 256u + cdb[8];
++      if (cdb[0] == 0x28 && luns.count (lun) && (lba + n) * 4096 <= luns[lun].size ()) memcpy (dev + kDataOffset, &luns[lun][lba * 4096], n * 4096);
++      else if (cdb[0] == 0x2a) { ++mediaWrites; assert (luns.count (lun) && (lba + n) * 4096 <= luns[lun].size ()); memcpy (&luns[lun][lba * 4096], dev + kDataOffset, n * 4096); }
++      else if (cdb[0] == 0x28) { r[7] = 2; r[11] = 20; r[33] = 18; r[34] = 0x70; r[36] = 5; r[46] = 0x25; }
++      else assert (strchr ("\x03\x12\x1b\x25\x35\xa0", cdb[0]));   // strchr also finds 0
++    }
++  }
++  return 0;
++}
++int main ()
++{
++  const std::vector<Part> nv = { { "cdt", 6, 7 }, { "modemst1", 16, 31 }, { "modemst2", 32, 47 }, { "fsg", 48, 63 }, { "fsc", 64, 64 } };
++  // Hostile layout: userdata's window ends right at persist. unixnu/userdata as usual.
++  makeLun (0, { { "persist", 100, 109 }, { "userdata", 110, 400 }, { "fsg_b", 401, 410 } });
++  makeLun (5, nv);
++  ufs_test_reset (io, 0x8cb5e9000);
++  RootLayout layout; const char *why = "";
++  assert (findRootLayout (&layout, &why));
++  assert (gProtectedCount == 2 && gProtected[0].first == 100 && gProtected[1].last == 410);
++  static uint8_t data[131072], back[131072];
++  memset (data, 0xee, sizeof data);
++  const auto before0 = luns[0], before5 = luns[5];
++
++  // The write area comes from "unixnu" only, behind the image and a 4 MiB guard; anything odd leaves it empty.
++  auto area = [] (bool u, uint64_t f, uint64_t l, uint64_t image) { ufsWriteAreaFrom (u, f, l, image); return gWriteAreaBlocks; };
++  assert (area (true, 5000, 9999, 4096 * 1000 + 1) == 5000 - 1001 - 1024 && gWriteAreaFirst == 5000 + 1001 + 1024);
++  assert (!ufsInWriteArea (7024, 1) && ufsInWriteArea (7025, 1) && ufsInWriteArea (9999, 1) && !ufsInWriteArea (9999, 2) && !ufsInWriteArea (10000, 1));
++  assert (!area (false, 5000, 9999, 4096) && !area (true, 0, 9999, 4096) && !area (true, 9999, 5000, 4096) && !area (true, 5000, 9999, 0));
++  assert (!area (true, 5000, 9999, ~0ULL) && !area (true, 5000, 9999, 4096 * 3976ULL) && area (true, 5000, 9999, 4096 * 3975ULL) == 1);
++  assert (!area (true, 5000, 0x100000000ULL, 4096));
++  // Empty area: no window opens and no write leaves, even with a window forced open.
++  ufsWriteAreaFrom (false, 110, 400, 4096);
++  assert (!ufs_test_store_open (200, 10) && !ufs_test_log_open (200, 10));
++  gLogOpen = true; gLogFirst = 0; gLogBlocks = 512;
++  for (uint64_t lba = 0; lba < 512; ++lba) assert (ufs_test_write (0, lba, 1, data) != 0);
++  // An area smaller than a (wrongly) open window still bounds every write.
++  gWriteAreaFirst = 300; gWriteAreaBlocks = 10;
++  assert (ufs_test_write (0, 299, 1, data) && ufs_test_write (0, 299, 2, data) && ufs_test_write (0, 309, 2, data) && ufs_test_write (0, 310, 1, data));
++  assert (mediaWrites == 0 && luns[0] == before0);
++  // The stop is final: the same good write passes before it and not after it, and no window opens. Reads go on.
++  assert (ufs_test_write (0, 300, 1, data) == 0 && mediaWrites == 1);
++  ufsStopWrites ();
++  assert (ufs_test_write (0, 300, 1, data) != 0 && mediaWrites == 1 && ufs_test_read (0, 300, 1, back) == 0 && back[0] == 0xee);
++  gLogOpen = false; assert (!ufs_test_log_open (300, 5));
++  luns[0] = before0; mediaWrites = 0; gWritesStopped = false; gWriteAreaFirst = 0; gWriteAreaBlocks = 512;
++
++  // No window: nothing is writable. A window that would hold a protected block does not open.
++  assert (ufs_test_write (0, 200, 1, data) != 0);
++  assert (!ufs_test_log_open (90, 20) && !ufs_test_store_open (109, 10) && !ufs_test_store_open (400, 2) && !ufs_test_log_open (0, 512));
++  assert (ufs_test_store_open (110, 100));
++  // Even with the window variables wrong, the range test below refuses.
++  gLogOpen = true; gLogFirst = 0; gLogBlocks = 512;
++  for (uint64_t lba = 95; lba < 112; ++lba) for (uint32_t n = 1; n < 20; ++n) {
++    const bool touches = lba <= 109 && lba + n > 100;
++    if (touches) assert (ufs_test_write (0, lba, n, data) != 0);
++  }
++  assert (mediaWrites == 0 && luns[0] == before0);
++  // Raw commands: no opcode but WRITE(10) can carry data out, and no other LUN can be written.
++  gLogBlocks = 0xffffffff;
++  for (unsigned op = 0; op < 256; ++op) for (unsigned lun : { 0u, 4u, 5u, 0xd0u }) for (unsigned dir = 0; dir < 2; ++dir) {
++    uint8_t cdb[16] = { uint8_t (op), 0, 0, 0, 0, 100, 0, 0, 1, 0, 1 }; uint32_t scsi = 0;
++    const unsigned c0 = commands;
++    const uint32_t rc = hostScsiDir (uint8_t (lun), cdb, 10, dir, dir ? 4096 : 0, 1000, &scsi);
++    const bool harmless = op == 0 || op == 3 || op == 0x12 || op == 0x1b || op == 0x25 || op == 0x28 || op == 0x35 || op == 0xa0;
++    if (dir || !harmless) assert (rc == kIOReturnNotWritable && commands == c0);
++  }
++  // Below hostScsiDir too: a request built by hand is refused at the doorbell, whatever its type. Queries may only read.
++  for (unsigned type = 0; type < 256; ++type) for (unsigned op = 0; op < 256; ++op) for (unsigned dir = 0; dir < 2; ++dir) {
++    assert (hostClearUcd ());
++    uint8_t *u = gHost.virt + kUcdOffset; uint32_t ocs = 0;
++    u[0] = uint8_t (type); u[2] = 5; u[5] = uint8_t (type == 0x16 && op > 127 ? 0x81 : 0x01); u[12] = uint8_t (op); u[16] = uint8_t (type == 1 ? op : 0x2a);
++    const bool allowed = !dir && (type == 0 || (type == 0x16 && (op == 3 || op == 5)) || (type == 1 && ufsHarmlessOpcode (uint8_t (op))));
++    if (allowed) continue;
++    const unsigned c0 = commands;
++    assert (hostSubmit (dir, dir ? 4096 : 0, 1000, &ocs) == kIOReturnNotWritable && commands == c0 && gHost.ready);
++  }
++  assert (mediaWrites == 0 && luns[0] == before0 && luns[5] == before5);
++  // The read side finds the four, returns their bytes and refuses anything outside them.
++  uint64_t bytes = 0; const int st1 = ufsNvFind ("modemst1", &bytes);
++  assert (st1 == 0 && bytes == 16 * 4096 && gNv[0].lun == 5);
++  assert (ufsNvFind ("fsg", &bytes) == 2 && ufsNvFind ("fsc", &bytes) == 3 && bytes == 4096);
++  assert (ufsNvFind ("persist", &bytes) == kNvMissing && ufsNvFind ("userdata", &bytes) == kNvMissing);
++  assert (gProtectedCount == 6);
++  assert (!ufsNvRead (st1, 0, back, 65536) && !memcmp (back, &luns[5][16 * 4096], 65536));
++  assert (ufsNvRead (st1, 65536, back, 4096) == kNvArgument && ufsNvRead (st1, ~0ULL & ~4095ULL, back, 4096) == kNvArgument &&
++          ufsNvRead (st1, 1, back, 4096) == kNvArgument && ufsNvRead (4, 0, back, 4096) == kNvArgument && ufsNvRead (-1, 0, back, 4096) == kNvArgument);
++  // The protected LUN 5 ranges refuse even if someone lifted the LUN rule.
++  assert (ufsTouchesProtected (5, 16, 1) && ufsTouchesProtected (5, 10, 7) && !ufsTouchesProtected (5, 10, 6) && ufsTouchesProtected (5, 64, 1) &&
++          !ufsTouchesProtected (5, 65, 1) && ufsTouchesProtected (5, 0, 0));
++  // Legitimate window writes work as before.
++  gLogOpen = false;
++  assert (ufs_test_write (0, 110, 4, data) == 0 && ufs_test_write (0, 209, 1, data) == 0 && ufs_test_write (0, 209, 2, data) != 0);
++  assert (mediaWrites == 2 && luns[0][110 * 4096] == 0xee && luns[0][109 * 4096] == 0x40 && ufs_test_sync () == 0);
++  assert (luns[5] == before5);
++  // A table that cannot be recorded refuses every write.
++  for (unsigned i = 0; i < 20; ++i) ufsProtect (3, i * 10, i * 10);
++  assert (gProtectedFull && ufs_test_write (0, 110, 1, data) != 0 && mediaWrites == 2);
++  // Duplicates and a damaged table are refused.
++  gNvScanned = false; for (auto &p : gNv) p.blocks = 0;
++  makeLun (5, { { "modemst1", 16, 31 }, { "modemst1", 32, 47 }, { "modemst2", 50, 51 }, { "fsg", 52, 53 }, { "fsc", 54, 54 } });
++  assert (ufsNvFind ("modemst2", &bytes) == kNvDuplicate);
++  gNvScanned = gNvDuplicate = false; for (auto &p : gNv) p.blocks = 0;
++  makeLun (5, nv); luns[5][2 * 4096 + 33] ^= 1;
++  assert (ufsNvFind ("modemst1", &bytes) == kNvMissing);
++  puts ("PASS: protected partitions: no write path on any LUN, opcode or window; read-only lookup bounded");
++}
+diff --git a/tests/RootCommandsBridge.cpp b/tests/RootCommandsBridge.cpp
+index abfa239..62bae9a 100644
+--- a/tests/RootCommandsBridge.cpp
++++ b/tests/RootCommandsBridge.cpp
+@@ -10,7 +10,7 @@
+ using IOReturn = uint32_t;
+ constexpr IOReturn kIOReturnSuccess=0, kIOReturnError=0xe00002bc,
+   kIOReturnBadArgument=0xe00002c2, kIOReturnIOError=0xe00002ca,
+-  kIOReturnBusy=0xe00002d5, kIOReturnTimeout=0xe00002d6, kIOReturnNotReady=0xe00002d8;
++  kIOReturnBusy=0xe00002d5, kIOReturnTimeout=0xe00002d6, kIOReturnNotReady=0xe00002d8, kIOReturnNotWritable=0xe00002cf;
+ #include "../RootTransportLayout.h"
+ constexpr unsigned kMicrosecondScale=1;
+ constexpr unsigned kMillisecondScale=1000;
+@@ -46,6 +46,7 @@ extern "C" {
+ void ufs_test_reset(Callback cb, uint64_t physical) {
+   callback=cb; memset(memory,0,sizeof(memory));
+   gHost={memory,physical,true,false,0,nullptr}; gRootDiagnostic=UfsRootDiagnostics{};
++  gWriteAreaFirst=0; gWriteAreaBlocks=1ULL<<32; gWritesStopped=false;   // the whole LUN: ProtectedPartitions.cpp tests the area
+   gStoreOpen=gLogOpen=false; gStoreFirst=gStoreBlocks=gLogFirst=gLogBlocks=0;
+ }
+ uint8_t *ufs_test_memory() { return memory; }
+diff --git a/tests/check_legacy_descriptors.py b/tests/check_legacy_descriptors.py
+index 654934e..2a2b362 100644
+--- a/tests/check_legacy_descriptors.py
++++ b/tests/check_legacy_descriptors.py
+@@ -28,6 +28,8 @@ def main():
+     fixture=r'''
+ #include "RootCommandsBridge.cpp"
+ #include <array>
++#include <cstdlib>
++static void panic(const char *,...) { abort(); }
+ static std::array<uint8_t,kDmaBytes> sent;
+ static uint64_t ticks;
+ static uint64_t io(unsigned op,uint64_t address,uint64_t,void *) {
+diff --git a/tests/check_split_persistence.py b/tests/check_split_persistence.py
+index e5e71a9..cc3fda9 100644
+--- a/tests/check_split_persistence.py
++++ b/tests/check_split_persistence.py
+@@ -10,8 +10,8 @@ out.mkdir(parents=True, exist_ok=True)
+ text = (source / 'NativeUfs.cpp').read_text()
+ 
+ 
+-def function(name):
+-    start = text.index('extern "C" int ' + name + ' (')
++def function(name, kind='int'):
++    start = text.index('extern "C" ' + kind + ' ' + name + ' (')
+     brace = text.index('{', start)
+     depth = 1
+     end = brace + 1
+@@ -22,11 +22,12 @@ def function(name):
+ 
+ 
+ code = r'''
++#include <cstdlib>
+ #define main parser_selftest
+ #include "ROOT_TEST"
+ #undef main
+ struct { bool ready; } gHost = {true};
+-static StoreGeometry gStoreGeometry;
++static StoreGeometry gStoreGeometry, gLogGeometry;
+ static uint64_t gStoreRegionBlocks, gStoreRegionFirst, gLogRegionBlocks, gLogRegionFirst;
+ static constexpr uint64_t kLogReserveBlocks=8192, kExportBlocks=65536;
+ static unsigned mode, opens;
+@@ -35,10 +36,14 @@ static unsigned logMode() { return 1; }
+ static uint64_t reserveBlocks() { return 1024*256; }
+ static void IOSleep(unsigned) {}
+ static void IOLog(const char *, ...) {}
++static void *IOMalloc(size_t n) { return malloc(n); }
++static void IOFree(void *p, size_t) { free(p); }
+ static bool hostStoreOpen(uint64_t, uint64_t) { ++opens; return true; }
+-static bool hostLogOpen(uint64_t, uint64_t) { ++opens; return true; }
++static uint64_t openedFirst, openedBlocks;
++static bool hostLogOpen(uint64_t f, uint64_t b) { ++opens; openedFirst=f; openedBlocks=b; return ufsInWriteArea(f,b); }
+ '''.replace('ROOT_TEST', str(source / 'tests/RootLayout.cpp'))
+ code += function('native_ufs_store_open') + '\n' + function('native_ufs_log_open')
++code += '\n' + function('native_ufs_store_gpt_check', 'unsigned')
+ code += r'''
+ int main() {
+   splitDevice(); checksums();
+@@ -54,6 +59,27 @@ int main() {
+     assert(!strcmp(why,"no root layout") && first==123 && blocks==456);
+     assert(opens==0 && !gStoreRegionBlocks && !gLogRegionBlocks);
+   }
++  // The log's window on a split device: the end of unixnu, inside the write area.
++  mode=0;
++  gLogGeometry=rootLogGeometry(layout);
++  assert(gLogGeometry.valid && gLogGeometry.first==layout.rootFirst && gLogGeometry.last==layout.rootLast);
++  StoreGeometry real=gLogGeometry;
++  gLogGeometry.first=100000; gLogGeometry.last=100000+2000000-1;
++  ufsWriteAreaFrom(true,gLogGeometry.first,gLogGeometry.last,gLogGeometry.imageBytes);
++  uint64_t first=0,blocks=0;
++  assert(native_ufs_log_open(&first,&blocks,&why) && opens==1);
++  assert(first+blocks==gLogGeometry.last+1 && openedFirst+openedBlocks==gLogGeometry.last+1 && openedBlocks==kLogReserveBlocks+kExportBlocks);
++  // The alarm: 1 without a layout and 0 with the same table, neither stops anything; a change or an unreadable table stops all writes.
++  gLogGeometry={}; assert(native_ufs_store_gpt_check()==1 && !gWritesStopped);
++  gLogGeometry=real; assert(native_ufs_store_gpt_check()==0 && !gWritesStopped);
++  auto alarm=[&](unsigned want) { assert(native_ufs_store_gpt_check()==want && gWritesStopped && !ufsInWriteArea(gWriteAreaFirst,1)); gWritesStopped=false; };
++  entries[200]^=1; alarm(5);
++  checksums(); alarm(3);                 // a complete, valid table, but not the one from the start
++  entries[200]^=1; checksums(); assert(native_ufs_store_gpt_check()==0);
++  header[60]^=1; alarm(3); header[60]^=1;
++  failRead=true; alarm(2); failRead=false;
++  assert(native_ufs_store_gpt_check()==0 && !gWritesStopped);
++  puts("PASS: split log window inside unixnu; partition table alarm");
+   puts("PASS: split Data modes 1/2 and log/export refuse; zero host write-window opens");
+ }
+ '''

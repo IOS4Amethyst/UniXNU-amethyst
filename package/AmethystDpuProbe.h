@@ -23,7 +23,7 @@ volatile uint32_t native_dpu_more[40];
 namespace amethyst_dpu {
 constexpr uint64_t kMdp = 0xae01000, kMdpBytes = 0x83000;
 constexpr uint32_t kIntfDsi = 0x35000;
-constexpr uint32_t kTimingEnable = 0x6c, kConfig = 0x04, kCountEnable = 0xa8, kFrameCount = 0xac, kLineCount = 0xb0,
+constexpr uint32_t kTimingEnable = 0x00, kConfig = 0x04, kCountEnable = 0xa8, kFrameCount = 0xac, kLineCount = 0xb0,
                    kVsyncPeriod = 0x0c, kStatus = 0x26c, kTearCheck = 0x284, kAutorefresh = 0x2b4;
 // Pipe slots in sheng's layout (VIG 0..3, DMA 0..5); 0 = not present on SM7635 (left zero).
 constexpr uint32_t kPipes[10] = {0x4000, 0, 0, 0, 0x24000, 0x26000, 0x28000, 0, 0, 0};

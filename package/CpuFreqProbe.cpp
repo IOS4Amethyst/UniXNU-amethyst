@@ -3,6 +3,7 @@
 // 0 for cpus 0-3 (A520), 1 for 4-6 (A720), 2 for 7, as below; sheng_cpu_idle_mach comes from AmethystCpuIdle.c.
 // No touch boost or GPU frame floor here yet (their counters are weak and absent). iOS 27 D94: started from LegacyDisplayProbe's late
 // probe; sheng_cpu_idle_mach comes from patches/xnu/native-d94-cpu-idle.patch (UniXNU-sheng zzye-sheng-cpu-idle.patch).
+// amethyst: mode 4 also obeys AmethystThermal.cpp's limits, which only lower a domain's maximum (thermalTop).
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // asteroids (T35): sheng's CpuFreqProbe.cpp (UniXNU-sheng 08cde20) for the SM7635 EPSS frequency domains. The three domain
 // windows are at sheng's addresses (the 3a's live DT: qcom,cpufreq-epss, iomem freq-domain0/1/2 at 17d91000/17d92000/17d93000);
@@ -46,6 +47,7 @@
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
+#include "AmethystThermalPolicy.h"
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -60,6 +62,8 @@ volatile uint32_t native_cpufreq_frame[2];
 volatile uint32_t native_cpufreq_throttle[9];
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
+extern volatile uint32_t amethyst_thermal_limits[8] __attribute__((weak_import));
+void amethyst_thermal_probe(void) __attribute__((weak_import));
 uint64_t sheng_cpu_idle_mach(int cpu);
 }
 
@@ -189,6 +193,23 @@ void setLevel(unsigned d, unsigned at) {
     w.votedKHz = gLevels[d].khz[at];
 }
 
+// The highest level the temperature allows: the highest of the table without a limit, never below the lowest.
+unsigned thermalTop(unsigned d) {
+    const Levels &l = gLevels[d];
+    unsigned top = l.count - 1;
+    uint64_t ns = 0;
+    uint32_t word = AMT_BLIND;
+    if (&amethyst_thermal_limits) {
+        const uint32_t sampled = __atomic_load_n(&amethyst_thermal_limits[4], __ATOMIC_ACQUIRE);   // before the clock: never in the future
+        absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+        word = amt_effective(amethyst_thermal_limits[0], amethyst_thermal_limits[d ? 2 : 1], (uint32_t)(ns / 1000000), sampled);
+    }
+    if (!word) return top;
+    const uint32_t limit = amt_cpu_khz(l.khz[top], word);
+    while (top && l.khz[top] > limit) --top;
+    return top;
+}
+
 void governorThread(void *, wait_result_t) {
     uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time();
     for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
@@ -271,7 +292,11 @@ void governorThread(void *, wait_result_t) {
                 else if (quiet[d] < 12)
                     while (want + 1 < l.count && l.khz[want] * 2 < l.khz[l.count - 1]) ++want;
             }
-            if (want > cur[d]) {
+            const unsigned top = thermalTop(d);
+            if (want > top) want = top;
+            if (cur[d] > top) {   // too hot: at once, without the wait for quiet windows
+                cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];
+            } else if (want > cur[d]) {
                 cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
                 if (++down[d] >= 4) {cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];}
@@ -309,6 +334,7 @@ extern "C" void sheng_cpufreq_poll(void) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
+    if (amethyst_thermal_probe) amethyst_thermal_probe();   // also without this governor: the GPU's needs it
     unsigned mode = 0, capMHz = 0, minMHz = 0, boostMs = 1000, frameMs = 300, framePct = 60;
     PE_parse_boot_argn("sheng-cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("sheng-cpufreq-cap", &capMHz, sizeof(capMHz));

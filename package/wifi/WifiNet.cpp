@@ -11,6 +11,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IORegistryEntry.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/OSAtomic.h>
 #include <libkern/c++/OSData.h>
@@ -270,18 +271,25 @@ void on_link_update(const nw_wifi_status *status) {
 }
 // What the address configuration exchanges, as it crosses the interface: DHCP messages (type, transaction, offered address) and ARP, the first
 // ones of each direction, and per-kind counts for the traffic line.
-struct Kinds { uint32_t arp, ip4, dhcp, ip6, other; } gKindsIn, gKindsOut;
+// The last five tell a working connection from a joined one: router ARP answers, DNS, TCP connection attempts and answers (counts only).
+struct Kinds { uint32_t arp, ip4, dhcp, ip6, other, arpReply, dns, syn, synAck, rst; } gKindsIn, gKindsOut;
 void note_frame(const uint8_t *e, size_t n, bool out) {
   Kinds &k = out ? gKindsOut : gKindsIn; const unsigned type = n >= 14 ? (e[12] << 8 | e[13]) : 0; const char *dir = out ? "out" : "in";
   if (type == 0x0806) {
-    k.arp++; static unsigned shown[2];
-    if (n >= 42 && shown[out]++ < 12) log(6, "wifi-net: arp %s op %u %u.%u.%u.%u asks %u.%u.%u.%u", dir, e[21], e[28], e[29], e[30], e[31], e[38], e[39], e[40], e[41]);
+    k.arp++; static unsigned shown[2][2]; const unsigned reply = n >= 42 && e[21] == 2; k.arpReply += reply;
+    if (n >= 42 && shown[out][reply]++ < 12) log(6, "wifi-net: arp %s op %u %u.%u.%u.%u asks %u.%u.%u.%u", dir, e[21], e[28], e[29], e[30], e[31], e[38], e[39], e[40], e[41]);
     return; }
   if (type == 0x86dd) { k.ip6++; return; }
   if (type != 0x0800 || n < 34) { k.other++; return; }
   k.ip4++; const uint8_t *ip = e + 14; const unsigned ihl = (ip[0] & 15) * 4;
+  if (ip[9] == 6 && n >= 14 + ihl + 14) {
+    const unsigned flags = ip[ihl + 13];
+    if (flags & 4) k.rst++; else if ((flags & 0x12) == 0x12) k.synAck++; else if (flags & 2) k.syn++;
+    return;
+  }
   if (ip[9] != 17 || n < 14 + ihl + 8) return;
   const uint8_t *udp = ip + ihl; const unsigned sp = udp[0] << 8 | udp[1], dp = udp[2] << 8 | udp[3];
+  if (sp == 53 || dp == 53) { k.dns++; return; }
   if (!((sp == 67 || sp == 68) && (dp == 67 || dp == 68))) return;
   k.dhcp++; const uint8_t *b = udp + 8; const size_t bl = n - (b - e); unsigned msg = 0;
   for (size_t o = 240; bl >= 240 && o + 2 <= bl && b[o] != 255; o += b[o] ? 2 + b[o + 1] : 1) if (b[o] == 53 && o + 2 < bl) { msg = b[o + 2]; break; }
@@ -452,6 +460,9 @@ void on_rx_packet(void *context, size_t length, nw_packet_reader reader) {
   note_frame(frame, held, false);
   if (gRxProfile) note_order(frame, held);
   mbuf_pkthdr_setlen(m, length); mbuf_pkthdr_setrcvif(m, gIf);
+  // IPConfiguration checks the lease's router with ARP over BPF; without taps every check runs into its 60 s timeout and en0 may never
+  // become the primary interface (found by TheTechGuy69, UniXNU-asteroids-wifi 84b3721). With no reader bpf_tap_* returns at once.
+  bpf_tap_in(gIf, DLT_EN10MB, m, nullptr, 0);   // the whole frame, header included
   mbuf_pkthdr_setheader(m, mbuf_data(m)); mbuf_adj(m, 14);   // the stack wants the Ethernet header apart from the payload
   mbuf_setnextpkt(m, nullptr);
   if (gRxTail) mbuf_setnextpkt(gRxTail, m); else gRxHead = m;
@@ -471,6 +482,9 @@ errno_t if_output(ifnet_t, mbuf_t m) {
     // The frame's kind, read in place when its first buffer holds all of it (an acknowledgement does).
     if (mbuf_len(m) >= length) note_frame(static_cast<const uint8_t *>(mbuf_data(m)), length, true);
     else note_packet(m, length, mbuf_read, true);
+#if !SHENG_WIFI_ETHERNET
+    bpf_tap_out(gIf, DLT_EN10MB, m, nullptr, 0);   // before the module takes (and frees) the frame; IONetworkingFamily taps for itself
+#endif
     // A refused frame is counted (the traffic line shows the count); the first ones are also written out.
     if (nw_wifi_tx_packet(m, length, mbuf_read, mbuf_release)) { if (gTxRefused++ < 8) log(6, "wifi-net: a frame was dropped (queue full)"); }
     else {ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0); sheng_wifi_wake(); return 0;}
@@ -631,6 +645,7 @@ int apple80211(bool set, apple80211req &rq) {
   case kCardCaps: {   // a bitmap, bit n in byte n / 8: AES, AES-CCM, power management, short slot and preamble, WPA2, WME, short guard interval at 20 MHz
     static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
     for (uint8_t b : has) out.raw[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
+    if (nw_wifi_options & NW_WIFI_OPT_TKIP_GROUP) { out.raw[0] |= 1u << 1; out.raw[1] |= 1u << 4; }   // TKIP (1) and TKIP MIC (12)
     return answer_bytes(rq, out.raw, 12); }
   case kPhyMode: {   // {version, supported, active}: auto 0x1, a 0x2, b 0x4, g 0x8, n 0x10, ac 0x80, ax 0x100
     w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x80 | 0x100;
@@ -806,6 +821,8 @@ void log_traffic() {
   log(6, "wifi-net: tx %s", tx);
   log(6, "wifi-net: in arp %u ip4 %u dhcp %u ip6 %u other %u", gKindsIn.arp, gKindsIn.ip4, gKindsIn.dhcp, gKindsIn.ip6, gKindsIn.other);
   log(6, "wifi-net: out arp %u ip4 %u dhcp %u ip6 %u other %u", gKindsOut.arp, gKindsOut.ip4, gKindsOut.dhcp, gKindsOut.ip6, gKindsOut.other);
+  log(6, "wifi-net: proof arp-reply in %u, dns out %u in %u, tcp syn out %u syn-ack in %u rst in %u", gKindsIn.arpReply, gKindsOut.dns, gKindsIn.dns,
+      gKindsOut.syn, gKindsIn.synAck, gKindsIn.rst);
   log(6, "wifi-net: input stalls %u, kicks %u, cleared after a kick %u, longest %u s", gStall.count, gStall.kicks, gStall.cleared, gStall.longest);
   log(6, "wifi-net: rx no buffer %u, chained %u, longest frame %u; tx refused %u", gRxNoBuffer, gRxChains, gRxLongest, gTxRefused);
   log(6, "wifi-net: rx batches %u largest %u", gRxBatches, gRxLargestBatch);
@@ -964,6 +981,13 @@ extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
   memcpy(gMac, mac, 6);
   gGrp = lck_grp_alloc_init("wifi-net", LCK_GRP_ATTR_NULL); gLock = lck_mtx_alloc_init(gGrp, LCK_ATTR_NULL);
   { uint32_t diagnostics = 0; PE_parse_boot_argn("log-wifi", &diagnostics, sizeof diagnostics); gRxProfile = diagnostics != 0; }
+  // /chosen amethyst-wifi-opts (u32, absent = 0): 1 whole scan elements, 2 TKIP as the group cipher of a mixed WPA/WPA2 network (nw_abi.h).
+  if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+    OSData *data = OSDynamicCast(OSData, chosen->getProperty("amethyst-wifi-opts")); uint32_t options = 0;
+    if (data && data->getLength() == sizeof options) memcpy(&options, data->getBytesNoCopy(), sizeof options);
+    chosen->release(); nw_wifi_options = options & (NW_WIFI_OPT_FULL_IES | NW_WIFI_OPT_TKIP_GROUP);
+    if (nw_wifi_options) log(6, "wifi-net: options %x (1 whole scan elements, 2 TKIP group cipher)", nw_wifi_options);
+  }
 #if SHENG_WIFI_ETHERNET
   (void)if_event_stub;
   // ShengEthernet starts with the late probes, long before the module's firmware is up; it is waited for a little all the same.

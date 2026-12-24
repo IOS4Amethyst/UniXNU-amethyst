@@ -55,7 +55,8 @@ static void scan_snapshot(struct net_device *dev) {
     out->signal_dbm = rdev->wiphy.signal_type == CFG80211_SIGNAL_TYPE_MBM ? entry->pub.signal / 100 : entry->pub.signal;
     out->caps = entry->pub.capability; out->beacon_int = entry->pub.beacon_interval;
     out->age_ms = jiffies_to_msecs(jiffies - entry->ts);
-    out->ie_len = min_t(size_t, ies->len, sizeof(out->ie)); memcpy(out->ie, ies->data, out->ie_len);
+    const size_t keep = (nw_wifi_options & NW_WIFI_OPT_FULL_IES) ? sizeof(out->ie) : 384;   /* A6 kept 384 */
+    out->ie_len = min_t(size_t, ies->len, keep); memcpy(out->ie, ies->data, out->ie_len);
     const struct element *ssid = cfg80211_find_elem(WLAN_EID_SSID, ies->data, ies->len);
     if (ssid && ssid->datalen <= 32) { out->ssid_len = ssid->datalen; memcpy(out->ssid, ssid->data, ssid->datalen); }
   }

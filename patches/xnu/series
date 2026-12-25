@@ -14,6 +14,8 @@ native-arm64e-user-va.patch
 native-wcomb-dram-carveouts.patch
 # amethyst: the Wi-Fi supplicant job and executable from the add-on: xpc/ over /System/Library/xpc, wifi-bin/ over /usr/libexec (asteroids zzzzzzzzzb + zzzzzzzzzc)
 native-wifi-supplicant-mounts.patch
+# amethyst: readdir of /usr/libexec goes on below the add-on's wifi-bin/ (dasd and gamed aborted on missing resources)
+native-libexec-union-readdir.patch
 # amethyst: define the platform sleep and PSCI idle hooks UniXNU v2 ArmCpu links against; never installed on this board (no platform-sleep / armcpu-psci-idle)
 native-armcpu-platform-hooks.patch
 # amethyst: Safari, App Store and the other staged system apps over /Applications (UniXNU-sheng native_staged_apps_union + bindfs_vget)

@@ -1,0 +1,22 @@
+amethyst: list the OS's files in /usr/libexec under the add-on's wifi-bin/ union. getdirentries64 reported the end of the directory
+after the add-on's one entry and libc's readdir stops there; the core's native-union-readdir-eof.patch covers only the SystemOS union.
+The next call continues in the covered directory. Found from the crash recorder (kaud14 to kaud17w) and by reading
+libc's readdir and bindfs; not yet confirmed on hardware.
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -11315,6 +11315,15 @@
+ 	    (user_ssize_t)bufsize != uio_resid(auio)) {
+ 		*eofflag = 0;
+ 	}
++	/*
++	 * amethyst: the same for the add-on's wifi-bin/ over /usr/libexec. Its one file was all readdir returned, so CoreFoundation found
++	 * none of the resources there: dasd (freezer_app_ranking_model.mlmodelc) and gamed (GKCentralCache.momd) aborted on a nil path.
++	 */
++	if (*eofflag && (vp->v_flag & VROOT) && (vp->v_mount->mnt_flag & MNT_UNION) &&
++	    strcmp(vp->v_mount->mnt_vfsstat.f_mntonname, "/usr/libexec") == 0 &&
++	    (user_ssize_t)bufsize != uio_resid(auio)) {
++		*eofflag = 0;
++	}
+ #endif /* CONFIG_UNION_MOUNTS */
+ 
+ 	vnode_put(vp);

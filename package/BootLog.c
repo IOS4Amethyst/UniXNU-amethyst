@@ -212,6 +212,17 @@ extern volatile int32_t amethyst_video_stats[24] __attribute__((weak_import));
 extern volatile uint32_t amethyst_video_survey[16] __attribute__((weak_import));
 extern char amethyst_video_text[128] __attribute__((weak_import));
 extern volatile uint32_t amethyst_video_trace[25] __attribute__((weak_import));
+// The VideoToolbox service (drivers/QcomIris/kernel, step 8).
+extern volatile uint32_t vt_paravirt_stage __attribute__((weak_import)), vt_paravirt_opens __attribute__((weak_import)),
+    vt_paravirt_messages __attribute__((weak_import)), vt_paravirt_refused __attribute__((weak_import)),
+    vt_paravirt_dropped __attribute__((weak_import)), vt_paravirt_buffer_fail __attribute__((weak_import)),
+    vt_paravirt_closes __attribute__((weak_import)), vt_host_sessions __attribute__((weak_import)),
+    vt_host_frames_in __attribute__((weak_import)), vt_host_frames_out __attribute__((weak_import)),
+    vt_host_frames_dropped __attribute__((weak_import)), vt_host_errors __attribute__((weak_import)),
+    vt_host_error_stage __attribute__((weak_import)), vt_host_unknown __attribute__((weak_import)),
+    vt_host_last_unknown __attribute__((weak_import)), vt_host_trace_count __attribute__((weak_import));
+extern volatile int32_t vt_host_error_value __attribute__((weak_import));
+extern char vt_host_trace[8][112] __attribute__((weak_import));   // QCOM_IRIS_HEAP_TABLES
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
@@ -1712,6 +1723,25 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       unsigned used = (unsigned)snprintf(row, sizeof row, "[video-hfi] n=%u", all);
       for (uint32_t i = 0; i < shown && used + 10 < sizeof row; ++i)
         used += (unsigned)snprintf(row + used, sizeof row - used, " %08x", amethyst_video_trace[1 + (all - shown + i) % 24]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+  }
+  // The VideoToolbox service: 2 published | processes that opened it, closed; messages, refused, dropped; sessions; frames in, out, thinned;
+  // errors with the last one's place and value; then its last eight lines, oldest first.
+  if (&vt_paravirt_stage && vt_paravirt_stage) {
+    char row[240];
+    snprintf(row, sizeof row, "[video-vt] st=%u open=%u/%u msg=%u/%u/%u buf=%u ses=%u frames=%u/%u/%u err=%u@%u:%d unk=%u:%x n=%u",
+             vt_paravirt_stage, vt_paravirt_opens, vt_paravirt_closes, vt_paravirt_messages, vt_paravirt_refused, vt_paravirt_dropped,
+             vt_paravirt_buffer_fail, vt_host_sessions, vt_host_frames_in, vt_host_frames_out, vt_host_frames_dropped, vt_host_errors,
+             vt_host_error_stage, vt_host_error_value, vt_host_unknown, vt_host_last_unknown, vt_host_trace_count);
+    at = put(out, at, cap, row, sizeof row);
+    const uint32_t all = vt_host_trace_count, shown = all < 8 ? all : 8;
+    for (uint32_t i = 0; i < shown; ++i) {
+      char line[112];
+      memcpy(line, vt_host_trace[(all - shown + i) % 8], sizeof line);   // written meanwhile: keep it one line of text
+      line[sizeof line - 1] = 0;
+      for (char *p = line; *p; ++p) if (*p < ' ' || *p > '~') *p = ' ';
+      snprintf(row, sizeof row, "VT %s", line);
       at = put(out, at, cap, row, sizeof row);
     }
   }

@@ -678,7 +678,11 @@ static void fwHandleCmd(const void *message, uint32_t size) {
 extern "C" {
 int qcom_iris_core_get(struct qcom_iris_core *) { return 0; }
 void qcom_iris_core_put(struct qcom_iris_core *) {}
-int qcom_iris_core_init(struct qcom_iris_core *c) { c->state = QcomIrisCoreInit; c->num_vpp_pipe = 4; return 0; }
+int qcom_iris_core_init(struct qcom_iris_core *c) { c->state = QcomIrisCoreInit; c->num_vpp_pipe = 4;
+#ifdef QCOM_IRIS_MAX_4K   /* a VPU 2 board: SM7635 */
+    c->num_vpp_pipe = 2; c->vpu2 = true;
+#endif
+    return 0; }
 uint32_t qcom_iris_core_session_id(struct qcom_iris_core *c) { return ++c->next_session_id; }
 int qcom_iris_core_add_session(struct qcom_iris_core *c, struct qcom_iris_session *s) {
     for (unsigned i = 0; i < QcomIrisMaxSessions; ++i)
@@ -1168,7 +1172,7 @@ static void testVtDecode(GuestHarness &g, uint32_t codec, uint16_t w, uint16_t h
         CHECK(fw.decodeOrder);
         if (codec == cc("av01")) {
             CHECK(fw.sawPartialBuf && !fw.sawNonComvBuf);
-            CHECK(fw.sawUbwcProp && fw.sawFilmGrainOpsc && fw.sawSuperBlockOpsc);
+            CHECK(!fw.sawUbwcProp && fw.sawFilmGrainOpsc && fw.sawSuperBlockOpsc);
             if (expectDupSeqSuppressed) CHECK(fw.lastInputBytes == frame1.size());
         } else if (codec == cc("hvc1")) {
             CHECK(fw.sawTierVal == 1);
@@ -1558,7 +1562,9 @@ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h
 
 int main(void) {
     /* 1. Direct IrisMedia iris-encoder verification */
+#ifndef QCOM_IRIS_MAX_4K   /* its limits are VPU 3's, and no VPU 2 board builds the encoder */
     testDirectIrisEncoder();
+#endif
 
     /* 2. Full VtHost + IrisMedia + IrisSession + IrisBuffers + HFI Gen2 roundtrip */
     CHECK(vt_host_available());
@@ -1577,9 +1583,14 @@ int main(void) {
         CHECK(containsBytes(raw, reinterpret_cast<const uint8_t *>("com.unixnu.videodecoder.iris.avc"), 32));
         CHECK(containsBytes(raw, reinterpret_cast<const uint8_t *>("com.unixnu.videodecoder.iris.hevc"), 33));
         CHECK(containsBytes(raw, reinterpret_cast<const uint8_t *>("com.unixnu.videodecoder.iris.vp9"), 32));
+#ifdef QCOM_IRIS_MAX_4K   /* never offered there: the videos keep VideoToolbox's software decoder */
+        CHECK(!containsBytes(raw, reinterpret_cast<const uint8_t *>("com.unixnu.videodecoder.iris.av1"), 32));
+#else
         CHECK(containsBytes(raw, reinterpret_cast<const uint8_t *>("com.unixnu.videodecoder.iris.av1"), 32));
+#endif
     }
 
+#ifndef QCOM_IRIS_MAX_4K
     /* 2a. AV1 Decode: 8-bit NV12 (with av1C configOBUs + NOSHOW recycle) + 10-bit P010 (with dup OBU_SEQ_HDR dedup) */
     {
         /* av1C: marker=1/ver=1 (0x81), seq_profile=0/level=8 (0x08), tier=0/high_bd=0/12b=0/mono=0/subx=1/suby=1 (0x0c), rsv=0 + OBU_SEQUENCE_HEADER */
@@ -1593,6 +1604,7 @@ int main(void) {
         testVtDecode(g, cc("av01"), 1920, 1080, true, cc("av1C"), av1c10, av1FrameWithSeq, av1FrameNoSeq, true, true);
         printf("vthost: AV1 decode (8-bit NV12 + 10-bit P010, av1C configOBUs dedup, OPSC, NOSHOW recycle): ok\n");
     }
+#endif
 
     /* 2b. VP9 Decode: 8-bit NV12 & 10-bit P010 + NOSHOW recycle */
     {

@@ -321,7 +321,8 @@ static void regressions(void)
         assert(changed && s.caps[QcomIrisCapFilmGrain].value == 1 && s.caps[QcomIrisCapSuperBlock].value == 1);
         const unsigned out_before = count;
         assert(!qcom_iris_decoder_start_output(&s, 1920, 1088));
-        assert(find(out_before, HFI_PROP_UBWC_STRIDE_SCANLINE, HFI_PORT_RAW) >= 0);
+        /* Linear NV12/P010 output must not send HFI_PROP_UBWC_STRIDE_SCANLINE. */
+        assert(find(out_before, HFI_PROP_UBWC_STRIDE_SCANLINE, HFI_PORT_RAW) < 0);
         const int fg_idx = find(out_before, HFI_PROP_AV1_FILM_GRAIN_PRESENT, HFI_PORT_RAW);
         const int sb_idx = find(out_before, HFI_PROP_AV1_SUPER_BLOCK_ENABLED, HFI_PORT_RAW);
         assert(fg_idx >= 0 && sent[fg_idx].payload0 == 1);

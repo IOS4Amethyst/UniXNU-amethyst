@@ -244,8 +244,9 @@ IOUserClient *openSurfaceClient(task_t task) {
     return client;
 }
 
-// IOSurface.framework's selectors (IOSurfaceRootUserClient, iPadOS 27 / macOS 27).
-enum : uint32_t { SurfaceRelease = 1, SurfaceLookup = 4, SurfaceLookupFromPort = 0x22, SurfaceCreatePort = 0x23 };
+// IOSurface.framework's selectors & traps (IOSurfaceRootUserClient, iPadOS 27 / macOS 27).
+enum : uint32_t { SurfaceRelease = 1, SurfaceLookup = 4, SurfaceLookupFromPort = 0x22, SurfaceCreatePort = 0x23,
+                  SurfaceTrapRelease = 4, SurfaceTrapDestroyMap = 5 };
 
 IOReturn surfaceMethod(IOUserClient *client, uint32_t selector, const uint64_t *input, uint32_t inputCount, uint64_t *output,
                        uint32_t outputCount, void *structure, uint32_t structureSize) {
@@ -288,10 +289,26 @@ IOUserClient *processSurfaceClient(int pid) {
     return found;
 }
 
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+IOReturn surfaceTrap(IOUserClient *client, uint32_t index, uint32_t id) {
+    IOService *target = nullptr;
+    IOExternalTrap *trap = client ? client->getTargetAndTrapForIndex(&target, index) : nullptr;
+    if (!trap || !target || !trap->func) return kIOReturnUnsupported;
+    IOTrap func = trap->func;
+    return (target->*func)(reinterpret_cast<void *>(uintptr_t(id)), nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+#endif
+
 void releaseSurface(IOUserClient *client, uint32_t id) {
-    const uint64_t input = id;
     if (client && id) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        // Matches macOS 27 IOSurfaceClientRelease: IOConnectTrap1(4, id) then IOConnectTrap1(5, id).
+        IOReturn r = surfaceTrap(client, SurfaceTrapRelease, id);
+        if (r == kIOReturnSuccess) r = surfaceTrap(client, SurfaceTrapDestroyMap, id);
+#else
+        const uint64_t input = id;
         const IOReturn r = surfaceMethod(client, SurfaceRelease, &input, 1, nullptr, 0, nullptr, 0);
+#endif
         if (r != kIOReturnSuccess) failed(43, r);
     }
 }
@@ -3181,6 +3198,7 @@ bool av1HasSequenceHeader(const uint8_t *p, uint32_t size) {
             ++off;
         }
         if (obuType == 1u) return true;   // OBU_SEQUENCE_HEADER
+        if (obuType == 3u || obuType == 6u) return false;   // frame header / frame precedes no seq header
         if (!hasSize) return false;
         uint64_t obuSize = 0;
         bool done = false;
@@ -3193,6 +3211,27 @@ bool av1HasSequenceHeader(const uint8_t *p, uint32_t size) {
         off += uint32_t(obuSize);
     }
     return false;
+}
+
+// If an AV1 sample begins with an OBU_TEMPORAL_DELIMITER (type 2), return its byte length so
+// av1C configOBU can be inserted immediately after it (preserving canonical TU ordering).
+uint32_t av1LeadingTdLength(const uint8_t *p, uint32_t size) {
+    if (size < 2u || (p[0] & 0x80u) || ((p[0] >> 3) & 0x0fu) != 2u) return 0;
+    uint32_t off = 1u;
+    if (p[0] & 0x04u) {
+        if (off >= size) return 0;
+        ++off;
+    }
+    if ((p[0] & 0x02u) == 0u) return 0;
+    uint64_t obuSize = 0;
+    bool done = false;
+    for (unsigned k = 0; k < 5 && off < size; ++k) {
+        const uint8_t b = p[off++];
+        obuSize |= uint64_t(b & 0x7fu) << (7u * k);
+        if ((b & 0x80u) == 0u) { done = true; break; }
+    }
+    if (!done || obuSize > uint64_t(size - off)) return 0;
+    return off + uint32_t(obuSize);
 }
 
 // Whether a sample is a sync sample: its first VCL NAL unit an HEVC IRAP picture (types 16-23) or an H.264 IDR one (5).
@@ -3304,25 +3343,36 @@ int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
     if (!bytes) return -12904;
     uint32_t at = 0;
     const uint8_t start[4] = {0, 0, 0, 1};
+    uint32_t bodyOff = 0;
     if (!s->parametersSent) {
-        const bool skipDupSeq = s->codec == cc("av01") && s->parameterSetsSize &&
+        const bool isAv1 = s->codec == cc("av01");
+        const bool skipDupSeq = isAv1 && s->parameterSetsSize &&
                                 av1HasSequenceHeader(sdat.body, sdat.size);
         if (s->parameterSetsSize && !skipDupSeq) {
-            memcpy(bytes, s->parameterSets, s->parameterSetsSize);
-            at = s->parameterSetsSize;
+            const uint32_t tdLen = isAv1 ? av1LeadingTdLength(sdat.body, sdat.size) : 0;
+            if (tdLen && tdLen <= capacity) {
+                memcpy(bytes, sdat.body, tdLen);
+                at = tdLen;
+                bodyOff = tdLen;
+            }
+            if (at + s->parameterSetsSize <= capacity) {
+                memcpy(bytes + at, s->parameterSets, s->parameterSetsSize);
+                at += s->parameterSetsSize;
+            }
         }
         s->parametersSent = true;
     }
     const uint32_t prefix = at;
-    const uint8_t *p = sdat.body, *end = sdat.body + sdat.size;
+    const uint8_t *p = sdat.body + bodyOff, *end = sdat.body + sdat.size;
     // The temporal layer of the frame's first VCL NAL unit (HEVC types 0-31; nuh_temporal_id_plus1 the low 3 bits of byte 2).
     uint8_t tid = 0;
     bool vcl = !hevcSession(s);
     if (s->nalLength == 0) {
-        if (at + sdat.size <= capacity) {
-            memcpy(bytes + at, sdat.body, sdat.size);
-            at += sdat.size;
-        } else failed(7, int32_t(sdat.size));
+        const uint32_t rem = sdat.size - bodyOff;
+        if (at + rem <= capacity) {
+            memcpy(bytes + at, sdat.body + bodyOff, rem);
+            at += rem;
+        } else failed(7, int32_t(rem));
     } else while (uint32_t(end - p) > s->nalLength) {
         uint32_t length = 0;
         for (uint32_t i = 0; i < s->nalLength; ++i) length = length << 8 | p[i];

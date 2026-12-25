@@ -57,3 +57,10 @@ clang++ $vt_cxxflags -c "$root/tests/vthost_host.cpp" -o "$out/vt_test.o"
 clang++ -fsanitize=address,undefined -pthread "$out/vt_vpu_buf.o" "$out/vt_buffers.o" "$out/vt_hfi.o" "$out/vt_session.o" \
     "$out/vt_media.o" "$out/vt_host.o" "$out/vt_test.o" -o "$out/vthost_host"
 "$out/vthost_host"
+# The same path as a VPU 2 board builds it: two pipes, 4096 a side, no AV1.
+clang++ $vt_cxxflags -DQCOM_IRIS_MAX_4K=1 -c "$root/kernel/IrisMedia.cpp" -o "$out/vt2_media.o"
+clang++ $vt_cxxflags -DQCOM_IRIS_MAX_4K=1 -c "$root/kernel/VtHost.cpp" -o "$out/vt2_host.o"
+clang++ $vt_cxxflags -DQCOM_IRIS_MAX_4K=1 -c "$root/tests/vthost_host.cpp" -o "$out/vt2_test.o"
+clang++ -fsanitize=address,undefined -pthread "$out/vt_vpu_buf.o" "$out/vt_buffers.o" "$out/vt_hfi.o" "$out/vt_session.o" \
+    "$out/vt2_media.o" "$out/vt2_host.o" "$out/vt2_test.o" -o "$out/vthost_host_vpu2"
+"$out/vthost_host_vpu2"

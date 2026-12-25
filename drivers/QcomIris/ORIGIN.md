@@ -1,6 +1,6 @@
 # Where this comes from
 
-- Base: github.com/UniXNU QcomIris at `aff7b7f` (GPL-2.0-only; `kernel/VtParavirt.cpp` BSD-2-Clause-Patent; see each file's header and LICENSE).
+- Base: github.com/UniXNU QcomIris at `3944d59` (GPL-2.0-only; `kernel/VtParavirt.cpp` BSD-2-Clause-Patent; see each file's header and LICENSE).
 - VPU2 (IRIS2, two pipes) support: the changes marble (SM7475) made on `99942eb`: the `vpu2` flag and hardware mode. Its missing COMV count and late, empty RESUME were
   dropped again: Linux and Qualcomm's driver for this SoC (volcano) send both as on VPU3.
 - `tools/fetch-sources.py` downloads four files of Linux v7.3.3 (GPL-2.0-only), checked by hash; they are not stored here.

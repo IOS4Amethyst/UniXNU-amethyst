@@ -1,0 +1,19 @@
+amethyst: DIOCGETSTARTERS with no references returns an empty list. iOS 27's pfd left with exit 3 every 10 s: it accepts ENOENT, but reads errno again after logging.
+
+--- a/bsd/net/pf_ioctl.c
++++ b/bsd/net/pf_ioctl.c
+@@ -2393,7 +2393,13 @@
+ 	switch (cmd) {
+ 	case DIOCGETSTARTERS: {
+ 		if (nr_tokens == 0) {
+-			error = ENOENT;
++			/* An empty list, not ENOENT: pfd logs that answer and then
++			 * tests errno again, which the log call may have changed. */
++			if (p64) {
++				tok64->size = 0;
++			} else {
++				tok32->size = 0;
++			}
+ 			break;
+ 		}
+ 		if (os_mul_overflow(sizeof(struct pfioc_token), nr_tokens, &token_alloc_size)) {

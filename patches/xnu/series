@@ -22,3 +22,5 @@ native-armcpu-platform-hooks.patch
 native-staged-apps-union.patch
 # amethyst: with saved data on, LaunchServices' database is rebuilt at every boot so the staged apps stay (UniXNU-sheng)
 native-ls-store-persist.patch
+# amethyst: no pf starter references is an empty list, so pfd stays up (it left with exit 3 every 10 s)
+native-pf-empty-starters.patch

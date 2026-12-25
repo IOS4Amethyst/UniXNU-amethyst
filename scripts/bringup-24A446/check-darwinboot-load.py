@@ -63,6 +63,19 @@ def kernel_header(b):
     return None
 
 
+def kext_data(b, at, segs):
+    """XNU maps the kexts' data from the kernel's empty __PRELINK_DATA to the end of the collection's __DATA (arm_vm_init.c, asserts off in
+    RELEASE). A marker outside it gives a negative size: the kexts' data stays unmapped and startup hangs without a log (kaud27 to kaud33)."""
+    root = next((s for s in segs if s[0] == '__DATA'), None)
+    o, end = at + 32, at + 32 + struct.unpack_from('<I', b, at + 20)[0]
+    while o < end:
+        cmd, length = struct.unpack_from('<II', b, o)
+        if cmd == 0x19 and b[o + 8:o + 24].rstrip(b'\0') == b'__PRELINK_DATA':
+            va, size = struct.unpack_from('<QQ', b, o + 24)
+            need(root and not size and root[1] <= va <= root[1] + root[2], f'__PRELINK_DATA {va:#x}+{size:#x} is not an empty marker in __DATA')
+        o += length
+
+
 def check(b):
     segs, entry = header(b, 0)
     if struct.unpack_from('<I', b, 12)[0] != 12:
@@ -81,6 +94,7 @@ def check(b):
                 need(not found and kind == 2 and b[at + 8:at + 12] == b[8:12] and flags & 0x80000000,
                      f'{name}: file type {kind}, CPU subtype {b[at + 8:at + 12].hex()} (collection {b[8:12].hex()}), flags {flags:#x}')
                 found = True
+                kext_data(b, at, segs)
                 child, child_entry = header(b, at)
                 need(child_entry == entry, f'{name}: entry {child_entry:#x}, collection {entry:#x}')
                 for n, v, s, f, fs, prot in child:

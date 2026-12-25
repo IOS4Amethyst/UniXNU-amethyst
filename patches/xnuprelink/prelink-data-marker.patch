@@ -1,0 +1,31 @@
+From cd0725b3d111a84950e9b168ddc127877f91e6ba Mon Sep 17 00:00:00 2001
+From: rpone <rponeawa@qq.com>
+Date: Sat, 19 Dec 2026 09:08:33 +0800
+Subject: [PATCH] fix(fileset): keep empty __PRELINK_DATA marker at root __DATA
+ start
+
+---
+ fileset_layout.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/fileset_layout.py b/fileset_layout.py
+index 0c5a57d..0187dd6 100644
+--- a/fileset_layout.py
++++ b/fileset_layout.py
+@@ -181,7 +181,12 @@ class Layout:
+                 continue
+             if segment['size']:
+                 raise ValueError(f'Unclassified native segment {segment["name"]}')
+-            address = self.end('__DATA') if segment['name'] == '__PRELINK_DATA' else self.end('__KLD')
++            if segment['name'] == '__PRELINK_DATA':
++                # Zero-sized marker stays at the start of root __DATA even when
++                # native __DATA is deferred to a separate __NATIVE_DATA segment.
++                address = self.roots['__DATA']['va']
++            else:
++                address = self.end('__KLD')
+             self.reserve(segment['name'], address)
+         self.size = self.cursor
+         self.validate()
+-- 
+2.53.0
+

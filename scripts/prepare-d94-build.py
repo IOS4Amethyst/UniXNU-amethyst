@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tomllib
 import shutil
+import subprocess
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--core', type=Path, required=True)
@@ -14,6 +15,10 @@ p.add_argument('--device', type=Path, required=True)
 a = p.parse_args()
 if not (a.core / 'kits/XnuPrelink/fileset_match.py').is_file():
     raise SystemExit('Initialize the pinned kits/XnuPrelink submodule before preparing the donor fixture')
+# Upstream XnuPrelink cd0725b, until the pin contains it: without it a kernel whose __DATA no longer fits the collection's hangs at startup.
+marker = (a.device / 'patches/xnuprelink/prelink-data-marker.patch').resolve()
+if 'Zero-sized marker stays at the start of root __DATA' not in (a.core / 'kits/XnuPrelink/fileset_layout.py').read_text():
+    subprocess.run(['git', 'apply', str(marker)], cwd=a.core / 'kits/XnuPrelink', check=True)
 name = 'ios-27.0.1-24A446-d94ap'
 source = a.device / 'profiles/os' / name
 shutil.copytree(source, a.core / 'profiles/os' / name)

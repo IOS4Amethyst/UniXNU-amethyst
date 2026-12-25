@@ -203,6 +203,21 @@ int nw_wifi_scan(const u8 *ssid, size_t length) {
   } else scan_ack_pending = true;
   lx_shared_spin_unlock(&boundary_lock); return 0;
 }
+/* The channel of a join's first scan, under the boundary lock. The Settings list already identifies candidate channels; only the first
+ * scan is limited, so upstream can expand its search on a later retry. The strongest access point of the network, but one at 5 GHz or
+ * above goes first when its signal is good (JOIN_5GHZ_DBM): the supplicant ranks it first there anyway, and with only the 2.4 GHz channel
+ * scanned it tried a stale 5 GHz entry, failed and settled for 2.4 GHz at 20 MHz (kaud17w). 0: the network is not in the list. */
+enum { JOIN_5GHZ_DBM = -72 };
+static u32 join_frequency(const u8 *ssid, size_t length, const u8 *address) {
+  int best = -1000; u32 frequency = 0;
+  for (unsigned i = 0; i < bss_count; i++) {
+    const struct nw_bss_info *bss = &bsses[i];
+    if (bss->ssid_len != length || memcmp(bss->ssid, ssid, length) || (address && !ether_addr_equal(address, bss->bssid))) continue;
+    const int rank = bss->signal_dbm + (bss->freq_mhz >= 5000 && bss->signal_dbm >= JOIN_5GHZ_DBM ? 200 : 0);
+    if (rank > best) { best = rank; frequency = bss->freq_mhz; }
+  }
+  return frequency;
+}
 int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char *password, size_t password_length) {
   if (!ssid || !length || length > 32 || password_length > 64 ||
       (password && password_length < 8) || (!password && password_length)) return -EINVAL;
@@ -212,15 +227,7 @@ int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char
   memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_JOIN_REQUEST;
   memcpy(ui.ssid, ssid, length); ui.ssid_length = length;
   if (address) { ui.has_bssid = 1; memcpy(ui.bssid, address, ETH_ALEN); }
-  /* The Settings list already identifies candidate channels. Limit only the
-   * first scan, leaving upstream free to expand its search on a later retry. */
-  int best_signal = -200;
-  for (unsigned i = 0; i < bss_count; i++) {
-    const struct nw_bss_info *bss = &bsses[i];
-    if (bss->ssid_len != length || memcmp(bss->ssid, ssid, length) ||
-        (address && !ether_addr_equal(address, bss->bssid)) || bss->signal_dbm <= best_signal) continue;
-    best_signal = bss->signal_dbm; ui.frequency = bss->freq_mhz;
-  }
+  ui.frequency = join_frequency(ssid, length, address);
   if (password) { ui.password_length = password_length; memcpy(ui.password, password, password_length); }
   clear_connection(NW_STA_AUTH); status.ssid_len = length; memcpy(status.ssid, ssid, length); epoch++;
   join_waiting = true; join_deadline = lx_now_ms() + 30000;

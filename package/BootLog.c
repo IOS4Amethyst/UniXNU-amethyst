@@ -309,6 +309,8 @@ extern unsigned native_legacy_clients_dump(char *, unsigned) __attribute__((weak
 extern unsigned native_legacy_swap_timeline(char *, unsigned) __attribute__((weak_import));
 extern unsigned native_legacy_prepare_report(char *, unsigned) __attribute__((weak_import));
 extern char native_adreno_metal_rows[48][96] __attribute__((weak_import));
+extern char native_adreno_shader_rows[512][160] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_shader_count __attribute__((weak_import));
 extern unsigned native_legacy_state_words(char *, unsigned) __attribute__((weak_import));
 extern volatile uint32_t native_adreno_view_diag[6] __attribute__((weak_import));
 extern int boot_reset_probe(char *, unsigned) __attribute__((weak_import));
@@ -706,6 +708,23 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       if (!shown++) at = put(out, at, cap, "[metal table]", 14);
       at = put(out, at, cap, (const char *)native_adreno_metal_rows[r], 96);
     }
+  }
+  // The shaders the Metal driver compiled (its bundle has the file log-shaders), each row in the three slots after it arrived:
+  // program|function|ms|flags|constants. A slot has room for about 60; a burst is spread over the next slots.
+  if (&native_adreno_shader_rows && &native_adreno_shader_count) {
+    static uint32_t from[3];
+    const uint32_t all = native_adreno_shader_count, end = all < 512 ? all : 512, last = from[2] + 60 < end ? from[2] + 60 : end;
+    if (from[0] < last) {
+      char head[64];
+      snprintf(head, sizeof head, "[metal shaders] %u", all);
+      at = put(out, at, cap, head, sizeof head);
+      for (uint32_t r = from[0]; r < last && at + 200 < cap; ++r) {
+        char row[176];
+        snprintf(row, sizeof row, "%u|%.159s", r, (const char *)native_adreno_shader_rows[r]);
+        at = put(out, at, cap, row, sizeof row);
+      }
+    }
+    from[0] = from[1]; from[1] = from[2]; from[2] = last;
   }
   // The framebuffer user clients' notification slots (is the render server's vsync registered?).
   if (log_gpu_on && &native_legacy_clients_dump) {
@@ -2135,7 +2154,7 @@ static const char *const log_group_arg[LogGroups] = {"log-gpu", "log-display", "
 static uint32_t log_group_on;
 // Tag prefixes by group, the first match wins ("gpu dcvs" before "gpu"); a tag in no list is a system row.
 static const struct {const char *prefix; uint8_t group;} log_tags[] = {
-  {"metal table", LogSys},   // the Metal driver's refusals, short and wanted in every log
+  {"metal shaders", LogSys}, {"metal table", LogSys},   // the Metal driver's refusals, short and wanted in every log
   {"gpu dcvs", LogPower}, {"gpu", LogGpu}, {"ring", LogGpu}, {"ib]", LogGpu}, {"fence", LogGpu}, {"metal", LogGpu}, {"mfb", LogGpu},
   {"bo ", LogGpu}, {"vm ", LogGpu}, {"import", LogGpu}, {"walk", LogGpu}, {"coherence", LogGpu},
   {"display", LogDisplay}, {"direct scanout", LogDisplay}, {"scanout", LogDisplay}, {"dpu", LogDisplay}, {"swap", LogDisplay},

@@ -1,0 +1,40 @@
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -28,6 +28,29 @@
+ extern "C" volatile uint32_t native_adreno_table_switches[8];
+ /* The plugin's telemetry table (rows of text the Metal bridge keeps), sent as markers: 0xC000|row starts a row, 0x8000|(a<<7)|b appends two characters. */
+ extern "C" {char native_adreno_metal_rows[48][96];volatile uint32_t native_adreno_metal_rows_seq;}
++/* amethyst: the shaders the Metal driver had to compile, for the next precompiled pack (scripts/build-ios-shader-pack.py). 0xC040 starts the
++ * next row for the calling thread, its 0x8000 characters follow; full means later ones are only counted. BootLog.c prints the new rows. */
++extern "C" {char native_adreno_shader_rows[512][160];volatile uint32_t native_adreno_shader_count;}
++static struct {thread_t thread;uint32_t row,length;} native_adreno_shader_writer[8];
++static bool native_adreno_shader_text(uint32_t value) {
++    const thread_t self=current_thread();
++    if(value==0xC040) {
++        const uint32_t row=__atomic_fetch_add(&native_adreno_shader_count,1u,__ATOMIC_RELAXED);
++        auto &w=native_adreno_shader_writer[row&7];
++        for(auto &old:native_adreno_shader_writer)if(old.thread==self)old.thread=nullptr;
++        w.thread=nullptr;w.row=row;w.length=0;w.thread=self;
++        return true;
++    }
++    for(auto &w:native_adreno_shader_writer) {
++        if(w.thread!=self)continue;
++        if(value>=0xC000) {w.thread=nullptr;return false;}   /* this thread went on to an ordinary row */
++        const char pair[2]={char((value>>7)&0x7f),char(value&0x7f)};
++        const uint32_t row=w.row;
++        for(unsigned i=0;i<2;++i)if(pair[i] && row<512 && w.length<sizeof(native_adreno_shader_rows[0])-1)native_adreno_shader_rows[row][w.length++]=pair[i];
++        return true;
++    }
++    return false;
++}
+ 
+ extern "C" {
+ struct NativeAdrenoMetalDiag native_adreno_metal_diag;
+@@ -757,6 +780,7 @@
+         /* Text stream into report2, one character per marker: 0x7fff starts a line, 0x70cc appends character cc. It needs no connection,
+          * so the plugin's Turnip watchdog can report while Turnip itself holds its connection slot. Not counted as markers. */
+         if(value>=0x8000) {
++            if(native_adreno_shader_text(value))return kIOReturnUnsupported;
+             static unsigned row=48,length;
+             if(value>=0xC000) {
+                 row=value&0x3f;length=0;

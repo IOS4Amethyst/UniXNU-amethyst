@@ -6,7 +6,10 @@ the compiler revision, chip, flags and shader, so an entry from another compiler
 cpp/air-to-nir or the Mesa pin changes. Covered: functions without Metal function constants (241 of QuartzCore's 249; RenderBox's 65
 specialized ones are not). The pack derives from Apple's shaders: never commit it.
 
-  build-ios-shader-pack.py --core UNIXNU_CORE --nativemetal DIR --mesa GIT --os-root DIR --work DIR [--driver NativeAdrenoMetal]
+A boot with the driver's log-shaders file lists what each process still compiled ([metal shaders] rows); --rows LOG adds those, with
+their function constants, so the next pack covers them too.
+
+  build-ios-shader-pack.py --core UNIXNU_CORE --nativemetal DIR --mesa GIT --os-root DIR --work DIR [--driver NativeAdrenoMetal] [--rows LOG]
 Then: addon-trustcache.py adddir ADDON OUT addons/NativeAdrenoMetal.bundle WORK/pack   (a data file: the trust cache does not change)
 Needs clang++, ninja, bison, flex, zlib. --mesa: any Mesa clone that holds the pinned commit.
 """
@@ -28,11 +31,37 @@ def run(*command, **more):
     subprocess.run([str(c) for c in command], check=True, **more)
 
 
+ROW = re.compile(r'^\d+\|([^|]*)\|([^|]+)\|\d+\|([0-9a-f]+)(r-?\d+)?(?:w(\d+)x(\d+)x(\d+))?(g[0-9a-f]+)?(u\d+)?(l[\d+]+)?(?:\|([0-9a-f:,]+))?$')
+
+
+def shader_rows(texts):
+    """The boot log's [metal shaders] rows as precompiler manifest entries, and how many rows cannot be one."""
+    entries, left, inside = {}, set(), False
+    for line in '\n'.join(texts).splitlines():
+        line = line.strip()
+        if line.startswith('['):
+            inside = line.startswith('[metal shaders]')
+        m = ROW.match(line) if inside else None
+        if not m:
+            if inside and line.count('|') >= 3: left.add(line.split('|', 1)[1])   # cut short, or not a row this knows
+            continue
+        _, fn, flags, failed, *size, mask, ubo, linked, constants = m.groups()
+        fcs = [c.split(':') for c in constants.split(',')] if constants else []
+        # A global-address mask, UBO specialization or linked functions are not in the precompiler's manifest.
+        if failed or mask or ubo or linked or any(len(c) != 3 or not c[2] or len(c[2]) % 2 for c in fcs):
+            left.add(line.split('|', 1)[1]); continue
+        e = {'metallib_sha256': '*', 'fn': fn, 'flags': int(flags, 16), 'fcs': [[int(i), int(t, 16), h] for i, t, h in fcs]}
+        if size[0]: e['local_size'] = [int(x) for x in size]
+        entries[json.dumps(e, sort_keys=True)] = e
+    return [entries[k] for k in sorted(entries)], len(left)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ('core', 'nativemetal', 'mesa', 'os-root', 'work'):
         p.add_argument('--' + name, type=Path, required=True)
     p.add_argument('--driver', type=Path, help='the built driver: its compiler revision must match')
+    p.add_argument('--rows', type=Path, action='append', default=[], help='a decoded boot log with [metal shaders] rows')
     a = p.parse_args(); core, nm, work, root = (x.resolve() for x in (a.core, a.nativemetal, a.work, a.os_root)); work.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('IR3_', 'FD_MESA_', 'NIR_', 'MESA_SHADER_', 'TU_', 'NM_AIR_', 'NATIVE_METAL_'))}
     pins = json.loads((core / 'scripts/data/adreno-compiler-inputs.json').read_text()); mesa, host, venv, stub = (work / n for n in ('mesa', 'host', 'venv', 'stub'))
@@ -65,10 +94,16 @@ def main():
     cache = work / 'cache'; shutil.rmtree(cache, ignore_errors=True); cache.mkdir()
     found = subprocess.run(['find', root, '-type', 'f', '-name', '*.metallib'], check=True, capture_output=True, text=True).stdout.splitlines()
     libraries = sorted(f for f in map(Path, found) if not SKIP.search(str(f.relative_to(root))))
+    extra = []
+    if a.rows:
+        entries, left = shader_rows([f.read_text(errors='replace') for f in a.rows])
+        print(f'{len(entries)} shaders from the boot log, {left} rows that cannot be precompiled')
+        if entries:
+            (work / 'rows.json').write_text(json.dumps({'entries': entries})); extra = ['--fc-manifest', work / 'rows.json']
 
     def compile_one(f):
         try:
-            r = subprocess.run([tool, f, '--cache-dir', cache, '--fs-desc-set-1', '--chip', CHIP], capture_output=True, text=True, env=env, timeout=60)
+            r = subprocess.run([tool, f, '--cache-dir', cache, '--fs-desc-set-1', '--chip', CHIP, *extra], capture_output=True, text=True, env=env, timeout=60)
         except subprocess.TimeoutExpired:
             return f, 'timed out: what it finished is kept'
         return f, None if r.returncode == 0 else f'exit {r.returncode}'

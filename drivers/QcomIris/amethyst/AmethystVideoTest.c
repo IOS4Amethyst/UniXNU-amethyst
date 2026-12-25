@@ -123,6 +123,11 @@ void amethyst_video_test_setup(struct amethyst_video_test *t, const struct ameth
     t->session.vpu2 = vpu2;
 }
 
+static enum amethyst_video_test_step gave_up(struct amethyst_video_test *t, enum amethyst_video_test_step step, uint32_t reason)
+{
+    if (!t->error) t->error = reason;
+    return step;
+}
 static enum amethyst_video_test_step decode(struct amethyst_video_test *t)
 {
     struct qcom_iris_session *s = &t->session;
@@ -134,11 +139,12 @@ static enum amethyst_video_test_step decode(struct amethyst_video_test *t)
     t->ops.sync(c, &t->input);
     if (qcom_iris_decoder_start_input(s)) return AmethystVideoTestStartInput;
     if (qcom_iris_session_queue_input(s, 0, t->input.device, t->input.bytes, 0, (uint32_t)bytes, 1, 0)) return AmethystVideoTestStartInput;
-    if (!t->ops.sleep(c, &t->changed, 1000) || t->failed || !t->info.supported || t->info.coded_width != AMETHYST_VIDEO_TEST_WIDTH ||
-        t->info.coded_height != AMETHYST_VIDEO_TEST_HEIGHT)
-        return AmethystVideoTestSettings;
+    if (!t->ops.sleep(c, &t->changed, 1000)) return gave_up(t, AmethystVideoTestSettings, AMETHYST_VIDEO_TEST_SILENT);
+    if (t->failed || !t->info.supported || t->info.coded_width != AMETHYST_VIDEO_TEST_WIDTH || t->info.coded_height != AMETHYST_VIDEO_TEST_HEIGHT)
+        return gave_up(t, AmethystVideoTestSettings, AMETHYST_VIDEO_TEST_SIZE | (t->info.coded_width / 16 & 0xfff) << 12 | (t->info.coded_height / 16 & 0xfff));
     unsigned want = t->info.output_min_count;
-    if (!want || want > AMETHYST_VIDEO_TEST_OUTPUTS || !t->info.output_size) return AmethystVideoTestSettings;
+    if (!want || want > AMETHYST_VIDEO_TEST_OUTPUTS || !t->info.output_size)
+        return gave_up(t, AmethystVideoTestSettings, AMETHYST_VIDEO_TEST_COUNT | (want & 0xffffff));
     for (; t->outputs < want; ++t->outputs) {
         struct amethyst_video_test_buffer *b = &t->output[t->outputs];
         if (t->ops.buffer(c, t->info.output_size, b)) return AmethystVideoTestBuffers;
@@ -149,7 +155,8 @@ static enum amethyst_video_test_step decode(struct amethyst_video_test *t)
         if (qcom_iris_session_queue_output(s, i, t->output[i].device, t->info.output_size)) return AmethystVideoTestStartOutput;
     /* one picture is all there is: the drain makes the firmware give it back */
     if (qcom_iris_decoder_drain(s)) return AmethystVideoTestStartOutput;
-    if (!t->ops.sleep(c, &t->picture, 1000) || t->failed || t->error || !t->picture_bytes) return AmethystVideoTestPicture;
+    if (!t->ops.sleep(c, &t->picture, 1000)) return gave_up(t, AmethystVideoTestPicture, AMETHYST_VIDEO_TEST_NO_PICTURE);
+    if (t->failed || t->error || !t->picture_bytes) return gave_up(t, AmethystVideoTestPicture, AMETHYST_VIDEO_TEST_EMPTY);
     struct amethyst_video_test_buffer *p = &t->output[t->picture_index];
     t->ops.sync(c, p);
     t->different = amethyst_video_test_compare(p->cpu, p->bytes, t->info.output_width, t->info.output_height);

@@ -211,6 +211,7 @@ extern char native_adsp_text[96] __attribute__((weak_import));
 extern volatile int32_t amethyst_video_stats[24] __attribute__((weak_import));
 extern volatile uint32_t amethyst_video_survey[16] __attribute__((weak_import));
 extern char amethyst_video_text[128] __attribute__((weak_import));
+extern volatile uint32_t amethyst_video_trace[25] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
@@ -1704,6 +1705,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     at = put(out, at, cap, row, sizeof row);
     if (&amethyst_video_text && amethyst_video_text[0]) {
       snprintf(row, sizeof row, "[video-text] %.127s", (const char *)amethyst_video_text);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    if (&amethyst_video_trace && amethyst_video_trace[0]) {   // the last 24 packets of a decoder session, oldest first
+      const uint32_t all = amethyst_video_trace[0], shown = all < 24 ? all : 24;
+      unsigned used = (unsigned)snprintf(row, sizeof row, "[video-hfi] n=%u", all);
+      for (uint32_t i = 0; i < shown && used + 10 < sizeof row; ++i)
+        used += (unsigned)snprintf(row + used, sizeof row - used, " %08x", amethyst_video_trace[1 + (all - shown + i) % 24]);
       at = put(out, at, cap, row, sizeof row);
     }
   }

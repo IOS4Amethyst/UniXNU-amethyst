@@ -253,6 +253,7 @@ static void handle(struct qcom_iris_core *c, uint32_t size)
     if (!qcom_iris_hfi_valid(c->message, size)) {system_error(c, 0); return;}
     const struct qcom_iris_hfi_header *h = (const struct qcom_iris_hfi_header *)c->message;
     if (h->session_id) {
+        if (c->ops->message) c->ops->message(c->ops->context, c->message);
         for (unsigned i = 0; i < QcomIrisMaxSessions; ++i)
             if (c->sessions[i] && c->sessions[i]->session_id == h->session_id) {qcom_iris_session_handle(c->sessions[i], c->message); return;}
         return;   /* iris_get_instance found none */

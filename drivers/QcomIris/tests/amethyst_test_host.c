@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum {Good, Silent, NoClose, WrongSize, HugeCount, ErrorEvent, BadIndex, BadSamples, EmptyPicture, OpenFails, NoMemory, Modes};
+enum {Good, ManyBuffers, Silent, NoClose, WrongSize, HugeCount, TooMany, ErrorEvent, BadIndex, BadSamples, EmptyPicture, OpenFails, NoMemory, Modes};
 static unsigned mode, live, memory_left;
 static bool drained;
 static struct amethyst_video_test t;
@@ -79,7 +79,7 @@ static bool sleep_(void *c, volatile uint32_t *flag, unsigned ms)
     if (mode == Silent) return false;
     if (flag == &t.changed) {
         const uint32_t size = mode == WrongSize ? 0xffffffffu : 256u << 16 | 128, crop[2] = {0, 0}, depth = 8u << 16 | 8,
-                       frames = HFI_BITMASK_FRAME_MBS_ONLY_FLAG, min = mode == HugeCount ? 0xffffffffu : 4;
+                       frames = HFI_BITMASK_FRAME_MBS_ONLY_FLAG, min = mode == HugeCount ? 0xffffffffu : mode == TooMany ? 33 : mode == ManyBuffers ? 32 : 4;
         begin();
         if (mode == ErrorEvent) add(HFI_ERROR_FATAL, HFI_PORT_NONE, 0, HFI_PAYLOAD_NONE, NULL, 0);
         add(HFI_PROP_BITSTREAM_RESOLUTION, HFI_PORT_BITSTREAM, 0, HFI_PAYLOAD_U32, &size, 4);
@@ -106,7 +106,7 @@ int main(void)
 {
     const struct amethyst_video_test_ops ops = {{NULL, send, allocate, release, wait, signal, NULL, NULL, NULL, NULL}, buffer, free_buffer, sync_, sleep_, wake};
     static const unsigned expect[Modes] = {[Good] = AmethystVideoTestDone, [Silent] = AmethystVideoTestSettings, [NoClose] = AmethystVideoTestClose,
-        [WrongSize] = AmethystVideoTestSettings, [HugeCount] = AmethystVideoTestSettings, [ErrorEvent] = AmethystVideoTestSettings,
+        [WrongSize] = AmethystVideoTestSettings, [HugeCount] = AmethystVideoTestSettings, [TooMany] = AmethystVideoTestSettings, [ErrorEvent] = AmethystVideoTestSettings,
         [BadIndex] = AmethystVideoTestPicture, [BadSamples] = AmethystVideoTestSamples, [EmptyPicture] = AmethystVideoTestPicture,
         [OpenFails] = AmethystVideoTestOpen};
     uint32_t header = 0, packet = 0;
@@ -116,6 +116,9 @@ int main(void)
         const unsigned step = amethyst_video_test_run(&t, true);
         if (step != expect[mode]) {printf("mode %u: step %u, expected %u\n", mode, step, expect[mode]); return 1;}
         assert(!live);
+        if (mode == Silent) assert(t.error == AMETHYST_VIDEO_TEST_SILENT);
+        if (mode == EmptyPicture) assert(t.error == AMETHYST_VIDEO_TEST_EMPTY);
+        assert((step == AmethystVideoTestSettings || step == AmethystVideoTestPicture) == !!t.error);   /* those two never fail without a reason */
         if (mode == BadSamples) assert(t.different == 1);
     }
     for (unsigned n = 0; n < 40; ++n) {   /* memory runs out at every allocation in turn */

@@ -52,6 +52,9 @@ volatile int32_t amethyst_video_stats[24];
  * [14] PLL0 L, [15] MVS0 CBCR */
 volatile uint32_t amethyst_video_survey[16];
 char amethyst_video_text[128];       /* the firmware's version, or its last error text */
+/* [0] packets the firmware sent to a session so far, then the last 24 as a ring: type class (bits 27-24 of the type) << 28 | type's low 12
+ * bits << 16 | flags' low byte << 8 | port. Steps 6 and 7 only. */
+volatile uint32_t amethyst_video_trace[25];
 }
 
 namespace {
@@ -379,9 +382,18 @@ void logText(void *, const char *text)
         IOLog("amethyst-video: %s\n", amethyst_video_text);
     }
 }
+void traceMessage(void *, const void *message)
+{
+    if (__atomic_load_n(&v.ready, __ATOMIC_ACQUIRE)) return;
+    for (const struct qcom_iris_hfi_packet *p = qcom_iris_hfi_next(message, nullptr); p; p = qcom_iris_hfi_next(message, p)) {
+        const uint32_t n = amethyst_video_trace[0];
+        amethyst_video_trace[1 + n % 24] = ((p->type >> 24) & 15) << 28 | (p->type & 0xfff) << 16 | (p->flags & 255) << 8 | (p->port & 255);
+        amethyst_video_trace[0] = n + 1;
+    }
+}
 const struct qcom_iris_core_ops kOps = {nullptr, powerOnController, powerOnHardware, setHwmode, powerOffHardware, powerOffController,
     loadFirmware, unloadFirmware, setRemoteState, enableIrq, disableIrq, waitInit, signalInit, scheduleRecovery, scheduleSuspend, nowOp,
-    logText};
+    logText, traceMessage};
 
 void note()
 {

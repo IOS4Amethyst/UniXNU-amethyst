@@ -48,6 +48,7 @@ struct qcom_iris_core_ops {
     void (*schedule_suspend)(void *context, unsigned milliseconds);
     uint64_t (*now_ms)(void *context);
     void (*log)(void *context, const char *text);           /* firmware debug strings and errors; optional */
+    void (*message)(void *context, const void *message);   /* each valid session message, before it is handled; optional */
 };
 
 struct qcom_iris_core {

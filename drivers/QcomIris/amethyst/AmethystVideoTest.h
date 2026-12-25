@@ -11,7 +11,7 @@ extern "C" {
 #define AMETHYST_VIDEO_TEST_WIDTH 256u
 #define AMETHYST_VIDEO_TEST_HEIGHT 128u
 #define AMETHYST_VIDEO_TEST_STREAM_MAX 65536u
-#define AMETHYST_VIDEO_TEST_OUTPUTS 16u
+#define AMETHYST_VIDEO_TEST_OUTPUTS 32u   /* IrisSession.c takes a firmware count up to 32; without VUI, H.264 assumes up to 16 references */
 /* The stream in Annex B form; its bytes, 0 when capacity is too small. */
 size_t amethyst_video_test_stream(uint8_t *out, size_t capacity);
 /* Samples of the NV12 picture that differ from the stream's (0: exact). bytes: what may be read at nv12. */
@@ -31,6 +31,12 @@ enum amethyst_video_test_step {
     AmethystVideoTestDone = 0, AmethystVideoTestOpen, AmethystVideoTestFormat, AmethystVideoTestStartInput, AmethystVideoTestBuffers,
     AmethystVideoTestSettings, AmethystVideoTestStartOutput, AmethystVideoTestPicture, AmethystVideoTestSamples, AmethystVideoTestClose,
 };
+/* Why the test itself gave up, in error where the firmware reported none: the reason, with a number in the low bits. */
+#define AMETHYST_VIDEO_TEST_SILENT 0xe1000000u    /* no settings within a second */
+#define AMETHYST_VIDEO_TEST_SIZE 0xe2000000u      /* another picture size: width / 16 << 12 | height / 16 */
+#define AMETHYST_VIDEO_TEST_COUNT 0xe3000000u     /* output buffers asked for */
+#define AMETHYST_VIDEO_TEST_NO_PICTURE 0xe4000000u
+#define AMETHYST_VIDEO_TEST_EMPTY 0xe5000000u
 struct amethyst_video_test {
     struct amethyst_video_test_ops ops;
     struct qcom_iris_session session;

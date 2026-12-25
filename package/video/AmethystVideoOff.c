@@ -5,6 +5,7 @@
 volatile int32_t amethyst_video_stats[24];
 volatile uint32_t amethyst_video_survey[16];
 char amethyst_video_text[128];
+volatile uint32_t amethyst_video_trace[25];
 int amethyst_video_wanted(void);
 int amethyst_video_wanted(void) {return 0;}
 void amethyst_video_start(void);

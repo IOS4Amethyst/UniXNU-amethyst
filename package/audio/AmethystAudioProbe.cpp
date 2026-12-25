@@ -591,8 +591,8 @@ void noteGuard() {
     amethyst_audio_safe[4] = (int32_t)gAudio.guard.seen;
     amethyst_audio_safe[5] = (int32_t)gAudio.limiter.low;
 }
-// Twice a second while playing: the status register of each FS19xx part, one try each. A dead bus costs up to 60 ms a try, so after a failure
-// the next look is 10 s later.
+// Twice a second while playing: the status register of each FS19xx part, one try each. A failed read is tried again after half a second; at
+// the second in a row guard_unread lowers the output or switches it off, and since a dead bus costs up to 60 ms a try the next look is 10 s later.
 void pollGuard() {
     const uint64_t now = nowMs();
     guard_tick(&gAudio.guard, now);
@@ -605,8 +605,14 @@ void pollGuard() {
             const uint8_t reg = 0;
             if (!transfer(a.address, &reg, 1, 2)) {
                 amethyst_audio_safe[6] = amethyst_audio_safe[6] + 1;
-                gAudio.guardAt = now + 10000;
-                break;
+                const int act = guard_unread(&gAudio.guard, i, now);
+                gAudio.guardAt = now + (gAudio.guard.unread[i] < 2 ? 500 : 10000);
+                if (act == GuardPowerOff) {
+                    gAudio.guardOff = true;
+                    powerAmps(false);
+                    break;
+                }
+                continue;
             }
             const uint32_t rx = gAudio.bus.rx;
             if (guard_status(&gAudio.guard, i, (uint16_t)((rx & 0xff) << 8 | ((rx >> 8) & 0xff)), now) == GuardPowerOff) {

@@ -41,6 +41,7 @@ typedef struct {
     uint32_t seen;                  /* every fault bit seen since boot, amplifier 1's in the upper half */
     uint8_t hard_run[GUARD_AMPS];   /* consecutive reads with a hard fault */
     uint8_t soft_run[GUARD_AMPS];
+    uint8_t unread[GUARD_AMPS];     /* consecutive reads that failed */
     uint8_t off;                    /* the amplifiers must be off */
     uint64_t off_until, last_fault, last_step;
 } Guard;
@@ -50,6 +51,9 @@ enum {GuardKeep = 0, GuardPowerOff = 1};
 /* One status read of amplifier amp at now (ms). A fault counts at the second read in a row, so one odd read does nothing; a failed read
  * must not be passed in. GuardPowerOff: switch the amplifiers off now (and keep them off while guard_blocked). */
 int guard_status(Guard *g, unsigned amp, uint16_t status, uint64_t now);
+/* A status read of amplifier amp that got no answer. At the second in a row the part cannot be watched: the output comes down one step, once
+ * until it answers again, and if its last answer was a hard fault it is switched off as if the fault had been read twice. */
+int guard_unread(Guard *g, unsigned amp, uint64_t now);
 /* Lets a cut come back slowly. Call often. */
 void guard_tick(Guard *g, uint64_t now);
 /* The amplifiers may not be powered at this time. */

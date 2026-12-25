@@ -45,6 +45,27 @@ static void test_status(void)
     CHECK(guard_gain(32768, 0) == 32768 && guard_gain(32768, 12) == 8192);
 }
 
+static void test_unread(void)
+{
+    /* one missed read does nothing; a silent part costs one step, once, and the cut stays while it is silent */
+    Guard g = {0};
+    uint64_t t = 1000;
+    CHECK(guard_unread(&g, 0, t) == GuardKeep && !g.cut);
+    guard_status(&g, 0, 0x0042, t += 500);
+    CHECK(guard_unread(&g, 0, t += 500) == GuardKeep && !g.cut);
+    for (int i = 0; i < 300; ++i) {CHECK(guard_unread(&g, 0, t += 10000) == GuardKeep); CHECK(g.cut == GUARD_CUT_STEP);}
+    guard_tick(&g, t + GUARD_HOLD_MS - 1);
+    CHECK(g.cut == GUARD_CUT_STEP && !g.trips);
+    guard_status(&g, 0, 0x0042, t);
+    for (int i = 0; i < 40; ++i) guard_tick(&g, t += 1000);
+    CHECK(!g.cut);
+    /* silent right after a hard fault: off, with the usual pause */
+    Guard h = {0};
+    CHECK(guard_status(&h, 1, GUARD_FS_OTP, 1000) == GuardKeep && guard_unread(&h, 1, 1500) == GuardKeep);
+    CHECK(guard_unread(&h, 1, 2000) == GuardPowerOff && h.trips == 1 && guard_blocked(&h, 2001) && h.cut >= 12);
+    CHECK(guard_unread(&h, 7, 2000) == GuardKeep);
+}
+
 static double run(Limiter *l, double hz, double amplitude, unsigned periods, int *over)
 {
     static double phase;
@@ -106,7 +127,7 @@ static void test_limiter(void)
 }
 int main(void)
 {
-    test_status();
+    test_status(); test_unread();
     test_limiter();
     if (!failures) puts("PASS: speaker guard (faults only lower the output) and limiter");
     return failures ? 1 : 0;

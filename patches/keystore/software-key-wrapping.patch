@@ -110,8 +110,8 @@ UniXNU/AppleKeyStoreState 5454637: wrap keys in software, so the keychain stores
 +// The same identity gives the same key at every boot, or existing keychain items could not be opened again.
 +bool deviceKey(uint8_t key[32]) {
 +    static uint8_t cached[32];
-+    static volatile bool ready;
-+    if (!ready) {
++    static uint32_t ready;      // set with release after the last key byte: a caller on another CPU never sees a part of the key
++    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
 +        uint8_t id[32];
 +        size_t n = native_aks_device_id(id, sizeof id);
 +        if (!n) return false;
@@ -119,8 +119,8 @@ UniXNU/AppleKeyStoreState 5454637: wrap keys in software, so the keychain stores
 +        Sha256 hash;
 +        hash.update(domain, sizeof domain - 1);
 +        hash.update(id, n);
-+        hash.final(cached);
-+        ready = true;
++        hash.final(cached);     // callers that race here all write the same bytes
++        __atomic_store_n(&ready, 1u, __ATOMIC_RELEASE);
 +    }
 +    for (unsigned i = 0; i < 32; ++i) key[i] = cached[i];
 +    return true;

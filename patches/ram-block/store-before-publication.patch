@@ -11,10 +11,14 @@ Attach the Data store before the disk is registered, and refuse it when the part
    // earlier boots changed back into the sparse disk, and from then on write changed pages through. The seed identity
    // (seedHash) is not affected. Any refusal or error leaves the disk volatile, exactly as without persistence.
    // sheng-data-reset=1 or 2 (the boot menu's Install and boot) starts the overlay over (the old pages are dropped, not applied); 2 also
-@@ -92,7 +92,11 @@
+@@ -92,7 +92,14 @@
        const char *why = "";
        native_data_persist_pages = pages;
-       native_data_persist_gpt = native_ufs_store_gpt_check();
+-      native_data_persist_gpt = native_ufs_store_gpt_check();
++      // 1: the UFS layout is not read yet (the store open below waits for it in the same way, but is not reached then).
++      unsigned table = native_ufs_store_gpt_check();
++      for (unsigned waited = 0; table == 1 && waited < 5000; waited += 50) { IOSleep(50); table = native_ufs_store_gpt_check(); }
++      native_data_persist_gpt = table;
 -      if (!native_ufs_store_open(persist::windowBlocks(pages), &first, &why)) {
 +      // Only a partition table that was read back and is the one from the start lets the store open.
 +      if (native_data_persist_gpt) {
@@ -24,7 +28,7 @@ Attach the Data store before the disk is registered, and refuse it when the part
          native_data_persist_state = 4;
          IOLog("NativeRamBlock: persistent store refused: %s\n", why);
        } else {
-@@ -251,6 +255,9 @@
+@@ -251,6 +258,9 @@
    native_ram_block_resident_bytes=isBig?big.resident:sparse.pages?sparse.resident:logical;
    online = true;
    native_ram_block_ready = 1;

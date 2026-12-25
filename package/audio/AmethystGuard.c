@@ -4,6 +4,7 @@
 int guard_status(Guard *g, unsigned amp, uint16_t status, uint64_t now)
 {
     if (amp >= GUARD_AMPS) return GuardKeep;
+    g->unread[amp] = 0;
     const uint32_t hard = status & GUARD_FS_HARD, soft = status & GUARD_FS_SOFT;
     g->seen |= (hard | soft) << (16 * amp);
     g->hard_run[amp] = hard ? (uint8_t)(g->hard_run[amp] < 255 ? g->hard_run[amp] + 1 : 255) : 0;
@@ -23,6 +24,22 @@ int guard_status(Guard *g, unsigned amp, uint16_t status, uint64_t now)
         g->soft++;
         g->cut = g->cut + GUARD_CUT_STEP > GUARD_CUT_MAX ? GUARD_CUT_MAX : g->cut + GUARD_CUT_STEP;
     }
+    return GuardKeep;
+}
+
+int guard_unread(Guard *g, unsigned amp, uint64_t now)
+{
+    if (amp >= GUARD_AMPS) return GuardKeep;
+    if (g->unread[amp] < 255) g->unread[amp]++;
+    if (g->off || g->unread[amp] < 2) return GuardKeep;
+    g->last_fault = now;            /* no cut comes back while a part is silent */
+    if (g->hard_run[amp]) {
+        const uint8_t unread = g->unread[amp];
+        const int r = guard_status(g, amp, GUARD_FS_HARD & (g->seen >> (16 * amp)), now);
+        g->unread[amp] = unread;
+        return r;
+    }
+    if (g->unread[amp] == 2) g->cut = g->cut + GUARD_CUT_STEP > GUARD_CUT_MAX ? GUARD_CUT_MAX : g->cut + GUARD_CUT_STEP;
     return GuardKeep;
 }
 

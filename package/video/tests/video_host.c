@@ -73,6 +73,12 @@ static void smmu(void)
         regs[0x800 / 4 + 9] = 1u << 31 | (m ? 0xfu << 16 | 0x1960 : 0x1967); regs[0xc00 / 4 + 9] = 7;
         assert(amethyst_video_smmu_pick(&io, sids, masks, 2, &d) == -EBUSY && d.busy_slot == 9 && d.busy_s2cr == 7 && !writes);
     }
+    /* the phone's own ID registers (video1, 2026-12-26): 128 pages, 72 banks; ArmSmmu4KProgram refuses a window below twice the pages */
+    memset(regs, 0, sizeof regs); writes = 0;
+    regs[0] = 0x280406; regs[0x20 / 4] = 0x4c017e72; regs[0x24 / 4] = 0x60000048; regs[0x28 / 4] = 0x5111;
+    assert(!amethyst_video_smmu_pick(&io, sids, masks, 2, &d) && d.pages == 128 && d.bank == 70 && d.asid == 1 && !writes);
+    assert(AMETHYST_VIDEO_SMMU_SIZE >= 2u * d.pages * 4096u);
+
     reset(); regs[0] |= 1; assert(amethyst_video_smmu_pick(&io, sids, masks, 2, &d) == -ENOTSUP);
     reset(); regs[0x24 / 4] = 0xffffffff; assert(amethyst_video_smmu_pick(&io, sids, masks, 2, &d) == -ENOTSUP);   /* a hidden SMMU */
     reset(); memset(&regs[0x20 / 4], 0, 12); assert(amethyst_video_smmu_pick(&io, sids, masks, 2, &d) == -ENOTSUP);

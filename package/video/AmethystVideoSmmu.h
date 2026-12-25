@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 #define AMETHYST_VIDEO_SMMU_BASE 0x15000000ULL
-#define AMETHYST_VIDEO_SMMU_SIZE 0x000d0000ULL   /* the window SmmuBypass.h uses */
+#define AMETHYST_VIDEO_SMMU_SIZE 0x00100000ULL   /* msm-arm-smmu-volcano.dtsi; ArmSmmu4K wants all 2 * 128 pages of ID1 */
 #define AMETHYST_VIDEO_SMMU_MAX_STREAMS 4u
 
 struct amethyst_video_smmu_io {

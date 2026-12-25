@@ -31,28 +31,42 @@ def run(*command, **more):
     subprocess.run([str(c) for c in command], check=True, **more)
 
 
-ROW = re.compile(r'^\d+\|([^|]*)\|([^|]+)\|\d+\|([0-9a-f]+)(r-?\d+)?(?:w(\d+)x(\d+)x(\d+))?(g[0-9a-f]+)?(u\d+)?(l[\d+]+)?(?:\|([0-9a-f:,]+))?$')
+ROW = re.compile(r'^([^|]+)\|([^|]+)\|\d+\|([0-9a-f]+)(r-?\d+)?(?:w(\d+)x(\d+)x(\d+))?(g[0-9a-f]+)?(u\d+)?(l[\d+]+)?(?:\|([0-9a-f:,]+))?$')
 
 
 def shader_rows(texts):
-    """The boot log's [metal shaders] rows as precompiler manifest entries, and how many rows cannot be one."""
-    entries, left, inside = {}, set(), False
-    for line in '\n'.join(texts).splitlines():
-        line = line.strip()
-        if line.startswith('['):
-            inside = line.startswith('[metal shaders]')
-        m = ROW.match(line) if inside else None
-        if not m:
-            if inside and line.count('|') >= 3: left.add(line.split('|', 1)[1])   # cut short, or not a row this knows
-            continue
-        _, fn, flags, failed, *size, mask, ubo, linked, constants = m.groups()
-        fcs = [c.split(':') for c in constants.split(',')] if constants else []
-        # A global-address mask, UBO specialization or linked functions are not in the precompiler's manifest.
-        if failed or mask or ubo or linked or any(len(c) != 3 or not c[2] or len(c[2]) % 2 for c in fcs):
-            left.add(line.split('|', 1)[1]); continue
-        e = {'metallib_sha256': '*', 'fn': fn, 'flags': int(flags, 16), 'fcs': [[int(i), int(t, 16), h] for i, t, h in fcs]}
-        if size[0]: e['local_size'] = [int(x) for x in size]
-        entries[json.dumps(e, sort_keys=True)] = e
+    """The boot log's [metal shaders] rows as precompiler manifest entries, and how many shaders cannot be one. The log repeats rows; a long
+    shader's row ends with ~xx and goes on in a later row that starts with +xx| (rows of other programs may lie between)."""
+    entries, left = {}, set()
+    for text in texts:
+        rows, inside, whole, waiting = {}, False, [], {}
+        for line in map(str.strip, text.splitlines()):
+            if line.startswith('['):
+                inside = line.startswith('[metal shaders]')
+            m = re.match(r'(\d+)\|(.+)$', line) if inside else None
+            if m: rows[int(m[1])] = m[2]
+        for _, row in sorted(rows.items()):
+            if m := re.match(r'\+([0-9a-f]{2})\|', row):
+                if m[1] not in waiting: left.add(row); continue
+                row = waiting.pop(m[1]) + row[m.end():]
+            if m := re.search(r'~([0-9a-f]{2})$', row): waiting[m[1]] = row[:m.start()]
+            else: whole.append(row)
+        left.update(waiting.values())
+        for row in whole:
+            m = ROW.match(row)
+            if not m: left.add(row); continue   # cut short by an older driver, or not a row this knows
+            _, fn, flags, failed, *size, mask, ubo, linked, constants = m.groups()
+            fcs = []
+            for c in constants.split(',') if constants else []:
+                i, kind, h = (c.split(':') + ['', ''])[:3]
+                if not h or len(h) % 2: fcs = None; break
+                # one byte each and following indices: several in one item
+                fcs += [[int(i) + k // 2, int(kind, 16), h[k:k + 2]] for k in range(0, len(h), 2)] if int(kind, 16) < 0x100 else [[int(i), int(kind, 16), h]]
+            # A global-address mask, UBO specialization or linked functions are not in the precompiler's manifest.
+            if failed or mask or ubo or linked or fcs is None: left.add(row); continue
+            e = {'metallib_sha256': '*', 'fn': fn, 'flags': int(flags, 16), 'fcs': fcs}
+            if size[0]: e['local_size'] = [int(x) for x in size]
+            entries[json.dumps(e, sort_keys=True)] = e
     return [entries[k] for k in sorted(entries)], len(left)
 
 

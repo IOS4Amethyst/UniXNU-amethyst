@@ -1,0 +1,36 @@
+Attach the Data store before the disk is registered, and refuse it when the partition table check fails. git apply -p1 in the core's drivers/RamBlock.
+
+--- a/NativeRamBlock.cpp
++++ b/NativeRamBlock.cpp
+@@ -73,7 +73,7 @@
+   };
+   void persistFailed() { overlay.active = false; native_data_persist_state = 5; __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED); }
+ public:
+-  // Called once, before the Data volume is mounted (native_ram_block_volume_seed): open the store window, put the pages that
++  // Called once, before the disk is registered (start; native_ram_block_volume_seed finds it done): open the store window, put the pages that
+   // earlier boots changed back into the sparse disk, and from then on write changed pages through. The seed identity
+   // (seedHash) is not affected. Any refusal or error leaves the disk volatile, exactly as without persistence.
+   // sheng-data-reset=1 or 2 (the boot menu's Install and boot) starts the overlay over (the old pages are dropped, not applied); 2 also
+@@ -92,7 +92,11 @@
+       const char *why = "";
+       native_data_persist_pages = pages;
+       native_data_persist_gpt = native_ufs_store_gpt_check();
+-      if (!native_ufs_store_open(persist::windowBlocks(pages), &first, &why)) {
++      // Only a partition table that was read back and is the one from the start lets the store open.
++      if (native_data_persist_gpt) {
++        native_data_persist_state = 4;
++        IOLog("NativeRamBlock: persistent store refused: partition table check %u\n", native_data_persist_gpt);
++      } else if (!native_ufs_store_open(persist::windowBlocks(pages), &first, &why)) {
+         native_data_persist_state = 4;
+         IOLog("NativeRamBlock: persistent store refused: %s\n", why);
+       } else {
+@@ -251,6 +255,9 @@
+   native_ram_block_resident_bytes=isBig?big.resident:sparse.pages?sparse.resident:logical;
+   online = true;
+   native_ram_block_ready = 1;
++  // With a persistent store the saved pages go under the disk before anything can read it: APFS probes it as soon as it is registered, and
++  // blocks it kept from the bare seed would mix with the saved ones. The UFS host and its layout are up by now (SourceStorage.cpp order).
++  if (&native_ufs_store_mode && native_ufs_store_mode()) attachStore();
+   registerService();
+   return true;
+ }

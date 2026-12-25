@@ -1,5 +1,5 @@
 Persistent Data store: clear the old header before the bitmap, so a power cut during a reset cannot leave a half-cleared store that is accepted.
-For the drivers/RamBlock submodule of the core: git apply -p1 there. Not in any image yet.
+For the drivers/RamBlock submodule of the core: git apply -p1 there.
 
 --- a/PersistOverlay.h
 +++ b/PersistOverlay.h

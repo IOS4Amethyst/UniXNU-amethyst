@@ -1,0 +1,127 @@
+Data store window: only inside unixnu on a split phone, never in userdata. After protected-partitions.patch; git apply -p1 in drivers/ShengUfs.
+
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -1055,7 +1055,7 @@
+ 
+ // ---- Persistent Data store window (sheng-data-persist) ----------------------------------------------------------
+ // The only part of this driver that ever writes. The consumer (NativeRamBlock's overlay) asks for a window of the given
+-// size at the END of the userdata partition. Mode 1 (boot argument sheng-data-persist=1) only reads: it proves the window and
++// size near the END of the "unixnu" partition, below the log reserve. Mode 1 (boot argument sheng-data-persist=1) only reads: it proves the window and
+ // lets the consumer inspect its header. Mode 2 additionally opens the write window. A window is refused unless it lies inside
+ // the partition, clear of the flashed root image plus a 4 MiB guard, and is at most a quarter of the partition.
+ namespace {
+@@ -2168,12 +2168,11 @@
+   gRootObjects = layout->objects;
+   for (unsigned i = 0; i < layout->objects; ++i) gRootObject[i] = layout->object[i];
+   gRootObjectBase = layout->rootFirst * 4096ULL;
+-  // The log may live in the root-image partition even when Data persistence is
+-  // refused (split device), so it gets its own geometry.
++  // The log has its own geometry: it also exists without a Data store.
+   gLogGeometry = rootLogGeometry (*layout);
+   ufsWriteAreaFrom (layout->rootIsUnixnu, layout->rootFirst, layout->rootLast, layout->imageBytes);
+   if (layout->rootIsUnixnu)
+-    IOLog ("NativeUfs: split device: Data persistence disabled; diagnostic log window is in unixnu\n");
++    IOLog ("NativeUfs: split device: Data store and diagnostic log windows are in unixnu\n");
+   const char *names[4] = {};
+   for (unsigned i = 0; i < layout->windows; ++i) names[i] = layout->window[i].name;
+   if (!ufsBuildRootPlan (names, layout->windows, gPublicationPlan)) {
+--- a/RootLayout.h
++++ b/RootLayout.h
+@@ -52,9 +52,10 @@
+ 
+ static inline StoreGeometry rootStoreGeometry (const RootLayout &layout)
+ {
+-  // ponytail: split-device persistence is disabled until a dedicated region
+-  // outside Android F2FS has independently validated bounds and ownership.
+-  if (layout.rootIsUnixnu || layout.manifestStatus != 0) return {};
++  // The Data store exists only on a split device, inside "unixnu": below the
++  // log reserve at its end and behind the root image (native_ufs_store_open,
++  // ufsWriteAreaFrom). Android's userdata never holds it.
++  if (!layout.rootIsUnixnu || layout.manifestStatus != 0) return {};
+   return { true, layout.rootFirst, layout.rootLast, layout.imageBytes, layout.gptEntriesLba,
+            layout.gptHeaderCrc, layout.gptEntriesCrc, layout.gptEntryCount };
+ }
+--- a/tests/RootLayout.cpp
++++ b/tests/RootLayout.cpp
+@@ -116,13 +116,10 @@
+     assert(!layout.rootIsUnixnu);
+     assert(layout.rootFirst==layout.userdataFirst && layout.rootLast==layout.userdataLast);
+     const StoreGeometry store = rootStoreGeometry(layout);
+-    assert(store.valid && store.first==layout.rootFirst && store.last==layout.rootLast);
+-    assert(store.imageBytes==layout.imageBytes);
+-    layout.manifestStatus=1;
+-    assert(!rootStoreGeometry(layout).valid);
++    assert(!store.valid && store.first==0 && store.last==0);   // never Android's userdata
+   }
+   // Split device: unixnu carries the root image, userdata keeps its own block 0.
+-  // sheng's store anchor must stay on userdata, never move to unixnu.
++  // The Data store lies in unixnu, never in userdata.
+   {
+     splitDevice(); checksums();
+     RootLayout layout;const char *why=nullptr;
+@@ -133,7 +130,8 @@
+     assert(layout.userdataFirst==8 && layout.userdataLast==299);
+     assert(layout.rootFirst!=layout.userdataFirst);
+     const StoreGeometry store = rootStoreGeometry(layout);
+-    assert(!store.valid && store.first==0 && store.last==0 && store.imageBytes==0);
++    assert(store.valid && store.first==300 && store.last==506 && store.imageBytes==layout.imageBytes);
++    { RootLayout bad=layout; bad.manifestStatus=1; assert(!rootStoreGeometry(bad).valid); }
+     // The manifest decoded from unixnu, not the "ANDROID!" block in userdata.
+     assert(layout.windows==2 && !strcmp(layout.window[0].name,"OS"));
+   }
+--- a/tests/check_split_persistence.py
++++ b/tests/check_split_persistence.py
+@@ -38,8 +38,8 @@
+ static void IOLog(const char *, ...) {}
+ static void *IOMalloc(size_t n) { return malloc(n); }
+ static void IOFree(void *p, size_t) { free(p); }
+-static bool hostStoreOpen(uint64_t, uint64_t) { ++opens; return true; }
+-static uint64_t openedFirst, openedBlocks;
++static uint64_t openedFirst, openedBlocks, storeFirst, storeBlocks;
++static bool hostStoreOpen(uint64_t f, uint64_t b) { ++opens; storeFirst=f; storeBlocks=b; return ufsInWriteArea(f,b); }
+ static bool hostLogOpen(uint64_t f, uint64_t b) { ++opens; openedFirst=f; openedBlocks=b; return ufsInWriteArea(f,b); }
+ '''.replace('ROOT_TEST', str(source / 'tests/RootLayout.cpp'))
+ code += function('native_ufs_store_open') + '\n' + function('native_ufs_log_open')
+@@ -49,7 +49,7 @@
+   splitDevice(); checksums();
+   RootLayout layout; const char *why=nullptr;
+   assert(findRootLayout(&layout,&why) && layout.manifestStatus==0);
+-  gStoreGeometry=rootStoreGeometry(layout);
++  { RootLayout whole=layout; whole.rootIsUnixnu=false; gStoreGeometry=rootStoreGeometry(whole); }   // unsplit phone: no store
+   assert(!gStoreGeometry.valid);
+   for (mode=1; mode<=2; ++mode) {
+     uint64_t first=123, blocks=456;
+@@ -69,6 +69,22 @@
+   uint64_t first=0,blocks=0;
+   assert(native_ufs_log_open(&first,&blocks,&why) && opens==1);
+   assert(first+blocks==gLogGeometry.last+1 && openedFirst+openedBlocks==gLogGeometry.last+1 && openedBlocks==kLogReserveBlocks+kExportBlocks);
++  // This phone's numbers (sda34, 15.25 GiB image, 2 GiB Data disk): the store ends below the 1 GiB reserve, mode 1 opens no write window.
++  {
++    const uint64_t sda34=90660608, end=sda34+33554432, blocks2g=524305;
++    gLogGeometry=real; gStoreGeometry=real; gStoreGeometry.first=sda34; gStoreGeometry.last=end-1; gStoreGeometry.imageBytes=16375611392ULL;
++    ufsWriteAreaFrom(true,gStoreGeometry.first,gStoreGeometry.last,gStoreGeometry.imageBytes);
++    uint64_t at=0; opens=0;
++    mode=1; assert(native_ufs_store_open(blocks2g,&at,&why) && at==123428591 && !opens); gStoreRegionBlocks=0;
++    mode=2; assert(native_ufs_store_open(blocks2g,&at,&why) && at==123428591 && opens==1 && storeFirst==at && storeBlocks==blocks2g);
++    assert(at+blocks2g==end-262144 && at>sda34+3997952+1024);
++    assert(!native_ufs_store_open(blocks2g,&at,&why) && !strcmp(why,"already open")); gStoreRegionBlocks=0;
++    assert(!native_ufs_store_open(33554432-262144-3997952,&at,&why) && !strcmp(why,"overlaps the root image"));
++    assert(!native_ufs_store_open(33554432,&at,&why) && !strcmp(why,"size") && opens==1);
++    gWritesStopped=true; assert(!native_ufs_store_open(blocks2g,&at,&why) && !strcmp(why,"window refused")); gWritesStopped=false;
++    gStoreGeometry={}; gStoreRegionBlocks=0; mode=0;
++  }
++  ufsWriteAreaFrom(true,100000,100000+2000000-1,real.imageBytes);
+   // The alarm: 1 without a layout and 0 with the same table, neither stops anything; a change or an unreadable table stops all writes.
+   gLogGeometry={}; assert(native_ufs_store_gpt_check()==1 && !gWritesStopped);
+   gLogGeometry=real; assert(native_ufs_store_gpt_check()==0 && !gWritesStopped);
+@@ -80,7 +96,8 @@
+   failRead=true; alarm(2); failRead=false;
+   assert(native_ufs_store_gpt_check()==0 && !gWritesStopped);
+   puts("PASS: split log window inside unixnu; partition table alarm");
+-  puts("PASS: split Data modes 1/2 and log/export refuse; zero host write-window opens");
++  puts("PASS: unsplit phone: Data modes 1/2 and log/export refuse, no write window");
++  puts("PASS: split phone: Data store at the planned place inside unixnu");
+ }
+ '''
+ test = out / 'split-persistence.cpp'

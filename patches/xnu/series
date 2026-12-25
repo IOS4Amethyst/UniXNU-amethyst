@@ -20,3 +20,5 @@ native-libexec-union-readdir.patch
 native-armcpu-platform-hooks.patch
 # amethyst: Safari, App Store and the other staged system apps over /Applications (UniXNU-sheng native_staged_apps_union + bindfs_vget)
 native-staged-apps-union.patch
+# amethyst: with saved data on, LaunchServices' database is rebuilt at every boot so the staged apps stay (UniXNU-sheng)
+native-ls-store-persist.patch

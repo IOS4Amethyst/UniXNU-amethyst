@@ -45,6 +45,7 @@ int guard_unread(Guard *g, unsigned amp, uint64_t now)
 
 void guard_tick(Guard *g, uint64_t now)
 {
+    for (unsigned i = 0; i < GUARD_AMPS; ++i) if (g->unread[i] >= 2) return;    /* a silent part cannot be watched: its cut stays */
     if (!g->cut || g->off || now < g->last_fault + GUARD_HOLD_MS || now < g->last_step + 1000) return;
     g->last_step = now;
     g->cut--;

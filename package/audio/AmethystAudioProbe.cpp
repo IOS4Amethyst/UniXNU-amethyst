@@ -222,7 +222,8 @@ struct Audio {
     Guard guard;
     Limiter limiter;
     bool guardOff;                     // the guard keeps the amplifiers down while the graphs run
-    uint64_t guardAt;                  // no status poll before this time (the last one failed)
+    uint64_t guardAt[AMP_COUNT];       // no status poll of this part before this time (the last one failed)
+    uint64_t offAt;                    // the next try to switch off a part that did not take it
     uint32_t i2cSeen;
     // The microphone.
     Mic mic;
@@ -597,18 +598,20 @@ void pollGuard() {
     const uint64_t now = nowMs();
     guard_tick(&gAudio.guard, now);
     if (gAudio.guardOff) {
-        if (!guard_blocked(&gAudio.guard, now)) ampsUp();
-    } else if (now >= gAudio.guardAt) {
+        if (native_audio_stats[7]) {                    // a part missed the switch-off: again, and none comes up before all are off
+            if (now >= gAudio.offAt) {powerAmps(false); gAudio.offAt = nowMs() + 5000;}
+        } else if (!guard_blocked(&gAudio.guard, now)) ampsUp();
+    } else {
         for (unsigned i = 0; i < AMP_COUNT; ++i) {
             const Amp &a = gAudio.amps[i];
-            if (a.family != AmpFs19xx || !a.powered) continue;
+            if (a.family != AmpFs19xx || !a.powered || now < gAudio.guardAt[i]) continue;
             const uint8_t reg = 0;
             if (!transfer(a.address, &reg, 1, 2)) {
                 amethyst_audio_safe[6] = amethyst_audio_safe[6] + 1;
                 const int act = guard_unread(&gAudio.guard, i, now);
-                gAudio.guardAt = now + (gAudio.guard.unread[i] < 2 ? 500 : 10000);
+                gAudio.guardAt[i] = now + (gAudio.guard.unread[i] < 2 ? 500 : 10000);
                 if (act == GuardPowerOff) {
-                    gAudio.guardOff = true;
+                    gAudio.guardOff = true;             // fill() gives silence from here on, whatever the parts answer
                     powerAmps(false);
                     break;
                 }
@@ -741,6 +744,11 @@ bool openGraphs() {
 // the run's start are silence. The volume control and amethyst-audio-atten scale the samples.
 void fill(int16_t *dst, uint64_t n) {
     const uint32_t frames = kPeriodFrames;
+    if (gAudio.guardOff) {
+        memset(dst, 0, frames * kChannels * 2);
+        amethyst_audio_ioa2[4] = amethyst_audio_ioa2[4] + 1;
+        return;
+    }
     if (gAudio.tone) {
         const unsigned shift = gAudio.toneAtten / 6 > 15 ? 15 : gAudio.toneAtten / 6;
         for (uint32_t i = 0; i < frames; ++i) {dst[2 * i] = dst[2 * i + 1] = (int16_t)(kSine[gAudio.toneAt % 64] >> shift); gAudio.toneAt++;}

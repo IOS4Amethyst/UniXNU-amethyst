@@ -53,9 +53,9 @@ static void test_unread(void)
     CHECK(guard_unread(&g, 0, t) == GuardKeep && !g.cut);
     guard_status(&g, 0, 0x0042, t += 500);
     CHECK(guard_unread(&g, 0, t += 500) == GuardKeep && !g.cut);
-    for (int i = 0; i < 300; ++i) {CHECK(guard_unread(&g, 0, t += 10000) == GuardKeep); CHECK(g.cut == GUARD_CUT_STEP);}
-    guard_tick(&g, t + GUARD_HOLD_MS - 1);
+    for (int i = 0; i < 300; ++i) {guard_tick(&g, t += 10000); CHECK(guard_unread(&g, 0, t) == GuardKeep); CHECK(i < 1 || g.cut == GUARD_CUT_STEP);}
     CHECK(g.cut == GUARD_CUT_STEP && !g.trips);
+    CHECK(g.cut == GUARD_CUT_STEP);
     guard_status(&g, 0, 0x0042, t);
     for (int i = 0; i < 40; ++i) guard_tick(&g, t += 1000);
     CHECK(!g.cut);

@@ -39,7 +39,16 @@ volatile const uint32_t *mapReadOnly(uint64_t base) {
     if (memory) memory->release();
     return map ? reinterpret_cast<volatile const uint32_t *>(map->getVirtualAddress()) : nullptr;
 }
+// A sensor that has worked and then gives no value keeps its last one for this long; after that its whole group counts as blind, since the
+// part it watched may be the hot one. A sensor that never gave a value is left out.
+constexpr uint32_t kSensorHoldMs = 300;
+int32_t gLastMc[AMT_CONTROLLERS][AMT_SENSORS];
+uint32_t gLastAt[AMT_CONTROLLERS][AMT_SENSORS];
+bool gWorked[AMT_CONTROLLERS][AMT_SENSORS];
+bool gLost[AMT_GROUPS];     // one of the group's working sensors is gone: the limits follow the others, and the group counts as blind
 void sample() {
+    const uint32_t at = nowMs();
+    bool lost[AMT_GROUPS] = {};
     int32_t now[AMT_GROUPS];
     uint32_t invalid = 0;
     for (int32_t &g : now) g = AMT_NONE;
@@ -48,12 +57,22 @@ void sample() {
             int32_t mc = AMT_NONE;
             for (unsigned i = 0; gTm[c] && i < 3 && mc == AMT_NONE; ++i) mc = amt_decode(gTm[c][(AMT_TM_STATUS + 4 * s) / 4]);
             gMc[c][s] = mc;
-            if (mc == AMT_NONE) {++invalid; continue;}
+            if (mc == AMT_NONE) {
+                ++invalid;
+                if (!gWorked[c][s]) continue;
+                if (at - gLastAt[c][s] > kSensorHoldMs) {lost[amt_group(c, s)] = true; continue;}
+                mc = gLastMc[c][s];
+            } else {
+                gWorked[c][s] = true;
+                gLastMc[c][s] = mc;
+                gLastAt[c][s] = at;
+            }
             int32_t &g = now[amt_group(c, s)];
             if (mc > g) g = mc;
         }
     for (unsigned g = 0; g < AMT_GROUPS; ++g) {
         gNow[g] = now[g];
+        gLost[g] = lost[g];
         if (now[g] > gPeak[g]) gPeak[g] = now[g];
     }
     amethyst_thermal_limits[6] = invalid;
@@ -70,9 +89,10 @@ void thermalThread(void *, wait_result_t) {
         for (unsigned g = 0; g < 3; ++g) {
             const int32_t mc = gNow[g];
             amt_throttle_update(&state[g], g == AMT_GPU ? &amt_trip_gpu : &amt_trip_cpu, mc, dt);
-            amethyst_thermal_limits[1 + g] = state[g].steps | (state[g].blind ? AMT_BLIND : 0);
+            const bool blind = state[g].blind || gLost[g];
+            amethyst_thermal_limits[1 + g] = state[g].steps | (blind ? AMT_BLIND : 0);
             gHits[g] = state[g].hits;
-            if (state[g].blind) gBlindMs[g] = gBlindMs[g] + dt;
+            if (blind) gBlindMs[g] = gBlindMs[g] + dt;
             if (mc > hottest) hottest = mc;
         }
         amethyst_thermal_limits[5] = amethyst_thermal_limits[5] + 1;

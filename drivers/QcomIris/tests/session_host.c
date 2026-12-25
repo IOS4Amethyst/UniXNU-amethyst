@@ -85,11 +85,13 @@ static int find(unsigned from, uint32_t type, uint32_t port)
     return -1;
 }
 
-static void decoder(void)
+static void decoder(bool vpu2, uint32_t pipes)
 {
+    count = input_count = output_count = 0; changed = 0;
     static struct qcom_iris_session s;
     uint32_t header_id = 0, packet_id = 0;
-    qcom_iris_session_init(&s, &ops, &header_id, &packet_id, 1, false, QcomIrisCodecH264, 4);
+    qcom_iris_session_init(&s, &ops, &header_id, &packet_id, 1, false, QcomIrisCodecH264, pipes);
+    s.vpu2 = vpu2;
     assert(!qcom_iris_session_open(&s) && s.state == QcomIrisInit);
     assert(sent[0].type == HFI_CMD_OPEN && sent[0].payload0 == 1 && sent[1].type == HFI_PROP_CODEC &&
            sent[1].payload0 == HFI_CODEC_DECODE_AVC && sent[2].type == HFI_PROP_DEC_DEFAULT_HEADER && sent[2].payload0 == 0);
@@ -100,7 +102,7 @@ static void decoder(void)
     const int res = find(before, HFI_PROP_BITSTREAM_RESOLUTION, HFI_PORT_BITSTREAM);
     assert(res == (int)before && sent[res].payload0 == (1920u << 16 | 1088));
     const int stage = find(before, HFI_PROP_STAGE, HFI_PORT_NONE), pipe = find(before, HFI_PROP_PIPE, HFI_PORT_NONE);
-    assert(stage > res && sent[stage].payload0 == 2 && pipe > stage && sent[pipe].payload0 == 4);
+    assert(stage > res && sent[stage].payload0 == 2 && pipe > stage && sent[pipe].payload0 == pipes);
     const int persist = find(before, HFI_CMD_BUFFER, ~0u);
     assert(persist > pipe && sent[persist].buffer.type == HFI_BUFFER_PERSIST && sent[persist].port == HFI_PORT_NONE);
     const int comv = find(before, HFI_PROP_COMV_BUFFER_COUNT, HFI_PORT_BITSTREAM);
@@ -367,7 +369,8 @@ static void regressions(void)
 
 int main(void)
 {
-    decoder();
+    decoder(false, 4);
+    decoder(true, 2);
     encoder();
     regressions();
     return 0;

@@ -480,8 +480,8 @@ static int queue_buffer(struct qcom_iris_session *s, uint32_t type, uint32_t ind
     b.data_size = data_size;
     b.flags = flags | HFI_BUF_HOST_FLAGS_CB_NON_SECURE | (release ? HFI_BUF_HOST_FLAG_RELEASE : 0);
     b.timestamp = timestamp;
-    if (type == QcomIrisBufComv && !release && !s->vpu2) {
-        /* iris_hfi_gen2_set_num_comv (VPU 3+ only; VPU 2 does not implement HFI_PROP_COMV_BUFFER_COUNT) */
+    if (type == QcomIrisBufComv && !release) {
+        /* iris_hfi_gen2_set_num_comv; msm_vdec_set_num_comv, which Qualcomm's volcano (SM7635, VPU 2) platform runs too */
         const uint32_t comv = s->fw_min_count ? s->fw_min_count : s->output_min_count;
         const int r = property_u32(s, HFI_PROP_COMV_BUFFER_COUNT, HFI_PORT_BITSTREAM, HFI_PAYLOAD_U32, comv);
         if (r) return r;
@@ -806,9 +806,6 @@ static int session_start(struct qcom_iris_session *s, bool input)
 }
 static int resume(struct qcom_iris_session *s, bool input, uint32_t what)
 {
-    if (s->vpu2)
-        return command(s, HFI_CMD_RESUME, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED, port_of(s, input),
-                       HFI_PAYLOAD_NONE, NULL, 0);
     return command(s, HFI_CMD_RESUME, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED, port_of(s, input), HFI_PAYLOAD_U32, &what, 4);
 }
 static bool change_sub_state(struct qcom_iris_session *s, uint32_t clear, uint32_t set)
@@ -936,7 +933,7 @@ int qcom_iris_decoder_start_output(struct qcom_iris_session *s, uint32_t output_
         (void)apply_setter(s, QcomIrisCapPipe);
     }
     const bool need_resume = s->state == QcomIrisInputStreaming && (s->sub_state & QcomIrisSubInputPause);
-    if (!s->vpu2 && need_resume) {
+    if (need_resume) {   /* before START on the raw port, with its reason: msm_vidc_process_streamon_output, VPU 2 included */
         r = resume(s, true, drain_active ? HFI_CMD_DRAIN : HFI_CMD_SETTINGS_CHANGE);
         if (r) return r;
         clear |= QcomIrisSubInputPause;
@@ -948,10 +945,6 @@ int qcom_iris_decoder_start_output(struct qcom_iris_session *s, uint32_t output_
     streamon(s, false);
     change_sub_state(s, clear, 0);
     if (s->state == QcomIrisStreaming) r = queue_internal(s, QcomIrisBufDpb);
-    if (!r && s->vpu2 && need_resume) {
-        r = resume(s, true, drain_active ? HFI_CMD_DRAIN : HFI_CMD_SETTINGS_CHANGE);
-        if (!r) change_sub_state(s, QcomIrisSubInputPause, 0);
-    }
     return r;
 }
 

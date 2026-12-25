@@ -126,6 +126,7 @@ void amethyst_video_test_setup(struct amethyst_video_test *t, const struct ameth
 static enum amethyst_video_test_step gave_up(struct amethyst_video_test *t, enum amethyst_video_test_step step, uint32_t reason)
 {
     if (!t->error) t->error = reason;
+    t->picture = 1;   /* the buffers the stop flushes are no pictures and no errors */
     return step;
 }
 static enum amethyst_video_test_step decode(struct amethyst_video_test *t)

@@ -384,7 +384,7 @@ void logText(void *, const char *text)
 }
 void traceMessage(void *, const void *message)
 {
-    if (__atomic_load_n(&v.ready, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&v.ready, __ATOMIC_ACQUIRE) || v.test.picture) return;   // not the flush after the picture, or after giving up
     for (const struct qcom_iris_hfi_packet *p = qcom_iris_hfi_next(message, nullptr); p; p = qcom_iris_hfi_next(message, p)) {
         const uint32_t n = amethyst_video_trace[0];
         amethyst_video_trace[1 + n % 24] = ((p->type >> 24) & 15) << 28 | (p->type & 0xfff) << 16 | (p->flags & 255) << 8 | (p->port & 255);

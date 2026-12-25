@@ -246,6 +246,9 @@ int nw_wifi_bss_get(int index, struct nw_bss_info *out) {
   if (!result) *out = bsses[index]; lx_shared_spin_unlock(&boundary_lock); return result;
 }
 void nw_wifi_status_get(struct nw_wifi_status *out) { lx_shared_spin_lock(&boundary_lock); *out = status; lx_shared_spin_unlock(&boundary_lock); }
+int nw_mainline_joining(void) {
+  lx_shared_spin_lock(&boundary_lock); const int joining = join_waiting; lx_shared_spin_unlock(&boundary_lock); return joining;
+}
 void nw_mainline_rate_update(const u8 *bssid, unsigned rate) {
   lx_shared_spin_lock(&boundary_lock);
   if (status.state == NW_STA_UP && ether_addr_equal(status.bssid, bssid)) status.tx_rate_100kbps = rate;

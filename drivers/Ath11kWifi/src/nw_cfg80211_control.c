@@ -63,6 +63,7 @@ static bool cipher_allowed(struct wiphy *wiphy, u32 cipher, bool pairwise) {
   if (cipher == WLAN_CIPHER_SUITE_TKIP && (pairwise || !(nw_wifi_options & NW_WIFI_OPT_TKIP_GROUP))) return false;
   return cipher_supported(wiphy, cipher);
 }
+static u64 scan_started_ms;
 static int scan(struct cfg80211_registered_device *rdev, const struct nw_control_view *view) {
   struct wiphy *wiphy = &rdev->wiphy;
   size_t ssid_bytes, freq_bytes, ie_bytes;
@@ -109,6 +110,8 @@ static int scan(struct cfg80211_registered_device *rdev, const struct nw_control
   request->req.wdev = primary->ieee80211_ptr; request->req.wiphy = wiphy;
   request->req.scan_start = jiffies; request->req.tsf_report_link_id = -1;
   rdev->scan_req = request;
+  scan_started_ms = lx_now_ms();
+  lx_log(6, "wifi: scan of %u channels, first %u MHz", request->req.n_channels, request->req.channels[0]->center_freq);
   int result = cfg80211_scan(rdev);
   if (result) { rdev->scan_req = NULL; kfree(request); return result; }
   dev_hold(primary); nl80211_send_scan_start(rdev, primary->ieee80211_ptr);
@@ -465,6 +468,7 @@ struct sk_buff *nl80211_build_scan_msg(struct cfg80211_registered_device *rdev, 
   if (!primary || wdev != primary->ieee80211_ptr) return NULL;
   struct sk_buff *message = alloc_skb(NW_CONTROL_HEADER_SIZE, GFP_KERNEL);
   if (!message) return NULL;
+  lx_log(6, "wifi: scan %s after %llu ms", aborted ? "aborted" : "done", (unsigned long long)(lx_now_ms() - scan_started_ms));
   struct nw_control_builder b;
   nw_cfg80211_event_begin(&b, skb_put(message, NW_CONTROL_HEADER_SIZE), NW_CONTROL_HEADER_SIZE,
                           NW_CONTROL_SCAN_DONE, aborted ? NW_CONTROL_DRIVER_FAILED : 0);

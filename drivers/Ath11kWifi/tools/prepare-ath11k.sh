@@ -197,9 +197,18 @@ s = s.replace(old3, '\tcase ATH11K_STATE_RESTARTING:\n\t\tar->state = ATH11K_STA
 rerun = 'if (!list_empty(&ar->channel_update_queue))\n\t\t\tqueue_work(ar->ab->workqueue, &ar->channel_update_work);\n'
 assert s.count('ar->scan.state = ATH11K_SCAN_IDLE;\n') == 3, "mac.c scan end marks"
 s = s.replace('ar->scan.state = ATH11K_SCAN_IDLE;\n', 'ar->scan.state = ATH11K_SCAN_IDLE;\n\t\t' + rerun)
+# No 802.11d (country) offload scan while a join runs. Each join re-creates the interface, which arms that scan again, and the first scan
+# after it starts it: the firmware then covered every channel (6.1 s) before the join's own one-channel scan ended (kaud17w: request 358362,
+# authentication 364628, full scans 6.0 s). A failed first access point would start it too (channel context release). The state stays
+# PREPARING, so the next ordinary scan starts it.
+old4 = ('void ath11k_mac_11d_scan_start(struct ath11k *ar, u32 vdev_id)\n{\n\tstruct wmi_11d_scan_start_params param;\n\tint ret;\n\n')
+assert s.count(old4) == 1, "mac.c 11d start mark"
+s = s.replace(old4, old4 + '\tif (nw_mainline_joining()) /* Ath11kWifi: no country scan during a join (tools/prepare-ath11k.sh) */\n\t\treturn;\n\n', 1)
+s = s.replace('#include "mac.h"\n', '#include "mac.h"\nint nw_mainline_joining(void);\n', 1)
 assert 'void nw_board_mac' in s
 open(dst, 'w').write(s)
 PY
+grep -q 'if (nw_mainline_joining())' $O/mac.c || { echo "mac.c join patch missed" >&2; exit 1; }
 grep -q 'nw_board_mac(ar->mac_addr)' $O/mac.c || { echo "mac.c patch missed" >&2; exit 1; }
 # The channel list update waits up to 20 s for the 802.11d (country) offload scan whenever ar->state_11d is not IDLE. Creating the
 # station interface sets PREPARING, which only a regular scan ends; each join re-creates the interface and changes the regulatory

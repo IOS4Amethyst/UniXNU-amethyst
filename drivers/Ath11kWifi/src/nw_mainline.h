@@ -12,6 +12,8 @@ int nw_mainline_link_update(const unsigned char *bssid, unsigned phy, unsigned w
 void nw_mainline_signal_update(const unsigned char *bssid, int signal);
 void nw_mainline_shutdown(void);
 int nw_mainline_pending(void);
+/* Nonzero from a join request until the link is up, refused or timed out: ath11k starts no country scan meanwhile. */
+int nw_mainline_joining(void);
 unsigned nw_rx_backlog(void);
 unsigned nw_rx_dropped(void);
 #endif

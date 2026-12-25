@@ -470,6 +470,7 @@ inputs = [
   "WCN6750 WPSS on the APPS-WPSS GLINK-SMEM edge (SMEM 478/479/480, IPCC 0x18:0); Xiaomi qca6750 WPSS firmware.",
   "Bluetooth: rootstockos/UniXNU-asteroids a3683b0 drivers/QcaBluetooth and package/BluetoothProbe.cpp (same SoC and WCN6750), Linux v6.18.60 btqca.c.",
   "TKIP group key and the en0 packet taps: TheTechGuy69's w5-safari work (e3d4667, 77cd8ce), ported; group IV layout from Linux ath12k wifi7/hal_qcn9274.c.",
+  "No country (802.11d) scan during a join: found while comparing with TheTechGuy69's amethyst-w6-fast b7828d8, whose removal of the 20 s wait this tree already had.",
 ]
 configuration = [
   "No network component is selected.",

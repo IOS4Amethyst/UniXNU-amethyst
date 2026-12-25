@@ -21,6 +21,7 @@ void snapshotLog(const char *format,...);
 #include "GeniSpi.h"
 #include "QcomRpmh.h"
 #include "GoodixBerlinIdentity.h"
+#include "FocalTechIdentity.h"
 #include "GoodixBerlinIcInfo.h"
 #include "GoodixBerlinEvent.h"
 #include "GoodixBerlinCmd.h"
@@ -243,6 +244,23 @@ extern "C" int amethyst_touch_goodix_stage(struct geni_spi *spi) {
         snapshotLog("AmethystTouch: goodix id FAIL rc=%d try=%u raw=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
             rc,attempt,data[0],data[1],data[2],data[3],data[4],data[5],data[6],data[7],
             data[8],data[9],data[10],data[11]);
+    // No Goodix controller answered: name the phone's other one. A fresh reset first, because the Goodix handshake went to that chip too.
+    if(!parsed && !rc && !(spi->se.rd(spi->se.ctx,SE_GENI_STATUS)&GENI_STATUS_M_ACTIVE)) {
+        wr(reset.va,AmethystTlmmIo,0);IOSleep(10);wr(reset.va,AmethystTlmmIo,2);
+        uint8_t chip[2]={0};bool valid[2]={false};int focalRc=0;unsigned tries=0;
+        while(!focalRc && !(valid[0] && valid[1] && chip[0] && chip[1]) && tries<10) {
+            ++tries;IOSleep(50);
+            for(unsigned i=0;i<2 && !focalRc;++i) {
+                const size_t bytes=focaltech_read_frame(i?FocalTechRegChipLow:FocalTechRegChipHigh,tx,sizeof tx);
+                memset(rx,0,bytes);
+                focalRc=geni_spi_transfer(spi,tx,rx,bytes,0);
+                valid[i]=!focalRc && focaltech_reply(rx,bytes,&chip[i]);
+            }
+        }
+        const unsigned id=unsigned(chip[0])<<8|chip[1];
+        snapshotLog("AmethystTouch: focaltech id %s %04x%s rc=%d try=%u (no touch driver for it yet)\n",
+            valid[0] && valid[1] && chip[0] && chip[1]?"OK":"FAIL",id,id==FocalTechFt3683g?" FT3683G":"",focalRc,tries);
+    }
     if(spi->se.rd(spi->se.ctx,SE_GENI_STATUS)&GENI_STATUS_M_ACTIVE) {
         snapshotLog("AmethystTouch: goodix engine still active; buffers quarantined\n");
         return -16;

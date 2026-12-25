@@ -298,6 +298,7 @@ paths = [
   "package/touch/AmethystSpmiRead.h",
   "package/touch/GeniSpi.*",
   "package/touch/Goodix*",
+  "package/touch/FocalTechIdentity.h",
   "package/touch/LICENSE.*",
   "package/touch/NativeHidInput.cpp",
   "package/touch/QcomRpmh.*",

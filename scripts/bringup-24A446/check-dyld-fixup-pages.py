@@ -14,9 +14,12 @@ with tempfile.TemporaryDirectory() as directory:
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((source / relative).read_bytes())
-    for name in ('native-zero-key-user-signing.patch', 'native-4k-dyld-fixup-pages.patch'):
-        subprocess.run(['git', 'apply', str(patches / name)], cwd=root, check=True)
+    subprocess.run(['git', 'apply', str(patches / 'native-4k-dyld-fixup-pages.patch')], cwd=root, check=True)
     text = (root / 'osfmk/vm/vm_dyld_pager.c').read_text()
+    # Key 0 means an arm64 process, which runs with the PAC keys off: its pointers must stay unsigned (STExtractionService, kaud42).
+    assert 'pager->dyld_a_key == 0 || arm_user_jop_disabled()' in text
+    region = (root / 'osfmk/vm/vm_shared_region.c').read_text()
+    assert region.count('if (jop_key != 0 && si->si_ptrauth &&') == region.count('si->si_ptrauth && !arm_user_jop_disabled()') >= 2
     assert '/ seg->page_size' in text
     assert 'seg->page_size != hdr->mwli_page_size' in text
     assert 'mwli_page_size != PAGE_SIZE && mwli_page_size != 16384' in text

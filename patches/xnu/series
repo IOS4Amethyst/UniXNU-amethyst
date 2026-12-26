@@ -6,7 +6,6 @@ early-text-console.patch
 # build without build-sheng-source-storage.py links unchanged. Copied from UniXNU/UniXNU-sheng.
 source-storage-runtime.patch
 amethyst-owner-release.patch
-native-zero-key-user-signing.patch
 native-4k-dyld-fixup-pages.patch
 native-arm64e-user-va.patch
 # Wi-Fi: wifid's 540-byte association result as one kernel event now comes from the core (UniXNU v2 native-wifi-association-event.patch).

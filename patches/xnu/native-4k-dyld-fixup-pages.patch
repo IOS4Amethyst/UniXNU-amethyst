@@ -1,5 +1,5 @@
 # Port of UniXNU-sheng zzzz-sheng-ipados27-bringup.patch: assemble 16 KiB dyld fixup pages on a 4 KiB kernel.
-# Applied after native-zero-key-user-signing.patch. Keep signature validation and chain bounds.
+# Keep signature validation and chain bounds.
 --- a/osfmk/vm/vm_dyld_pager.c
 +++ b/osfmk/vm/vm_dyld_pager.c
 @@ -145,12 +145,12 @@

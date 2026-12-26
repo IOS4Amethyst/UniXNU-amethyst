@@ -75,7 +75,7 @@ inputs = [
   "Android boot image header v4, pagesize 4096, kernel_offset 0x8000; the bootloader exposes the installed vendor ramdisk, so the payload is embedded in the image.",
 ]
 configuration = [
-  "[bootimg.image] header_version = 4; [payload] loader = \"firmware\", size_mib = 80, dram_size 0x1FFE00000.",
+  "[bootimg.image] header_version = 4; [payload] loader = \"firmware\", size_mib = 80, dram_size 0x2FFE00000.",
   "panic_screen = false: entry/MMU detours are not inserted.",
 ]
 procedure = [
@@ -153,11 +153,11 @@ paths = [
   "scripts/*memory*",
 ]
 inputs = [
-  "DRAM size 0x1FFE00000; owned memory 0x130000000.",
+  "DRAM size 0x2FFE00000; owned memory 0x180000000.",
   "GPU SMMU context bank and GMU pool reservations.",
 ]
 configuration = [
-  "[payload] dram_size = \"0x1FFE00000\"; [payload.adt] owned_memory_size = \"0x130000000\".",
+  "[payload] dram_size = \"0x2FFE00000\"; [payload.adt] owned_memory_size = \"0x180000000\".",
   "dts/amethyst.dts describes the board memory and peripherals.",
 ]
 procedure = [

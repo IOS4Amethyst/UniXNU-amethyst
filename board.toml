@@ -112,7 +112,7 @@ title = "iPadOS for amethyst"
 # build-sheng-source-storage.py from scripts/policies/ios-27.0.1-24A446 (544-byte signed headers;
 # the full block tables remain a local input of the userdata image).
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
-dram_size = "0x1FFE00000"
+dram_size = "0x2FFE00000"
 # iOS 27 i2 (2026-11-07): DarwinBoot handed off and no kernel text appeared. The entry probe
 # (panic_screen) paints blue at MMU-off entry and magenta before MMU enable; the timed reset
 # 6 s after MMU enable shows whether translation came on. kernel87 (iPadOS) ran without it.
@@ -144,4 +144,4 @@ unique_chip_id = "required"
 root_match_volume_uuid = "E89DE0E4-B66C-425D-BCD1-90F637F43F1F"  # iOS 27 24A446 OS volume (profile [root] os_volume_uuid)
 packed_data_ramdisk = true
 persistent_data = false
-owned_memory_size = "0x130000000"
+owned_memory_size = "0x180000000"

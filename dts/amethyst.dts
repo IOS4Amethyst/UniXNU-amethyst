@@ -9,7 +9,7 @@
 
     memory@800000000 {
         device_type = "memory";
-        reg = <0x8 0x00000000  0x1 0xffe00000>;
+        reg = <0x8 0x00000000  0x2 0xffe00000>;
     };
 
     // launchd starts wifid (the Wi-Fi status, Settings' Wi-Fi state) only when the device tree has a node named "wlan"

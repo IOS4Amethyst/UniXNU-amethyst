@@ -14,6 +14,8 @@ void nw_mainline_shutdown(void);
 int nw_mainline_pending(void);
 /* Nonzero from a join request until the link is up, refused or timed out: ath11k starts no country scan meanwhile. */
 int nw_mainline_joining(void);
+/* The channels besides `asked` where the network being joined was last heard; 0 when no join waits. */
+unsigned nw_wifi_join_channels(unsigned asked, unsigned *channels, unsigned limit);
 unsigned nw_rx_backlog(void);
 unsigned nw_rx_dropped(void);
 #endif

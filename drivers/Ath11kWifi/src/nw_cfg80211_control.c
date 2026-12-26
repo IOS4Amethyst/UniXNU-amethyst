@@ -8,6 +8,7 @@
 #include "cfg80211/trace.h"
 #include "nw_control_endpoint.h"
 #include "nw_cfg80211_control.h"
+#include "nw_mainline.h"
 #include "nw_abi.h"   /* nw_wifi_options */
 
 static struct net_device *primary;
@@ -77,7 +78,9 @@ static int scan(struct cfg80211_registered_device *rdev, const struct nw_control
   if (rdev->scan_req || rdev->scan_msg) return -EBUSY;
   if (ssid_bytes % 33 || ssid_bytes / 33 > wiphy->max_scan_ssids || freq_bytes % 4 ||
       freq_bytes / 4 > 256 || ie_bytes > wiphy->max_scan_ie_len) return -EINVAL;
-  unsigned channels = freq_bytes ? freq_bytes / 4 : ieee80211_get_num_supported_channels(wiphy);
+  u32 more[8]; unsigned extra = 0;   /* one channel: a join's first scan */
+  if (freq_bytes == 4) extra = nw_wifi_join_channels(get_unaligned_le32(freqs), more, ARRAY_SIZE(more));
+  unsigned channels = freq_bytes ? freq_bytes / 4 + extra : ieee80211_get_num_supported_channels(wiphy);
   if (!channels) return -EINVAL;
   size_t ssid_offset = sizeof(struct cfg80211_scan_request_int) + channels * sizeof(void *);
   size_t ie_offset = ssid_offset + (ssid_bytes / 33) * sizeof(struct cfg80211_ssid);
@@ -91,10 +94,15 @@ static int scan(struct cfg80211_registered_device *rdev, const struct nw_control
     request->req.ssids[i].ssid_len = ssids[i * 33];
     memcpy(request->req.ssids[i].ssid, ssids + i * 33 + 1, ssids[i * 33]);
   }
-  for (unsigned i = 0; i < channels && freq_bytes; i++) {
+  for (unsigned i = 0; i < freq_bytes / 4; i++) {
     struct ieee80211_channel *channel = ieee80211_get_channel(wiphy, get_unaligned_le32(freqs + i * 4));
     if (!channel) { kfree(request); return -EINVAL; }
     if (!(channel->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_20MHZ)))
+      request->req.channels[request->req.n_channels++] = channel;
+  }
+  for (unsigned i = 0; i < extra; i++) {
+    struct ieee80211_channel *channel = ieee80211_get_channel(wiphy, more[i]);
+    if (channel && !(channel->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_20MHZ)))
       request->req.channels[request->req.n_channels++] = channel;
   }
   const bool skip_6ghz = !freq_bytes && !(full_scans++ & 1) && (wiphy->bands[NL80211_BAND_2GHZ] || wiphy->bands[NL80211_BAND_5GHZ]);

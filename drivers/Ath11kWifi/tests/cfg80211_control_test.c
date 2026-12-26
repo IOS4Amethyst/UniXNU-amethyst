@@ -78,7 +78,11 @@ struct cfg80211_bss *__cfg80211_get_bss(struct wiphy *wiphy, struct ieee80211_ch
 void cfg80211_put_bss(struct wiphy *wiphy, struct cfg80211_bss *value) {
   assert(wiphy == &rdev->wiphy && value == &bss[0].pub && bss_refs); bss_refs--;
 }
-static unsigned scan_ssids = 1, scan_channels = 1;
+static unsigned scan_ssids = 1, scan_channels = 1, join_channels;
+/* nw_mainline.c's, tested in test-join-frequency.py: the joined network was also heard at 5955 MHz and on a channel the radio lacks */
+unsigned nw_wifi_join_channels(unsigned asked, unsigned *channels, unsigned limit) {
+  assert(asked == 5180 && limit >= 2); if (join_channels) { channels[0] = 5955; channels[1] = 2412; } return join_channels;
+}
 int cfg80211_scan(struct cfg80211_registered_device *device) {
   locked(); assert(device == rdev && rdev->scan_req && rdev->scan_req->req.n_channels == scan_channels);
   assert(rdev->scan_req->req.n_ssids == scan_ssids);
@@ -250,7 +254,17 @@ int main(void) {
   /* without a channel list the first scan leaves 6 GHz out, the second takes it */
   begin(NW_CONTROL_SCAN); scan_ssids = 0; scan_channels = 2; assert(exchange() == NW_CONTROL_OK); assert(rdev->scan_req);
   done = nl80211_build_scan_msg(rdev, &wdev, false); assert(done); nl80211_send_scan_msg(rdev, done);
-  kfree(rdev->scan_req); rdev->scan_req = NULL; dev_put(dev); scan_ssids = 1; rdev->wiphy.bands[NL80211_BAND_6GHZ] = NULL;
+  kfree(rdev->scan_req); rdev->scan_req = NULL; dev_put(dev); scan_ssids = 1;
+  /* one channel: a join's first scan takes the network's other channels too; more than one is left as asked */
+  for (join_channels = 0; join_channels <= 2; join_channels += 2) {
+    u8 one[4]; put_unaligned_le32(5180, one); scan_channels = join_channels ? 2 : 1;
+    begin(NW_CONTROL_SCAN); nw_control_put(&request, NW_CONTROL_ATTR_SCAN_SSIDS, ssids, sizeof(ssids));
+    nw_control_put(&request, NW_CONTROL_ATTR_SCAN_FREQUENCIES, one, sizeof(one)); assert(exchange() == NW_CONTROL_OK); assert(rdev->scan_req);
+    assert(rdev->scan_req->req.channels[0]->center_freq == 5180);
+    done = nl80211_build_scan_msg(rdev, &wdev, false); assert(done); nl80211_send_scan_msg(rdev, done);
+    kfree(rdev->scan_req); rdev->scan_req = NULL; dev_put(dev);
+  }
+  rdev->wiphy.bands[NL80211_BAND_6GHZ] = NULL; scan_channels = 1;
   u64 previous = generation; assert(!nw_cfg80211_begin_attempt() && generation > previous && opens == 2 && stops == 1);
   begin(NW_CONTROL_SET_PORT); nw_control_reply_state(&request, previous, 0);
   nw_control_put_u32(&request, NW_CONTROL_ATTR_AUTHORIZED, 1); assert(exchange() == NW_CONTROL_STALE && ports == 1);

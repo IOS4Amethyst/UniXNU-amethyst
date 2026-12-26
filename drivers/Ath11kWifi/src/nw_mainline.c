@@ -218,6 +218,21 @@ static u32 join_frequency(const u8 *ssid, size_t length, const u8 *address) {
   }
   return frequency;
 }
+/* The other channels the network being joined was heard on, for the join's first scan. With its 5 GHz channel alone a missed beacon
+ * (kaud47: that scan ended after 8 ms) or an unanswered authentication there (kaud42) cost a scan of all 99 channels, 6 seconds,
+ * before the 2.4 GHz access point that was already known got its turn. */
+unsigned nw_wifi_join_channels(u32 asked, u32 *channels, unsigned limit) {
+  unsigned count = 0;
+  lx_shared_spin_lock(&boundary_lock);
+  for (unsigned i = 0; join_waiting && i < bss_count && count < limit; i++) {
+    const struct nw_bss_info *bss = &bsses[i];
+    if (bss->ssid_len != status.ssid_len || memcmp(bss->ssid, status.ssid, status.ssid_len) || bss->freq_mhz == asked) continue;
+    unsigned known = 0; while (known < count && channels[known] != bss->freq_mhz) known++;
+    if (known == count) channels[count++] = bss->freq_mhz;
+  }
+  lx_shared_spin_unlock(&boundary_lock);
+  return count;
+}
 int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char *password, size_t password_length) {
   if (!ssid || !length || length > 32 || password_length > 64 ||
       (password && password_length < 8) || (!password && password_length)) return -EINVAL;

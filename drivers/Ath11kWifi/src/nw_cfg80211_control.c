@@ -64,6 +64,9 @@ static bool cipher_allowed(struct wiphy *wiphy, u32 cipher, bool pairwise) {
   return cipher_supported(wiphy, cipher);
 }
 static u64 scan_started_ms;
+/* A scan without a channel list leaves 6 GHz out every other time, the first one included: its 59 channels take 2.3 of the 6 seconds
+ * (kaud42: 99 channels 6.0 s, 39 channels 3.8 s). */
+static unsigned full_scans;
 static int scan(struct cfg80211_registered_device *rdev, const struct nw_control_view *view) {
   struct wiphy *wiphy = &rdev->wiphy;
   size_t ssid_bytes, freq_bytes, ie_bytes;
@@ -94,9 +97,10 @@ static int scan(struct cfg80211_registered_device *rdev, const struct nw_control
     if (!(channel->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_20MHZ)))
       request->req.channels[request->req.n_channels++] = channel;
   }
+  const bool skip_6ghz = !freq_bytes && !(full_scans++ & 1) && (wiphy->bands[NL80211_BAND_2GHZ] || wiphy->bands[NL80211_BAND_5GHZ]);
   for (unsigned band = 0; band < NUM_NL80211_BANDS; band++) {
     struct ieee80211_supported_band *supported = wiphy->bands[band];
-    if (!supported) continue;
+    if (!supported || (skip_6ghz && band == NL80211_BAND_6GHZ)) continue;
     request->req.rates[band] = (1U << supported->n_bitrates) - 1;
     if (freq_bytes) continue;
     for (unsigned i = 0; i < supported->n_channels; i++)

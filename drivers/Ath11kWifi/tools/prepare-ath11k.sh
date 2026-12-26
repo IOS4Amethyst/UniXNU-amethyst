@@ -69,8 +69,13 @@ new = """	case WMI_TAG_ARRAY_STRUCT: {
 	}
 """ + old
 s = s.replace(old, new, 1)
+# Why the firmware did not deliver a management frame: 1 discarded, 2 inspected, 3 no acknowledgement (mac80211 only learns "no ack").
+old = '\tieee80211_tx_status_irqsafe(ar->hw, msdu);\n\n\tnum_mgmt = atomic_dec_if_positive(&ar->num_pending_mgmt_tx);\n'
+assert s.count(old) == 1, "wmi.c mgmt tx mark"
+s = s.replace(old, '\tif (tx_compl_param->status)\n\t\tath11k_info(ar->ab, "management frame not delivered: firmware status %u\\n", tx_compl_param->status);\n' + old, 1)
 open(path, 'w').write(s)
 PY
+grep -q 'management frame not delivered' $O/wmi.c || { echo "wmi.c mgmt tx patch missed" >&2; exit 1; }
 grep -q 'host memory requests' $O/wmi.c || { echo "wmi.c mem req patch missed" >&2; exit 1; }
 
 # The vendor's board data files are named by the board id the firmware reports (icnss2: bdwlan.bNN, three hex digits from 0x100 on);
@@ -205,6 +210,11 @@ old4 = ('void ath11k_mac_11d_scan_start(struct ath11k *ar, u32 vdev_id)\n{\n\tst
 assert s.count(old4) == 1, "mac.c 11d start mark"
 s = s.replace(old4, old4 + '\tif (nw_mainline_joining()) /* Ath11kWifi: no country scan during a join (tools/prepare-ath11k.sh) */\n\t\treturn;\n\n', 1)
 s = s.replace('#include "mac.h"\n', '#include "mac.h"\nint nw_mainline_joining(void);\n', 1)
+# The channel each interface starts on and what the regulatory rules say about it (0x2 no transmission before a beacon, 0x8 radar).
+old5 = '\tret = ath11k_wmi_vdev_start(ar, &arg, restart);\n'
+assert s.count(old5) == 1, "mac.c vdev start mark"
+s = s.replace(old5, '\tath11k_info(ab, "vdev %d starts at %u MHz: channel flags %x passive %d power %d/%d\\n", arg.vdev_id, arg.channel.freq,\n'
+              '\t\t    chandef->chan->flags, arg.channel.passive, arg.channel.max_power, arg.channel.max_reg_power);\n' + old5, 1)
 assert 'void nw_board_mac' in s
 open(dst, 'w').write(s)
 PY

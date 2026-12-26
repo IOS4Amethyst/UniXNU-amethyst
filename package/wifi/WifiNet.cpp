@@ -233,10 +233,22 @@ void visible_status(nw_wifi_status &st) {
 }
 
 // ---- what the module tells us ----
-void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }
+uint64_t gScannedAt;   // mach time the last scan of the air ended, 0: none since the radio was switched on
+void scan_answered() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }
+void on_scan_done() { if (gPower && nw_wifi_bss_count() > 0) gScannedAt = mach_absolute_time(); scan_answered(); }
+bool scanned_within(uint64_t seconds) {
+  uint64_t ns = 0; if (gScannedAt) absolutetime_to_nanoseconds(mach_absolute_time() - gScannedAt, &ns);
+  return gScannedAt && ns < seconds * 1000000000ull;
+}
+// Whether the last results name this network (no name: any).
+bool scan_knows(const uint8_t *ssid, uint32_t length) {
+  nw_bss_info b; const int count = nw_wifi_bss_count(); if (!length) return count > 0;
+  for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && b.ssid_len == length && !memcmp(b.ssid, ssid, length)) return true;
+  return false;
+}
 // A scan answered from the cache finishes after the time a short scan takes: answered at once, the daemon asks again straight away.
 thread_call_t gCachedScan;
-void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
+void cached_scan_done(thread_call_param_t, thread_call_param_t) { scan_answered(); }
 void on_connect_done(int result) {
   if (!gPower || gLinkSuppressed) {
     log(6, "wifi-net: ignore join completion after explicit disconnect: %d", result);
@@ -577,7 +589,7 @@ int apple80211(bool set, apple80211req &rq) {
   uint32_t *w = reinterpret_cast<uint32_t *>(out.raw);
   if (set) {
     switch (type) {
-    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; gUserJoin = true; gPower = in[2] != 0; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); return 0; }
+    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; gUserJoin = true; gPower = in[2] != 0; gScannedAt = 0; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); return 0; }
     case kScanReq: case kScanReqMultiple: {
       if (!gPower) return ENETDOWN;
       if (gLinkSuppressed) {
@@ -592,6 +604,12 @@ int apple80211(bool set, apple80211req &rq) {
         if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
         static unsigned answered; if (++answered <= 8 || answered % 64 == 0) log(6, "wifi-net: scan %u while joined: answered from the cache", answered);
         gScanning = 1; gScanCursor = 0; gResultsShown = 24; uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
+      // Not joined: the daemon scans twice in a row and once more for the network that was tapped, 6 s each, before it asks for the join
+      // (kaud42: tapped at 450 s, asked at 462 s). A scan soon after a completed one gets those results when they hold what it looks for.
+      if (scanned_within(20) && scan_knows(ssid, ssidLength <= 32 ? ssidLength : 0)) {
+        if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
+        static unsigned repeated; if (++repeated <= 16 || repeated % 64 == 0) log(6, "wifi-net: scan repeated (%u, name length %u): answered from the last one", repeated, ssidLength);
+        gScanning = 1; gScanCursor = 0; gResultsShown = 24; uint64_t at; clock_interval_to_deadline(1000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
       gScanning = 1; gScanCursor = 0; gResultsShown = 0;
       int result = nw_wifi_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0);
       if (result) { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); return ENETDOWN; }

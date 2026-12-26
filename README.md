@@ -41,7 +41,9 @@ native page size of the D94 kernel and userspace.
   Setup's completion preferences to the fresh Data volume before launchd (`amethyst-skip-setup`,
   on by default).
 - **GPU:** Metal runs on the Adreno 810 through the native Adreno kernel driver and the
-  Metal → Vulkan (Turnip) add-on. backboardd, SpringBoard and apps render on the GPU, and the
+  [NativeMetal](https://github.com/IOS4Amethyst/NativeMetal) add-on (AIR → NIR → IR3 → PM4). It does
+  not use Vulkan or Turnip; Mesa (pinned at `85fda3b36405`) supplies only the shader compiler and
+  the register headers. backboardd, SpringBoard and apps render on the GPU, and the
   presenter copies completed frames; physical frame pacing is not yet measured.
 - **Brightness:** `AmethystBacklight` presents itself to CoreBrightness as `AppleARMBacklight`
   and publishes `backlight-calibration-parameters` and `backlight-marketing-table`. Without the

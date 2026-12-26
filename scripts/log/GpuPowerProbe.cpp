@@ -1595,7 +1595,9 @@ void publishMetal() {
     // has no connection cap since sheng's iPadOS 27 merge: each connection gets its own address space.
     // amethyst v48: this kernel's grant patch compares each entry as an exact process name ("*" matched nothing, so v47's sandbox
     // refused AGXDeviceUserClient to backboardd and the render server stayed on the CPU, asteroids T62). Name the render server.
-    accelerator->setProperty("NativeSandboxGrantProcess", "backboardd");
+    // MediaRemoteUI (the lock screen's media player) was refused the same way and aborted for want of a Metal device (kaud42). Exact names
+    // only: every other process stays under the original profiles.
+    accelerator->setProperty("NativeSandboxGrantProcess", "backboardd,MediaRemoteUI");
     gMetalStage = 4;
     if (!accelerator->attach(IOService::getPlatform())) {accelerator->release(); gMetalStatus = kIOReturnNotAttached; return;}
     accelerator->registerService();
@@ -1698,7 +1700,7 @@ void irqAttach() {
 // goes up at once to the lowest level at or above 1.1 x of it, to the ceiling after a window over 85 % busy or 50 ms busy without a
 // break; it goes down one level after 4 windows in a row (5 right after a step up) that would have needed at most 0.8 x the next lower
 // level, and to the idle level after 80 ms without work. Work after the idle drop starts at the lowest level at or above max(2 x now,
-// 578 MHz) for 50 ms, and a touch report holds the ceiling until `sheng-gpu-dcvs-boost-ms` (default 1000, 0 = off) after the last one.
+// 578 MHz) for 50 ms, and a touch report holds the ceiling until `sheng-gpu-dcvs-boost-ms` (default 100, 0 = off) after the last one.
 // Levels and MHz come from the startup table the GMU was given (1 = 264 ... 9 = 1050 MHz on the 3a's bin). `sheng-gpu-dcvs-min` is
 // the floor (default 3, 510 MHz); `sheng-gpu-dcvs-max` the ceiling, by default the boot vote (`sheng-gpu-level`, default 6, 763 MHz),
 // which T34 kept below the top three because nothing throttles the GPU for temperature yet. asteroids T40e: `sheng-gpu-dcvs-idle`
@@ -1759,7 +1761,7 @@ void gpuDcvsThread(void *, wait_result_t) {
     unsigned down = 0, hold = 0;
     uint32_t lastSubmits = &native_adreno_submit_ibs ? native_adreno_submit_ibs[0] : 0;
     uint64_t boostAbs = 0, touchEnd = 0, wakeEnd = 0, wakeAbs = 0;
-    nanoseconds_to_absolutetime((uint64_t)bootArg("sheng-gpu-dcvs-boost-ms", 1000) * 1000000, &boostAbs);
+    nanoseconds_to_absolutetime((uint64_t)bootArg("sheng-gpu-dcvs-boost-ms", 100) * 1000000, &boostAbs);
     nanoseconds_to_absolutetime(50000000ull, &wakeAbs);
     uint32_t touches = &native_hid_input_events ? native_hid_input_events[6] : 0;
     bool idle = false;

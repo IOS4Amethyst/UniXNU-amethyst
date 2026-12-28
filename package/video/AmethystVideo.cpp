@@ -27,6 +27,7 @@ extern uint64_t gPhysBase, gPhysSize;
 #include "QcomMdt.h"
 #include "QcomScm.h"
 #include "AmethystVideoSmmu.h"
+#include "../SmmuTableLock.h"
 #include "AmethystVideoStage.h"
 #include "AmethystVideoCc.h"
 #include "AmethystVideoTest.h"
@@ -666,6 +667,7 @@ void domainDown()
 int domainUp()
 {
     const struct amethyst_video_smmu_io io = {nullptr, smmuRead, smmuWrite};
+    SmmuTableLock lock;   // to the route below
     int rc = amethyst_video_smmu_pick(&io, kSids, kSidMasks, 2, &v.domain);
     if (rc == -EBUSY) {
         amethyst_video_survey[5] = v.domain.busy_slot; amethyst_video_survey[6] = v.domain.busy_smr; amethyst_video_survey[7] = v.domain.busy_s2cr;
@@ -682,6 +684,7 @@ int domainUp()
     const ArmSmmu4KIo kit = {nullptr, (size_t)AMETHYST_VIDEO_SMMU_SIZE, kitRead32, kitRead64, kitWrite32, kitWrite64, kitBarrier};
     if (!rc) rc = qcom_iris_mmu_program(&v.mmu, &kit, v.domain.bank, v.domain.asid, kPollBudget);
     if (!rc) rc = amethyst_video_smmu_route(&io, &v.domain);
+    lock.release();
     amethyst_video_stats[4] = (int32_t)(v.domain.bank | v.domain.asid << 8 | output << 24);
     const uint32_t region = qcom_iris_uc_region_size();
     if (!rc) {

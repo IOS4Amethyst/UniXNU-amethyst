@@ -54,6 +54,7 @@ extern "C" {
 #include "ShengAudioReach.h"
 #include "GeniI2c.h"
 #include "SmmuBypass.h"
+#include "../SmmuTableLock.h"
 #include "AmethystAmps.h"
 #include "AmethystGuard.h"
 #include "AmethystMic.h"
@@ -380,6 +381,7 @@ bool setupSmmu() {
     if (!mapRegion(kSmmu, kSmmuBytes, gAudio.smmu)) return false;
     struct smmu_io io = {reinterpret_cast<void *>(gAudio.smmu.va), smmuRd, smmuWr};
     int32_t result = 0;
+    SmmuTableLock lock;
     for (unsigned i = 0; i < sizeof kStreams / sizeof *kStreams; ++i) {
         struct smmu_plan plan = smmu_plan_bypass(&io, kStreams[i], gAudio.bufferPa, kBufferBytes);
         const char *e = plan.error ? plan.error : smmu_configure_bypass(&io, &plan, kStreams[i]);

@@ -8,6 +8,7 @@
 #include "AmethystTouchDfs.h"
 #include "AmethystTouchDma.h"
 #include "AmethystTouchRoute.h"
+#include "../SmmuTableLock.h"
 
 extern "C" {
 void snapshotLog(const char *format,...);
@@ -87,7 +88,7 @@ bool vote(uint32_t &before,uint32_t &after) {
 }
 // Reads the divider back so the log records what the engine clocks, not only
 // what was requested.
-extern "C" { uint32_t amethyst_touch_source_hz; }
+extern "C" { uint32_t amethyst_touch_source_hz; uint32_t amethyst_smmu_table_busy; }   // the second: SmmuTableLock.h
 bool qualifyClock(struct geni_spi *spi,uint32_t sourceHz,uint32_t &sclkHz,uint32_t &divider) {
     uint32_t version=spi->wrapper.rd(spi->wrapper.ctx,QUPV3_HW_VER_REG);
     snapshotLog("AmethystTouch: clock wrapper=%08x oversampling=%u source=%u\n",
@@ -213,8 +214,15 @@ extern "C" void amethyst_touch_loopback_stage(void) {
         snapshotLog("AmethystTouch: loopback skipped: DMA memory not coherently visible\n");
         return;
     }
-    status=amethyst_touch_route_commit(Se::read,Se::write,&smmuContext,&plan,dma,AmethystTouchDmaBytes);
-    snapshotLog("AmethystTouch: loopback route commit=%d\n",status);
+    // Planned again under the lock: another driver may have taken the group of the plan above since.
+    {
+        SmmuTableLock lock;
+        const unsigned first=plan.slot;
+        plan=amethyst_touch_route(Se::read,&smmuContext,dma,AmethystTouchDmaBytes);
+        status=amethyst_touch_route_commit(Se::read,Se::write,&smmuContext,&plan,dma,AmethystTouchDmaBytes);
+        lock.release();
+        snapshotLog("AmethystTouch: loopback route commit=%d slot=%u first=%u\n",status,plan.slot,first);
+    }
     if(status) {
         snapshotLog("AmethystTouch: loopback stopped: route not published; no DMA\n");
         return;

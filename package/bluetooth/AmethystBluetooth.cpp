@@ -26,6 +26,7 @@
 #include "AmethystBtUart.h"
 #include "../BluetoothFirmware.h"
 #include "../wifi/SmmuBypass.h"
+#include "../SmmuTableLock.h"
 extern "C" {
 #include "../wifi/QcomSmem.h"
 }
@@ -366,8 +367,10 @@ int engineOn() {
         IOByteCount run = 0;
         const uint64_t pa = bt.dma->getPhysicalSegment(0, &run, kIOMemoryMapperNone);
         if (!pa || run < kDmaBytes) return -EIO;
+        SmmuTableLock lock;
         bt.domain = smmu_plan_bypass(&kSmmuIo, AMETHYST_BT_SID, pa, kDmaBytes);
         const char *error = smmu_configure_bypass(&kSmmuIo, &bt.domain, AMETHYST_BT_SID);
+        lock.release();
         if (error) {printf("[bluetooth] smmu slot=%u bank=%u: %s\n", bt.domain.slot, bt.domain.bank, error); return -EFAULT;}
         bt.dmaAddress = pa;
     }

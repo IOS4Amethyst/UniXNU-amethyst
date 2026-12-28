@@ -16,6 +16,7 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include "BootResetCore.h"
+#include "../SmmuTableLock.h"
 #include "UsbGadget.h"
 #include "UsbHw.h"
 #include "UsbRole.h"
@@ -157,7 +158,9 @@ int attach(unsigned stage, uint64_t pa) {
     if (rc) return rc;
     gStatus.state = 2;
     if (stage < 3) return 0;
+    SmmuTableLock lock;
     gStatus.smmu = usb_smmu_attach(&kSmmuIo, pa, UgBytes, (gConfig >> 5) & 1, &gStatus.slot, &gStatus.old);
+    lock.release();
     if (gStatus.smmu) return -40;
     gStatus.smmu = "ok";
     if ((rc = usb_hw_phy_on(&kIo)) != 0) return rc;

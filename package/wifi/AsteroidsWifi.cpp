@@ -31,6 +31,7 @@
 #include <mach/kmod.h>
 #include "nw_control_endpoint.h"
 #include "SmmuBypass.h"
+#include "../SmmuTableLock.h"
 #include "AsteroidsRemote.h"
 #include "BootResetCore.h"
 extern "C" {
@@ -292,6 +293,7 @@ bool setupSmmu() {
     describeStreams(io, "before");
     int32_t result = 0;
     unsigned bypassBank = ~0u;
+    SmmuTableLock lock;
     for (unsigned i = 0; i < 2; ++i) {
         struct smmu_plan plan = smmu_plan_bypass(&io, kStreams[i], gArena.pa, gArena.bytes);
         const char *e = plan.error ? plan.error : smmu_configure_bypass(&io, &plan, kStreams[i]);
@@ -311,6 +313,7 @@ bool setupSmmu() {
         }
         logf(3, "wifi: SMMU stream %x: %s", kStreams[i], e);
     }
+    lock.release();
     native_wlan_stats[9] = result;
     describeStreams(io, "after");
     gSmmuMap = map;  // kept for the fault reports
@@ -325,6 +328,7 @@ unsigned smmuGuard(const char *when, bool describe) {
     if (!gSmmuMap || gBypassBank == ~0u) return 0;
     struct smmu_io io = {reinterpret_cast<void *>(gSmmuMap->getVirtualAddress()), smmuRd, smmuWr};
     if (describe) describeStreams(io, when);
+    SmmuTableLock lock;
     unsigned count = smmuRd(io.ctx, 0x20) & 255, repairs = 0;
     if (count > 128) count = 128;
     for (uint16_t stream : kStreams) {

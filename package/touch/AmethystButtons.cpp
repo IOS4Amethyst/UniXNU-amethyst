@@ -94,8 +94,8 @@ extern "C" void native_buttons_set_sink(void (*callback)(void *,uint32_t),void *
     if(!sinkLock)return;
     IOLockLock(sinkLock);sink=callback;sinkContext=context;
     if(sink)sink(sinkContext,current);IOLockUnlock(sinkLock);
-    static bool started=false;unsigned enabled=0;
-    if(callback && PE_parse_boot_argn("amethyst-buttons",&enabled,sizeof enabled) && enabled==1 &&
+    static bool started=false;unsigned enabled=1;PE_parse_boot_argn("amethyst-buttons",&enabled,sizeof enabled); // on by default
+    if(callback && enabled==1 &&
         !__atomic_exchange_n(&started,true,__ATOMIC_ACQ_REL)) {
         thread_t thread=THREAD_NULL;
         kern_return_t rc=kernel_thread_start(worker,nullptr,&thread);

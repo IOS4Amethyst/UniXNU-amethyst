@@ -123,6 +123,7 @@ extern volatile int32_t native_touch_strokes[16][7] __attribute__((weak_import))
 // iOS 27 D94 touch/buttons (package/touch, the iPadOS 17 drivers): rows of AmethystTouchSnapshot.cpp, and its per-round entry.
 extern char amethyst_touch_snapshot_rows[50][128] __attribute__((weak_import));
 extern unsigned amethyst_touch_snapshot_count __attribute__((weak_import));
+extern volatile uint32_t amethyst_touch_running __attribute__((weak_import));
 extern void amethyst_touch_snapshot(void) __attribute__((weak_import));
 extern volatile uint32_t native_touch_stroke_count __attribute__((weak_import));
 extern volatile uint32_t native_wifi_stats[29] __attribute__((weak_import));
@@ -489,6 +490,10 @@ extern uint32_t native_prof_on __attribute__((weak_import));
 extern uint64_t sheng_prof_ring[1024] __attribute__((weak_import));
 extern uint32_t sheng_prof_head __attribute__((weak_import));
 extern uint32_t sheng_prof_cpu[8] __attribute__((weak_import));
+extern uint32_t sheng_prof_idle __attribute__((weak_import));
+extern int amethyst_aes_state __attribute__((weak_import));
+extern volatile uint32_t native_aes_completed __attribute__((weak_import)), native_aes_refused_queries __attribute__((weak_import));
+extern unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 extern void proc_name(int pid, char *buf, int size);
 extern size_t amethyst_exit_rows(char *out, size_t cap) __attribute__((weak_import));
 static uint64_t prof_snap[1024], prof_rank[2048];
@@ -523,11 +528,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   char head[96];
   snprintf(head, sizeof head, "#slot %u t=%us tag=%s", slot, now, &boot_progress_tag ? boot_progress_tag() : "");
   at = put(out, at, cap, head, sizeof head);
-  if (log_input_on && &amethyst_touch_snapshot_count && &amethyst_touch_snapshot_rows) {
+  // Without log-input the start rows are still written, under a system tag, while touch is not running: a boot without touch must say why.
+  const int touch_dead = &amethyst_touch_running && !amethyst_touch_running && now >= 10;
+  if ((log_input_on || touch_dead) && &amethyst_touch_snapshot_count && &amethyst_touch_snapshot_rows) {
     unsigned count = __atomic_load_n(&amethyst_touch_snapshot_count, __ATOMIC_ACQUIRE);
     if (count > 50) count = 50;
-    at = put(out, at, cap, "[touch snapshot]", 17);
-    for (unsigned i = 0; i < count; ++i) at = put(out, at, cap, amethyst_touch_snapshot_rows[i], 128);
+    at = log_input_on ? put(out, at, cap, "[touch snapshot]", 17) : put(out, at, cap, "[no touch]", 11);
+    for (unsigned i = 0; i < count; ++i) if (amethyst_touch_snapshot_rows[i][0]) at = put(out, at, cap, amethyst_touch_snapshot_rows[i], 128);
   }
   // Best-effort numeric snapshot, not an atomic transaction. Keep zeros/-1 and
   // put this before large sections so a bounded slot retains early failures.
@@ -968,7 +975,17 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
   }
-  // [prof]: the last 32K interrupts: samples per CPU, then the processes they landed in (pid:name:count, busiest first; pid 0 the kernel's
+  // [aes]: the software AES accelerator (AmethystAes.cpp: 1 running, negative: the step that failed), requests done, key questions refused.
+  if (&amethyst_aes_state) {
+    char row[80];
+    snprintf(row, sizeof row, "[aes] st=%d done=%llu refused=%llu", amethyst_aes_state,
+             &native_aes_completed ? (unsigned long long)native_aes_completed : 0, &native_aes_refused_queries ? (unsigned long long)native_aes_refused_queries : 0);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // [cpu wake], [cpu psci], and with diag=1 [cpuN] and [cpuN timer]: what wakes the cores (ArmCpu.cpp, armcpu_stats_row).
+  if (&armcpu_stats_row)
+    for (unsigned i = 0; i < 18; ++i) {char row[420]; if (!armcpu_stats_row(i, row, sizeof row)) break; at = put(out, at, cap, row, sizeof row);}
+  // [prof]: interrupts per CPU, those of the idle thread, and the last 1024 samples (one per core and 2 ms): then the processes they landed in (pid:name:count, busiest first; pid 0 the kernel's
   // own threads, idle included). [prof N]: for the four busiest, user and kernel samples and their hottest PCs (u/k, low 40 bits).
   if (&sheng_prof_head && &sheng_prof_ring) {
     const uint32_t head = sheng_prof_head;
@@ -981,7 +998,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
         prof_rank[procs++] = ((uint64_t)(j - i) << 16) | pid; i = j;}
       prof_sort(prof_rank, procs);
       char row[400];
-      size_t used = (size_t)snprintf(row, sizeof row, "[prof] samples=%u cpu", head);
+      size_t used = (size_t)snprintf(row, sizeof row, "[prof] samples=%u idle=%u cpu", head, &sheng_prof_idle ? sheng_prof_idle : 0);
       for (unsigned c = 0; c < 8; ++c) used += (size_t)snprintf(row + used, sizeof row - used, " %u", sheng_prof_cpu[c]);
       used += (size_t)snprintf(row + used, sizeof row - used, " |");
       for (size_t k = 0; k < 12 && k < procs && used < sizeof row - 40; ++k) {

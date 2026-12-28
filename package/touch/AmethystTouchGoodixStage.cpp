@@ -135,9 +135,10 @@ int voteRail(uintptr_t rsc,const QcomRscLayout &l,uint32_t address,uint32_t mv,u
 
 // Returns 0 when the engine is idle afterwards (mappings may be released),
 // negative when it may still own the buffers (caller must retain everything).
+extern "C" {volatile uint32_t amethyst_touch_running;}   // 1 once the poller owns the controller; BootLog prints the start rows while it is 0
 extern "C" int amethyst_touch_goodix_stage(struct geni_spi *spi) {
-    unsigned enabled=0;
-    if(!PE_parse_boot_argn("amethyst-touch-goodix",&enabled,sizeof enabled) || enabled!=1)
+    unsigned enabled=1;PE_parse_boot_argn("amethyst-touch-goodix",&enabled,sizeof enabled); // on by default
+    if(enabled!=1)
         return 0;
     QcomRpmhResource avdd{},iovdd{};
     int status=findRails(avdd,iovdd);
@@ -180,13 +181,22 @@ extern "C" int amethyst_touch_goodix_stage(struct geni_spi *spi) {
     // The loopback qualified the engine at 0.96 MHz; the controller is rated for 15 MHz (amethyst DT
     // spi-max-frequency). 4.8 MHz from the 19.2 MHz source cuts each frame's busy wait about fivefold.
     int clockRc=amethyst_touch_source_hz?geni_spi_set_clock(spi,4800000,amethyst_touch_source_hz,0):-1;
-    int rc=geni_spi_setup(spi,0,0);
-    wr(reset.va,AmethystTlmmIo,2);
-    IOSleep(AmethystResetSettleMs);
+    int rc=0,confirmRc=0,parsed=0;
+    unsigned confirmTry=0,low=0,attempt=0,round=0;bool confirmed=false;
+    uint8_t data[GoodixBerlinVersionBytes]={0};
+    struct GoodixBerlinIdentity id;memset(&id,0,sizeof id);
     static uint8_t tx[GoodixBerlinReadPrefix+GoodixBerlinIcInfoMax],rx[sizeof tx];
     uint8_t confirm[GoodixBerlinConfirmBytes],echo[GoodixBerlinConfirmBytes];
-    memset(confirm,GoodixBerlinConfirmValue,sizeof confirm);memset(echo,0,sizeof echo);
-    int confirmRc=rc;unsigned confirmTry=0;bool confirmed=false;
+    memset(confirm,GoodixBerlinConfirmValue,sizeof confirm);
+    // Up to three rounds, each from a fresh reset: kaud77 and kaud78 had no touch for the whole boot, kaud80 with the same code did.
+    // A round is repeated only while the engine is idle.
+    for(;;++round) {
+    if(round) {wr(reset.va,AmethystTlmmIo,0);IOSleep(20);}
+    rc=geni_spi_setup(spi,0,0);
+    wr(reset.va,AmethystTlmmIo,2);
+    IOSleep(AmethystResetSettleMs);
+    memset(echo,0,sizeof echo);
+    confirmRc=rc;confirmTry=0;confirmed=false;
     for(;!rc && !confirmed && confirmTry<3;++confirmTry) {
         if(confirmTry)IOSleep(5);
         confirmRc=amethyst_goodix_write(spi,GoodixBerlinBootOptionAddress,confirm,sizeof confirm,tx,rx,sizeof tx);
@@ -196,17 +206,9 @@ extern "C" int amethyst_touch_goodix_stage(struct geni_spi *spi) {
     }
     IOSleep(AmethystFirmwareBootMs);
     // 500ms of the interrupt line (active low).
-    unsigned low=0;
+    low=0;
     for(unsigned i=0;i<500;++i){if(!(rd(irq.va,AmethystTlmmIo)&1))++low;IOSleep(1);}
-    snapshotLog("AmethystTouch: goodix rst=%x/%x irq=%x/%x spi=%x/%x/%x/%x confirm=%d/%d try=%u rb=%02x%02x irqlow=%u/500 clk=%d/%u\n",
-        rd(reset.va,AmethystTlmmCtl),rd(reset.va,AmethystTlmmIo),
-        rd(irq.va,AmethystTlmmCtl),rd(irq.va,AmethystTlmmIo),
-        rd(spiPins[0].va,0),rd(spiPins[1].va,0),rd(spiPins[2].va,0),rd(spiPins[3].va,0),
-        confirmRc,confirmed,confirmTry,echo[0],echo[7],low,clockRc,spi->cur_speed_hz);
-    uint8_t data[GoodixBerlinVersionBytes]={0};
-    unsigned attempt=0;
-    struct GoodixBerlinIdentity id;memset(&id,0,sizeof id);
-    int parsed=0;
+    attempt=0;
     // A transport error stops at once; only a bad checksum/ID is retried.
     for(;!rc && attempt<3;++attempt) {
         rc=amethyst_goodix_read(spi,GoodixBerlinVersionAddress,data,sizeof data,tx,rx,sizeof tx);
@@ -214,11 +216,20 @@ extern "C" int amethyst_touch_goodix_stage(struct geni_spi *spi) {
         if((parsed=goodix_berlin_identity(data,sizeof data,&id)))break;
         IOSleep(10);
     }
+    if(parsed || round==2 || (spi->se.rd(spi->se.ctx,SE_GENI_STATUS)&GENI_STATUS_M_ACTIVE))break;
+    }
+    snapshotLog("AmethystTouch: goodix rst=%x/%x irq=%x/%x spi=%x/%x/%x/%x confirm=%d/%d try=%u.%u rb=%02x%02x irqlow=%u/500 clk=%d/%u\n",
+        rd(reset.va,AmethystTlmmCtl),rd(reset.va,AmethystTlmmIo),
+        rd(irq.va,AmethystTlmmCtl),rd(irq.va,AmethystTlmmIo),
+        rd(spiPins[0].va,0),rd(spiPins[1].va,0),rd(spiPins[2].va,0),rd(spiPins[3].va,0),
+        confirmRc,confirmed,round,confirmTry,echo[0],echo[7],low,clockRc,spi->cur_speed_hz);
     // IC_INFO: length first, then the whole block (Linux goodix_berlin_get_ic_info).
     static uint8_t info[GoodixBerlinIcInfoMax];
     struct GoodixBerlinIcInfo icInfo;memset(&icInfo,0,sizeof icInfo);
     int infoRc=-1;unsigned infoLength=0;
-    if(parsed && !rc) {
+    // Without this block the frame poller cannot start, so a bad read is tried again as well.
+    for(unsigned n=0;parsed && !rc && infoRc && n<3;++n) {
+        if(n)IOSleep(10);
         infoRc=amethyst_goodix_read(spi,GoodixBerlinIcInfoAddress,info,2,tx,rx,sizeof tx);
         infoLength=goodix_berlin_ic_info_length(info);
         if(!infoRc && (infoLength<2 || infoLength>=GoodixBerlinIcInfoMax))infoRc=-1;
@@ -227,9 +238,9 @@ extern "C" int amethyst_touch_goodix_stage(struct geni_spi *spi) {
     }
     // goodix_htc_enable(0): the firmware boots in host touch computing mode (V13/V14
     // read an all-zero coordinate block); raw frames off, firmware coordinates on.
-    unsigned events=0;
+    unsigned events=2;PE_parse_boot_argn("amethyst-touch-events",&events,sizeof events); // 2 by default
     // 1: firmware coordinates (V15/V16, no reports seen); 2: host-computing frames (V17).
-    const bool wantEvents=PE_parse_boot_argn("amethyst-touch-events",&events,sizeof events) && (events==1 || events==2);
+    const bool wantEvents=events==1 || events==2;
     int rawRc=-1,coordRc=-1;uint8_t rawAck=0,coordAck=0;
     if(parsed && !infoRc && icInfo.cmdAddress && wantEvents && events==1) {
         rawRc=sendCommand(spi,icInfo.cmdAddress,GoodixBerlinCmdTouchRaw,0,rawAck,tx,rx,sizeof tx);
@@ -268,8 +279,10 @@ extern "C" int amethyst_touch_goodix_stage(struct geni_spi *spi) {
     // Opt-in event poller: it keeps the claimed buffers and the engine, so the
     // caller must retain its mappings (nonzero return).
     if(parsed && wantEvents &&
-        !amethyst_touch_events_start(spi,events,!infoRc?&icInfo:nullptr))
+        !amethyst_touch_events_start(spi,events,!infoRc?&icInfo:nullptr)) {
+        __atomic_store_n(&amethyst_touch_running,1,__ATOMIC_RELEASE);
         return 1;
+    }
     amethyst_touch_dma_idle();
     return 0;
 }

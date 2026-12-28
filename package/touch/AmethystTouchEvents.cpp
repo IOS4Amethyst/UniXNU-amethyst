@@ -361,8 +361,9 @@ extern "C" int amethyst_touch_events_start(struct geni_spi *spi,unsigned mode,co
     stats.minX=stats.minY=0xffff;
     memset(&fstats,0,sizeof fstats);
     fstats.peak=INT16_MIN;fstats.floor=INT16_MAX;
-    unsigned hid=0;
-    hidEnabled=mode==2 && PE_parse_boot_argn("sheng-touch-hid",&hid,sizeof hid) && hid==1;
+    // On unless the boot argument says otherwise (PE_parse_boot_argn leaves the value alone when it is absent).
+    unsigned hid=1;PE_parse_boot_argn("sheng-touch-hid",&hid,sizeof hid);
+    hidEnabled=mode==2 && hid==1;
     {unsigned ids=0;if(PE_parse_boot_argn("amethyst-touch-ids",&ids,sizeof ids) && ids>=1)hidIds=ids>200?200:ids;}
     goodix_diff_reset(&diff,mode==2?layout.drvNum:0,mode==2?layout.senNum:0);
     // Typing latency (GoodixBerlinDiff.h GoodixDiffTuning): frames to start a press (default 3), weak frames to end a moving

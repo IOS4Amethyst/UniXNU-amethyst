@@ -114,8 +114,8 @@ volatile uint32_t native_touch_seq,native_touch_count,native_touch_hid_reports;
 volatile int native_touch_xs[12],native_touch_ys[12],native_touch_ids[12];
 void amethyst_buttons_hid_start(void);
 void amethyst_buttons_hid_start(void) {
-    unsigned enabled=0;static bool started=false;
-    if(!PE_parse_boot_argn("amethyst-buttons",&enabled,sizeof enabled) || enabled!=1 ||
+    unsigned enabled=1;static bool started=false;PE_parse_boot_argn("amethyst-buttons",&enabled,sizeof enabled); // on by default
+    if(enabled!=1 ||
         __atomic_exchange_n(&started,true,__ATOMIC_ACQ_REL))return;
     if(!OSKextRegisterBoardClasses) {
         snapshotLog("AmethystButtons: missing lock-safe class registration; HID not started\n");return;

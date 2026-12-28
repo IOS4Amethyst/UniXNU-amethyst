@@ -1,8 +1,9 @@
 amethyst: interrupt sampling profile for the boot log ([prof] rows), off unless BootLog.c turns it on (prof=N).
+One sample per core and 2 ms, none of the idle thread; sheng_prof_cpu counts every interrupt.
 
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
-@@ -3209,6 +3209,17 @@
+@@ -3209,6 +3209,19 @@
  	/* kprintf("syscall: %d\n", saved_state64(regs)->x[16]);  */
  }
  
@@ -15,22 +16,38 @@ amethyst: interrupt sampling profile for the boot log ([prof] rows), off unless 
 +uint32_t sheng_prof_head;
 +uint32_t sheng_prof_cpu[8];
 +uint32_t native_prof_on;
++uint32_t sheng_prof_idle;
++static uint64_t sheng_prof_last[8];
 +extern int proc_selfpid(void);
 +
  static void
  sleh_interrupt_handler_prologue(arm_saved_state_t *state, unsigned int type)
  {
-@@ -3226,6 +3237,16 @@
+@@ -3226,6 +3239,30 @@
  	uint64_t pc = is_user ? get_saved_state_pc(state) :
  	    VM_KERNEL_UNSLIDE(get_saved_state_pc(state));
  
 +	if (__improbable(os_atomic_load(&native_prof_on, relaxed))) {
-+		const uint32_t at = os_atomic_inc_orig(&sheng_prof_head, relaxed);
 +		const int cpu = cpu_number();
-+		sheng_prof_ring[at % SHENG_PROF_SAMPLES] = ((uint64_t)(proc_selfpid() & 0xffff) << 48) |
-+		    (is_user ? 0 : 1ULL << 47) | (pc & ((1ULL << 47) - 1));
++		const uint64_t now = mach_absolute_time();
 +		if (cpu >= 0 && cpu < 8) {
 +			sheng_prof_cpu[cpu]++;
++			if (current_thread()->state & TH_IDLE) {
++				os_atomic_inc(&sheng_prof_idle, relaxed);
++			} else if (now - sheng_prof_last[cpu] >= 38400) { /* 2 ms at 19.2 MHz */
++				const uint32_t at = os_atomic_inc_orig(&sheng_prof_head, relaxed);
++				uint64_t where = pc;
++				sheng_prof_last[cpu] = now;
++				if (!is_user) {
++					/* a held-off interrupt is taken where interrupts go on again: name the caller instead */
++					const uint64_t on = (uint64_t)ptrauth_strip((void *)&ml_set_interrupts_enabled_with_debug, ptrauth_key_function_pointer);
++					if (get_saved_state_pc(state) - on < 0x80) {
++						where = VM_KERNEL_UNSLIDE(ptrauth_strip((void *)get_saved_state_lr(state), ptrauth_key_return_address));
++					}
++				}
++				sheng_prof_ring[at % SHENG_PROF_SAMPLES] = ((uint64_t)(proc_selfpid() & 0xffff) << 48) |
++				    (is_user ? 0 : 1ULL << 47) | (where & ((1ULL << 47) - 1));
++			}
 +		}
 +	}
 +

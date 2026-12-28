@@ -8,7 +8,7 @@ reset, clocks, rails, interrupts, SMMU or SPI commands. Read-only mapping does
 not make arbitrary hardware reads intrinsically safe; source addresses and
 clock predicate still need device verification.
 
-Enable argument: `amethyst-touch-snapshot=1`, absent/off by default.
+Enable argument: `amethyst-touch-snapshot=1`, on by default (mode 2) from kernel build71 on; `=0` turns it off. Older kernels: off when absent.
 The object is linked into the touch-snapshot candidate below. BootLog's normal
 writer calls it after a successful durable round and GPT consistency check;
 the probe runs once per boot. No early startup constructor or panic-time call.

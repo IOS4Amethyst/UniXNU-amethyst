@@ -114,9 +114,8 @@ extern "C" void amethyst_touch_loopback_stage(void);
 // single 16-byte loopback and returns the buffers to prepared only when the
 // engine is proven idle. Touch reset, regulators and chip commands are not used.
 extern "C" void amethyst_touch_loopback_stage(void) {
-    unsigned enabled=0;
-    if(!PE_parse_boot_argn("amethyst-touch-loopback",&enabled,sizeof enabled) ||
-        enabled!=1)return;
+    unsigned enabled=1;PE_parse_boot_argn("amethyst-touch-loopback",&enabled,sizeof enabled); // on by default
+    if(enabled!=1)return;
     static bool started=false;
     if(__atomic_exchange_n(&started,true,__ATOMIC_ACQ_REL))return;
     uint32_t before=0,after=0;

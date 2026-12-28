@@ -20,7 +20,10 @@ unsigned amethyst_touch_snapshot_count;
 
 extern "C" void snapshotLog(const char *format,...);
 extern "C" void snapshotLog(const char *format,...) {
-    unsigned count=__atomic_load_n(&amethyst_touch_snapshot_count,__ATOMIC_RELAXED);
+    // Its own counter: the table's count is raised to 47 and more by the first live row (amethyst_touch_row_set, the panel's row 48 is
+    // written before touch starts), and every start row was dropped after that (kaud80: rows 0 to 45 empty).
+    static unsigned next;
+    unsigned count=__atomic_load_n(&next,__ATOMIC_RELAXED);
     // The last 4 rows are kept for the Goodix stage: v11 lost its identity row
     // because button rows had filled the table first.
     // Rows 43-45 are kept for the Goodix stage and rows 46-47 for the live touch
@@ -31,7 +34,9 @@ extern "C" void snapshotLog(const char *format,...) {
     vsnprintf(amethyst_touch_snapshot_rows[count],128,format,arguments);
     va_end(arguments);
     IOLog("%s",amethyst_touch_snapshot_rows[count]);
-    __atomic_store_n(&amethyst_touch_snapshot_count,count+1,__ATOMIC_RELEASE);
+    __atomic_store_n(&next,count+1,__ATOMIC_RELAXED);
+    if(__atomic_load_n(&amethyst_touch_snapshot_count,__ATOMIC_ACQUIRE)<=count)
+        __atomic_store_n(&amethyst_touch_snapshot_count,count+1,__ATOMIC_RELEASE);
 }
 // Overwrites one fixed row (46, 47 or 48) in place; BootLog copies the table every round,
 // so the slots record how the row changed over time. Only the event poller calls this.
@@ -161,6 +166,7 @@ void surveySmmu(void) {
 
 extern "C" void amethyst_touch_snapshot(void);
 extern "C" void amethyst_buttons_hid_start(void) __attribute__((weak_import));
+extern "C" void amethyst_aes_start(void) __attribute__((weak_import));
 extern "C" void sheng_gpu_power_probe(void) __attribute__((weak_import));
 extern "C" void native_keystore_probe(void) __attribute__((weak_import));   // KeyStoreProbe.cpp (asteroids), V47   // GpuPowerProbe.cpp (asteroids), V42
 extern "C" void sheng_cpufreq_probe(void) __attribute__((weak_import));
@@ -248,6 +254,7 @@ extern "C" void amethyst_touch_snapshot(void) {
     // reads enabled and the [clocks] row stays current.
     if(sheng_cpufreq_probe)sheng_cpufreq_probe();
     if(sheng_cpufreq_poll)sheng_cpufreq_poll();
+    if(amethyst_aes_start)amethyst_aes_start();   // once, AmethystAes.cpp
     if(amethyst_buttons_hid_start)amethyst_buttons_hid_start();
     if(amethyst_wifi_probe)amethyst_wifi_probe();
     // Wi-Fi (asteroids' Ath11kWifi stack): both return at once without wifi=2+ / wifi=5, or after their first start.
@@ -322,11 +329,12 @@ extern "C" void amethyst_touch_snapshot(void) {
             core->release();
         }
     }
-    unsigned enabled=0;
-    if(!PE_parse_boot_argn("amethyst-touch-snapshot",&enabled,sizeof enabled) ||
-        (enabled!=1 && enabled!=2))return;
+    // Starts the whole touch chain (2), on by default: a boot line without the argument once gave an image without touch (kaud75).
+    unsigned enabled=2;PE_parse_boot_argn("amethyst-touch-snapshot",&enabled,sizeof enabled);
+    if(enabled!=1 && enabled!=2)return;
     static bool started=false;
     if(__atomic_exchange_n(&started,true,__ATOMIC_ACQ_REL))return;
+    snapshotLog("AmethystTouch: on by default, mode %u\n",enabled);
     // gcc-volcano.c: wrap0 core2x/core/m-ahb/s-ahb/s0 and application vote.
     const uint32_t offsets[]={0x23018,0x23008,0x23000,0x23004,0x18004,0x52008};
     uint32_t clocks[6]={};

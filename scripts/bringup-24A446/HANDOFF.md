@@ -3,11 +3,11 @@
 iOS 27.0.1 (`24A446`), iPhone17,2 / D94AP identity, 16 KB pages, started from RAM with `fastboot boot`. Older entries, from the
 iPhone15,4 images to b43, are in [HISTORY.md](HISTORY.md). User-visible status is in the [README](../../README.md).
 
-## Last image tested on the phone: `gpu42-16kaud64-sbgpu`
+## Last image tested on the phone: `gpu42-16kaud67-clockfix`
 
-- Kernel: this tree. Metal driver: [NativeMetal](https://github.com/IOS4Amethyst/NativeMetal) `8130366` (its `main`).
-- Result: Safari's tab view is right, scrolling a little smoother, WebGL 2 works. The aquarium sample runs at 40 fps with 1 to 500 fish.
-- New fault: the lock screen's glass clock is missing.
+- Kernel: this tree. Metal driver: [NativeMetal](https://github.com/IOS4Amethyst/NativeMetal) `17e5d03` (its `main`).
+- Result: the lock screen's glass clock is back, Safari's tab view is right, WebGL pages start in seconds instead of a minute.
+- The aquarium sample: 19 to 20 fps with 5000 fish. With 1 fish it was 40 fps in kaud64.
 
 ## What changed since the README of 2026-12-23
 
@@ -24,11 +24,11 @@ iPhone15,4 images to b43, are in [HISTORY.md](HISTORY.md). User-visible status i
 
 ## Open
 
-- **Glass clock.** Missing in the images where SpringBoard has the GPU. Being tested: RenderBox on the CPU in SpringBoard (NativeMetal
-  branch `renderbox-formats`). The cause is not proven.
-- **GPU speed.** A full-screen pass with 9 draws takes about 11 ms. The governor asks for 1050 MHz; the real clock has not been measured.
-  Everything is drawn directly, not in tiles.
-- **Shader compile time.** About 2.7 s per WebGL shader library in WebKit's GPU process. A fix is on `renderbox-formats`, not yet run.
+- **Glass clock.** It disappears when SpringBoard's RenderBox draws with the GPU. The driver makes RenderBox use the CPU there; the fault itself
+  is not found.
+- **GPU speed.** The full-screen pass behind the aquarium has 9 draws and takes about 11 ms. 1050 MHz is reached at times, but the clock during
+  that pass is not known. Everything is drawn directly, not in tiles.
+- **Shader compile time.** 32 WebGL shader libraries take 16 s (88 s before), still about 0.5 s each.
 - **5 GHz join** can go unanswered.
 - **Persistent Data** is in the tree but off, and has not been tested on the phone. `sheng-data-persist=0` everywhere.
 - Bluetooth, USB and modem code is off or incomplete. No microphone, motion sensors or cameras.

@@ -20,7 +20,7 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 
 ## iOS 27 status (2026-12-28)
 
-**gpu42-16kaud64-sbgpu** boots to the home screen with 16 KB CPU pages (`ios27_data_16k_defconfig`), the
+**gpu42-16kaud67-clockfix** boots to the home screen with 16 KB CPU pages (`ios27_data_16k_defconfig`), the
 native page size of the D94 kernel and userspace.
 
 - **16 KB pages:** kernel, GPU driver and DarwinBoot all run with 16 KB pages; the 4 KB page-shift
@@ -60,9 +60,7 @@ native page size of the D94 kernel and userspace.
 
 - **Speaker protection:** only a fixed 6 dB cut, no temperature or excursion limit. Avoid long loud
   playback.
-- **GPU:** some stutter remains, and full-screen drawing is slower than it should be. WebGL pages can take
-  a minute or more to compile their shaders.
-- **Lock screen:** the glass clock is missing in the newest image.
+- **GPU:** some stutter remains, and full-screen drawing is slower than it should be.
 - **Wi-Fi:** a 5 GHz access point sometimes does not answer the join.
 - **Power off from iOS panics** on the way down: launchd unmounts the system cryptex and then
   faults running code from it (`initproc exited`). Data is already unmounted; harmless.

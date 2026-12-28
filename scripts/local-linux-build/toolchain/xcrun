@@ -1,0 +1,6 @@
+#!/bin/bash
+# The installed xcrun stand-in answers every SDK with the build's fakeroot. The macOS SDK also needs Apple's IOGraphics headers.
+s=; p=
+for a in "$@"; do [ "$q" = 1 ] && s=$a; q=; case $a in -sdk|--sdk) q=1;; -show-sdk-path|--show-sdk-path) p=1;; esac; done
+if [ "$s" = macosx ] && [ "$p" = 1 ]; then echo ${AMETHYST_ROOT:?}/.scratch/ownclang/macsdk; exit 0; fi
+exec /usr/bin/xcrun "$@"

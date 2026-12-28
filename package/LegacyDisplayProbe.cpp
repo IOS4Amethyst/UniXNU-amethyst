@@ -209,6 +209,12 @@ static const uint32_t paceLimitMs[5]={17,25,34,50,100};
 static uint32_t paceGap[6],paceCopy[6],paceIdle,offeredStride;
 static struct {uint32_t stride,count,maxUs;uint64_t sumUs;} paceStride[4];
 static uint64_t paceLastDone;
+// Where a frame's time goes: [0] waiting before the flip or copy (the display is busy or the GPU still draws), [1] the flip or copy itself,
+// [2] nothing to show: from one retired swap to the next submission (left out after an idle screen, 0 when one was already queued).
+static struct {uint32_t count,maxUs;uint64_t sumUs;} pacePart[3];
+static void pacePartAdd(unsigned part,uint64_t us) {
+    auto &p=pacePart[part];++p.count;p.sumUs+=us;if(us>p.maxUs)p.maxUs=(uint32_t)us;
+}
 static void paceAdd(uint32_t *buckets,uint64_t us) {
     unsigned i=0;while(i<5 && us>paceLimitMs[i]*1000ull)++i;
     ++buckets[i];
@@ -216,7 +222,12 @@ static void paceAdd(uint32_t *buckets,uint64_t us) {
 static void paceRetired(const SwapEvent &e) {
     if(paceLastDone && e.done>paceLastDone) {
         const uint64_t gap=e.done-paceLastDone;
-        if(gap>500000)++paceIdle;else paceAdd(paceGap,gap);
+        if(gap>500000)++paceIdle;
+        else {
+            paceAdd(paceGap,gap);
+            pacePartAdd(2,e.submitted>paceLastDone?e.submitted-paceLastDone:0);
+            if(e.offered>=e.submitted && e.done>=e.offered){pacePartAdd(0,e.offered-e.submitted);pacePartAdd(1,e.done-e.offered);}
+        }
     }
     paceLastDone=e.done;
     if(!e.offered || e.done<e.offered)return;
@@ -234,6 +245,9 @@ extern "C" unsigned native_legacy_frame_pacing(char *out,unsigned cap) {
     };
     add("[frame pacing] gap ms ",paceGap);
     if(at<cap)at+=snprintf(out+at,cap-at," idle:%u",paceIdle);
+    static const char *const parts[3]={"held","show","empty"};
+    for(unsigned i=0;i<3;++i)if(pacePart[i].count && at<cap)
+        at+=snprintf(out+at,cap-at,"%s%s mean=%lluus max=%uus",i?", ":" | ",parts[i],(unsigned long long)(pacePart[i].sumUs/pacePart[i].count),pacePart[i].maxUs);
     add(" | copy ms ",paceCopy);
     for(const auto &s:paceStride)if(s.count && at<cap)
         at+=snprintf(out+at,cap-at," | stride %u n=%u mean=%lluus max=%uus",s.stride,s.count,(unsigned long long)(s.sumUs/s.count),s.maxUs);

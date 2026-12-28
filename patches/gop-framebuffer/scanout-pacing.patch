@@ -1,0 +1,10 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -479,6 +479,7 @@
+         native_legacy_direct[5]=native_legacy_direct[5]+us;
+         shownSlot=pendingSlot;pendingSlot=-1;
+         stat(10);note(5,shownSlot,latchRequest);
++        native_legacy_swap_stage(2);   // amethyst: only the copies reported this, so [frame pacing] stayed empty with direct scanout
+         const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
+         finishTransfer(request,true);
+     }

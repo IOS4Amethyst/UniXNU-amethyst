@@ -30,7 +30,7 @@ enum{GpuTraceDisplayFence,GpuTraceDisplayLatch}; constexpr int kIOReturnIOError=
 static uint32_t native_legacy_direct[14],native_legacy_early_retires,native_legacy_early_failures,boardFlips,vsyncsSent;
 static void native_legacy_vsync_observed(unsigned,unsigned){} static void native_legacy_vsync_notify(void *,uint64_t,uint64_t,uint64_t){++vsyncsSent;}
 static void native_legacy_transfer_observed(int,const void *,uint64_t){} static void native_legacy_gpu_fallback_observed(int){}
-static void native_legacy_swap_stage(unsigned){}
+static unsigned stages[3];static void native_legacy_swap_stage(unsigned stage){++stages[stage];}
 // The board and the GPU, as the tests set them.
 static int pollState=1;static bool settles=true,offers=true,fencesKnown=true;static unsigned shown,failedWhy;static uint32_t fSubmitted,fRetired,vIrq;static bool vOn,vLost;
 static std::vector<int> order;   // 1xx plane shows xx, 2 retired, 3 offered, 4 CPU copy
@@ -70,14 +70,15 @@ struct Display {
 };
 static int bad;
 #define CHECK(x) do{if(!(x)){printf("  FAIL line %d: %s; order",__LINE__,#x);for(int o:order)printf(" %d",o);printf("\n");++bad;}}while(0)
-static void fresh(){order.clear();pollState=1;settles=offers=fencesKnown=true;failedWhy=0;fSubmitted=fRetired=0;now+=1000;memset(native_legacy_direct,0,sizeof native_legacy_direct);}
+static void fresh(){order.clear();pollState=1;settles=offers=fencesKnown=true;failedWhy=0;fSubmitted=fRetired=0;now+=1000;memset(native_legacy_direct,0,sizeof native_legacy_direct);memset(stages,0,sizeof stages);}
 using V=std::vector<int>;
 int main(){
     OriginalLegacySwapRequest a{1},b{2};
     {fresh();Display d;d.head=&a;fSubmitted=5;fRetired=4;d.kick();CHECK(order.empty() && d.transferred);   // the GPU is not done
      now+=200;fRetired=5;d.fenceTick();CHECK((order==V{102}) && d.latchRequest==&a);
      pollState=0;now+=500;d.latchTick();CHECK(d.latchRequest && order.size()==1);
-     pollState=1;d.latchTick();CHECK((order==V{102,2}) && !d.transferred && d.shownSlot==0);}
+     CHECK(stages[1]==1 && !stages[2]);   // flipped, not on screen yet
+     pollState=1;d.latchTick();CHECK((order==V{102,2}) && !d.transferred && d.shownSlot==0 && stages[2]==1);}
     {fresh();Display d;d.head=&a;d.kick();pollState=0;now+=60000;d.latchTick();                              // never latched: the copy shows it
      CHECK((order==V{102,100,3,2}) && failedWhy==30 && !d.directOn && !d.boardMode && d.gpuRequest==&a);
      d.finishGpuSwap(0);CHECK(!d.transferred);d.head=&b;d.kick();CHECK(order.back()==2 && !failedWhy==false);}

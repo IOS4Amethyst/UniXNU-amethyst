@@ -34,7 +34,7 @@ void amethyst_usb_log_slot(const char *text);      // BootLog.c: the newest log 
 
 namespace {
 constexpr uint32_t kStartDelayMs = 40000;          // after the GPU, touch and Wi-Fi have set up their SMMU streams
-constexpr unsigned kAttempts = 3;
+constexpr unsigned kAttempts = 3;                  // for each plug-in
 constexpr uint32_t kRingBytes = 1u << 17;
 uint32_t gConfig;
 IOMemoryMap *gMaps[UsbBlocks], *gSmmuMap, *gDmaMap;
@@ -59,9 +59,25 @@ void regWr(void *, usb_block block, uint32_t offset, uint32_t value) {barrier();
 uint32_t smmuRd(void *, unsigned offset) {return gSmmu[offset / 4];}
 void smmuWr(void *, unsigned offset, uint32_t value) {barrier(); gSmmu[offset / 4] = value; barrier();}
 void delayUs(void *, uint32_t us) {if (us >= 1000) IOSleep((us + 999) / 1000); else IODelay(us);}
-int rptRd(void *, uint8_t reg, uint8_t *value) {return gApid < 0 ? -1 : br_read8(gObs, &gArb, gApid, reg, value);}
+// A bus command can fail once (gpu42-16kaud124, the fourth plug-in): each is tried again a few times. Repeating one does no harm, they set
+// or read whole registers.
+uint32_t gRptBad;                                  // failed commands so far, << 16 | the last one's register << 8 | its result
+template <typename F> int rptTry(uint8_t reg, F command) {
+    int rc = -1;
+    for (unsigned n = 0; n < 5; ++n) {
+        if ((rc = command()) == 0) return 0;
+        gRptBad = ((gRptBad >> 16) + 1) << 16 | (uint32_t)reg << 8 | (uint32_t)(rc & 0xff);
+        IOSleep(2);
+    }
+    return rc;
+}
+int rptRd(void *, uint8_t reg, uint8_t *value) {
+    return gApid < 0 ? -1 : rptTry(reg, [=] {return br_read8(gObs, &gArb, gApid, reg, value);});
+}
 // Only this processor's own arbiter channel: another owner's would be refused or, worse, disturb it.
-int rptWr(void *, uint8_t reg, uint8_t value) {return gApid < 0 || gOwner != gArb.ee ? -1 : br_write8(gChn, gApid, reg, value);}
+int rptWr(void *, uint8_t reg, uint8_t value) {
+    return gApid < 0 || gOwner != gArb.ee ? -1 : rptTry(reg, [=] {return br_write8(gChn, gApid, reg, value);});
+}
 const usb_io kIo = {nullptr, regRd, regWr, rptRd, rptWr, delayUs};
 const smmu_io kSmmuIo = {nullptr, smmuRd, smmuWr};
 
@@ -147,7 +163,7 @@ void statusRow() {
     if ((gConfig & 15) == 5) {
         char text[200];
         amethyst_usb_apple_text(text, sizeof text, gStatus.state >= 2);
-        row(3, "[usb-apple]%s", text);
+        row(3, "[usb-apple]%s bus=%x", text, gRptBad);
     }
 }
 void survey() {
@@ -240,12 +256,14 @@ void worker(void *, wait_result_t) {
         const usb_role wanted = known ? usb_role_wanted(native_charger_stats[0], native_charger_stats[1], native_charger_stats[2], (gConfig >> 4) & 1) : RoleNone;
         if (!usb_role_step(&gStatus.role, wanted, elapsed)) continue;
         if (gStatus.role.role == RoleDevice) {
-            if (gStatus.attempts >= kAttempts && gStatus.error) continue;
-            ++gStatus.attempts;
-            gStatus.error = stage == 5 ? attachApple() : attach(stage, pa);
-            attached = gStatus.error == 0;
-            if (!surveyed) {surveyed = true; survey();}
-            if (!attached && !detach(gStatus.state >= 2 ? stage : 0)) {gStatus.error -= 1000; statusRow(); return;}
+            for (unsigned n = 0; n < kAttempts && !attached; ++n) {
+                if (n) IOSleep(500);
+                ++gStatus.attempts;
+                gStatus.error = stage == 5 ? attachApple() : attach(stage, pa);
+                attached = gStatus.error == 0;
+                if (!surveyed) {surveyed = true; survey();}
+                if (!attached && !detach(gStatus.state >= 2 ? stage : 0)) {gStatus.error -= 1000; statusRow(); return;}
+            }
         } else if (attached) {
             attached = false;
             if (!detach(stage)) {gStatus.error = -1000; statusRow(); return;}

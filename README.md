@@ -16,11 +16,11 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 | Fallback OS target | iPadOS 17.7.11 (`21H461`) |
 | Device repository | [IOS4Amethyst/UniXNU-amethyst](https://github.com/IOS4Amethyst/UniXNU-amethyst) |
 | UEFI repository | [IOS4Amethyst/uefi-amethyst](https://github.com/IOS4Amethyst/uefi-amethyst/tree/amethyst) |
-| Status | **iOS 27 boots from RAM to the lock screen and home screen with 16 KB pages; GPU, touch, buttons, sound, haptics, Wi-Fi and battery level work** |
+| Status | **iOS 27 boots from RAM to the lock screen and home screen with 16 KB pages; GPU, touch, buttons, sound, haptics, Wi-Fi, video decoding and battery level work** |
 
-## iOS 27 status (2026-12-23)
+## iOS 27 status (2026-12-28)
 
-**gpu42-16kaud15** boots to the home screen with 16 KB CPU pages (`ios27_data_16k_defconfig`), the
+**gpu42-16kaud64-sbgpu** boots to the home screen with 16 KB CPU pages (`ios27_data_16k_defconfig`), the
 native page size of the D94 kernel and userspace.
 
 - **16 KB pages:** kernel, GPU driver and DarwinBoot all run with 16 KB pages; the 4 KB page-shift
@@ -33,25 +33,26 @@ native page size of the D94 kernel and userspace.
   motor (NativeIOA2Audio). iOS needs the D94 `product-id` in the device tree for its audio routes, and
   the Data seed's `CAEnableMedina=false` with it: otherwise SpringBoard aborts looking for the
   iPhone17,2's secure camera indicator.
-- **Wi-Fi:** joins WPA3 networks and shows Wi-Fi 6.
+- **Wi-Fi:** joins WPA3 networks and shows Wi-Fi 6. The password box opens at once with the seed's sharingd entry.
+- **Safari:** pages, WebGL 2 and video work. The hardware decoder plays H.264; 1080p60 drops about 20 % of its frames.
+- **Heat:** the CPU and GPU slow down as the battery passes 41, 43 and 45 degrees.
 - **Keyboard:** the lag was a dictation query loop in UIKit; two seed preferences end it.
-
 - **Boot:** UEFI → DarwinBoot → XNU (RELEASE, arm64e, D94 prelink) → launchd → SpringBoard.
-  First frame about 6 minutes after power-on. Setup is skipped on every boot: the kernel writes
+  Setup is skipped on every boot: the kernel writes
   Setup's completion preferences to the fresh Data volume before launchd (`amethyst-skip-setup`,
   on by default).
 - **GPU:** Metal runs on the Adreno 810 through the native Adreno kernel driver and the
   [NativeMetal](https://github.com/IOS4Amethyst/NativeMetal) add-on (AIR → NIR → IR3 → PM4). It does
   not use Vulkan or Turnip; Mesa (pinned at `85fda3b36405`) supplies only the shader compiler and
-  the register headers. backboardd, SpringBoard and apps render on the GPU, and the
-  presenter copies completed frames; physical frame pacing is not yet measured.
+  the register headers. backboardd, SpringBoard and apps render on the GPU, and
+  finished frames go to the panel without a copy (`dpu=8`).
 - **Brightness:** `AmethystBacklight` presents itself to CoreBrightness as `AppleARMBacklight`
   and publishes `backlight-calibration-parameters` and `backlight-marketing-table`. Without the
   conformance QuartzCore waited 5 s per frame for the libEDR server; without the two
   properties backboardd crashed in `DisplayCreateWithCapabilitiesAndID`.
 - **Touch and buttons:** the Goodix controller is delivered as a HID digitizer. The driver
   re-publishes the digitizer usage pair (0x0D, 4) whenever the DriverKit HID driver resets it,
-  otherwise backboardd discards every touch. Side buttons work.
+  otherwise backboardd discards every touch. Two fingers work (pinch). Side buttons work.
 - **Launch policy:** `sheng-lite` and `sheng-disable-watchdogd` apply before launchd (from b24),
   turning off about 30 services that have nothing to do on this phone.
 
@@ -59,11 +60,13 @@ native page size of the D94 kernel and userspace.
 
 - **Speaker protection:** only a fixed 6 dB cut, no temperature or excursion limit. Avoid long loud
   playback.
-- **GPU:** some stutter remains; there is no GPU temperature limit yet. Newer addons can ghost in the
-  app switcher.
+- **GPU:** some stutter remains, and full-screen drawing is slower than it should be. WebGL pages can take
+  a minute or more to compile their shaders.
+- **Lock screen:** the glass clock is missing in the newest image.
+- **Wi-Fi:** a 5 GHz access point sometimes does not answer the join.
 - **Power off from iOS panics** on the way down: launchd unmounts the system cryptex and then
   faults running code from it (`initproc exited`). Data is already unmounted; harmless.
-- **No persistence:** Data is fresh on every boot (`sheng-data-persist=0`).
+- **No persistence:** Data is fresh on every boot (`sheng-data-persist=0`). Saved Data is written but off and untested.
 - **Not implemented:** microphone, earpiece, Bluetooth, cellular, cameras, sensors, suspend.
   Brightness levels use estimated panel values (2–500 nits).
 
@@ -75,23 +78,23 @@ native page size of the D94 kernel and userspace.
 | XNU kernel, SMP, CPU frequency | ✅ Working | RELEASE arm64e kernel with the D94 prelink |
 | 16 KB CPU pages | ✅ Working | `ios27_data_16k_defconfig` with the 16 KB DarwinBoot |
 | Root and Data | ✅ Working | Root from the `unixnu` partition; Data is volatile |
-| Display | 🟡 Working | GPU-composited frames; physical frame pacing unverified |
+| Display | ✅ Working | GPU-composited frames, scanned out directly |
 | Brightness | 🟡 Working | Calibration values are estimates |
-| GPU (Adreno 810, Metal) | 🟡 Working | Stalls cause lag |
-| Touch | ✅ Working | |
+| GPU (Adreno 810, Metal) | 🟡 Working | WebGL 2 works; some stutter |
+| Video decoding | 🟡 Working | H.264 in hardware; 1080p60 drops frames |
+| Touch | ✅ Working | Two fingers |
 | Buttons | ✅ Working | |
 | Lock screen / Setup | ✅ Working | Setup skipped in-kernel; swipe up to the home screen |
 | Battery level / charging | 🟡 Working | Level updates while charging |
 | Keyboard | ✅ Working | Needs the seed's dictation entries (`scripts/bringup-24A446/seed-keyboard-dictation.py`) |
-| Persistence | ⏳ Not started | |
+| Persistence | ⏳ Untested | In the tree, off |
 | Speaker | ✅ Working | iOS sounds and volume. No real speaker protection yet, only a fixed 6 dB cut: avoid long loud playback |
 | Haptics | ✅ Working | The vibration motor as the iOS Actuator |
 | Wi-Fi | ✅ Working | WPA3 and Wi-Fi 6 |
 | Microphone, Bluetooth, cellular, cameras, sensors | ⏳ Not started | |
 
-The per-build record (CI runs, kernel hashes, boot arguments, log evidence) is in
-[`scripts/bringup-24A446/HANDOFF.md`](scripts/bringup-24A446/HANDOFF.md) and
-[IOS27-BRINGUP.md](IOS27-BRINGUP.md).
+Current work and open faults are in [`scripts/bringup-24A446/HANDOFF.md`](scripts/bringup-24A446/HANDOFF.md). Older
+records: [`HISTORY.md`](scripts/bringup-24A446/HISTORY.md) and [IOS27-BRINGUP.md](IOS27-BRINGUP.md).
 
 ## iPadOS 17 fallback (2026-11-07)
 

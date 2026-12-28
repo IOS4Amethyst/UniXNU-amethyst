@@ -1,5 +1,8 @@
 # Wi-Fi on amethyst: WCN6750 (qca6750) bring-up plan
 
+> **Wi-Fi works** (WPA3, Wi-Fi 6, since the gpu42 images; `package/wifi`, `drivers/Ath11kWifi`). This is the plan and record of the first
+> firmware bring-up in November 2026.
+
 **WPSS boots on b43 and GLINK version agreement was observed on b49/b50/b51/b53.** PAS 6 auth_and_reset returned 0;
 SMP2P 0x269 and GLINK RX FIFO 480 appeared 100 ms later. IPCRTR OPEN/ACK is the next checkpoint. Earlier: stage 1 ran on b36: the APPS-WPSS partition holds GLINK 478/479 (AP side) but no 480 and no SMP2P items,
 so the WPSS is not running. Stage 2 written (`package/touch/AmethystWifiProbe.cpp`): it boots

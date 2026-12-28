@@ -11,11 +11,8 @@ kernel, and the iOS 27 IPSW's trust-cache files; none of these are in git.
 
 ## Current state
 
-Resolved: the AMFI/CoreEntitlements entitlement-dict blocker described in earlier revisions of this
-file is fixed (`stackshift.py`). `/sbin/launchd` now runs and starts loading kernel extensions. The
-current blocker is a crash during a dynamic kext load, reached only after that fix. **See
-`HANDOFF.md` for the full story and the current task** — this file covers the binding/patch
-inventory, not day-to-day status.
+This file is the binding and patch inventory of the first iOS 27 images (November 2026). For where the port stands now read
+[HANDOFF.md](HANDOFF.md); for the story behind these files read [HISTORY.md](HISTORY.md).
 
 ## Files
 
@@ -56,7 +53,7 @@ inventory, not day-to-day status.
   `PAGE_SHIFT_CONST` was bound to Apple's 16 KiB-page value (14); CoreEntitlements' DER iterator uses
   it as a stack-depth check (`sp & mask < 0x80`) that assumes that page size, which false-positives on
   our 4 KiB-page kernel's stack layout. This was the actual cause of `AMFI: failed to create
-  OSDictionary copy: 14` at exec — see `HANDOFF.md`. Rebinds the slot to the value `15` instead. Found
+  OSDictionary copy: 14` at exec — see `HISTORY.md`. Rebinds the slot to the value `15` instead. Found
   via `UniXNU/XnuPrelink`'s `fixtures/fileset-24A446-symbols.json`, not derived independently here.
 - `tcfix.py`: kernel binary patch. The RELEASE-build check in `arm_vm_prot_init` panics
   (`TrustCache region is in an unexpected place`) because it requires the trust-cache region to sit

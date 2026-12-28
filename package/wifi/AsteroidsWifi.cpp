@@ -404,7 +404,8 @@ int voteVrms(const Vrm *vrms, unsigned count) {
 // A PMIC5 GPIO over the SPMI arbiter: ppid = SID << 8 | peripheral (GPIOn at 0xb800 + (n-1) * 0x100 for PMK8550 / PMR735B's own base).
 // Registers: 0x08 status, 0x40 mode (LV/MV: 0 input, 1 output), 0x41 voltage source, 0x42 pull (5 none), 0x44 output source (bits 3:0
 // the function: 0 normal, 2 func1; bit 7 the level for normal), 0x46 enable (bit 7). Logs the registers before and after the writes
-// (none: only read). Returns 0, or a negative error (no arbiter channel, a refused write).
+// (none: only read). Returns 0, or a negative error (no arbiter channel), or the first write's error after the retries
+// (1 no answer, 2 refused, 3 did not read back).
 struct PmicWrite {uint8_t reg, value;};
 int pmicGpio(uint32_t ppid, const char *what, const PmicWrite *writes, unsigned count) {
     IOMemoryMap *core = nullptr, *cnfg = nullptr, *obs = nullptr, *chn = nullptr;
@@ -424,11 +425,31 @@ int pmicGpio(uint32_t ppid, const char *what, const PmicWrite *writes, unsigned 
         if (o && c && apid >= 0) {
             constexpr uint8_t regs[6] = {0x08, 0x40, 0x41, 0x42, 0x44, 0x46};
             uint8_t before[6] = {}, after[6] = {};
-            for (unsigned i = 0; i < 6; ++i) br_read8(o, &arb, apid, regs[i], &before[i]);
+            // The bus refuses a command now and then (failed, denied, dropped). One lost write left the WCN without its sleep clock and
+            // its firmware asserted in the first scan, so every access is repeated and a write counts once it reads back.
+            constexpr unsigned kTries = 20;
+            unsigned retries = 0;
+            auto read = [&](uint8_t reg, uint8_t *value) {
+                int e = br_read8(o, &arb, apid, reg, value);
+                for (unsigned t = 1; e && t < kTries; ++t) {++retries; IOSleep(1); e = br_read8(o, &arb, apid, reg, value);}
+                return e;
+            };
+            for (unsigned i = 0; i < 6; ++i) read(regs[i], &before[i]);
             rc = 0;
-            for (unsigned i = 0; i < count && !rc; ++i) rc = br_write8(c, apid, writes[i].reg, writes[i].value);
+            for (unsigned i = 0; i < count; ++i) {
+                int e = 1;
+                for (unsigned t = 0; t < kTries && e; ++t) {
+                    if (t) {++retries; IOSleep(1);}
+                    e = br_write8(c, apid, writes[i].reg, writes[i].value);
+                    uint8_t now = 0;
+                    if (!e) e = read(writes[i].reg, &now);
+                    if (!e && now != writes[i].value) e = 3;   // accepted, but not in the register
+                }
+                if (e && !rc) rc = e;
+            }
             if (count) IOSleep(2);
-            for (unsigned i = 0; i < 6; ++i) br_read8(o, &arb, apid, regs[i], &after[i]);
+            for (unsigned i = 0; i < 6; ++i) read(regs[i], &after[i]);
+            if (retries) logf(4, "wifi: ppid %03x: %u bus retries, rc %d", ppid, retries, rc);
             // two lines: the log keeps 100 characters of each
             logf(6, "wifi: %s: ppid %03x apid %d owner %d", what, ppid, apid, owner);
             logf(6, "wifi: ppid %03x sts/mode/vin/pull/out/en %02x %02x %02x %02x %02x %02x -> %02x %02x %02x %02x %02x %02x rc %d", ppid,

@@ -68,6 +68,13 @@ static u64 scan_started_ms;
 /* A scan without a channel list leaves 6 GHz out every other time, the first one included: its 59 channels take 2.3 of the 6 seconds
  * (kaud42: 99 channels 6.0 s, 39 channels 3.8 s). */
 static unsigned full_scans;
+/* A join's first scan (a few channels) can end after 8 or 9 ms with nothing: the firmware gets it in the same millisecond as a new channel
+ * list (kaud47 to kaud53). The supplicant then scans all 99 channels, 6 of the 6.75 seconds a join took (kaud53). No real visit to a channel
+ * is that short, so such a scan is run once more after a pause, and its end is not told to the supplicant. The copy is under the wiphy lock. */
+enum { SCAN_EMPTY_MS = 30, SCAN_AGAIN_MS = 80 };
+static u8 *join_scan; static size_t join_scan_length; static bool join_scan_again;
+static void join_scan_forget(void) { kfree(join_scan); join_scan = NULL; join_scan_length = 0; }
+static bool scan_ended_empty(u64 took_ms, bool held, int status) { return held && !status && took_ms < SCAN_EMPTY_MS; }
 static int scan(struct cfg80211_registered_device *rdev, const struct nw_control_view *view) {
   struct wiphy *wiphy = &rdev->wiphy;
   size_t ssid_bytes, freq_bytes, ie_bytes;
@@ -126,8 +133,23 @@ static int scan(struct cfg80211_registered_device *rdev, const struct nw_control
   lx_log(6, "wifi: scan of %u channels, first %u MHz", request->req.n_channels, request->req.channels[0]->center_freq);
   int result = cfg80211_scan(rdev);
   if (result) { rdev->scan_req = NULL; kfree(request); return result; }
-  dev_hold(primary); nl80211_send_scan_start(rdev, primary->ieee80211_ptr);
+  dev_hold(primary);
+  if (join_scan_again) return 0;   /* the supplicant has been told of this scan's start */
+  join_scan_forget();
+  if (freq_bytes == 4 && (join_scan = kmemdup(view->bytes, view->header.length, GFP_KERNEL))) join_scan_length = view->header.length;
+  nl80211_send_scan_start(rdev, primary->ieee80211_ptr);
   return 0;
+}
+/* True: the scan runs again and its first end is to be kept quiet. */
+static bool scan_once_more(struct cfg80211_registered_device *rdev, int status) {
+  if (!scan_ended_empty(lx_now_ms() - scan_started_ms, join_scan != NULL, status)) { join_scan_forget(); return false; }
+  u8 *bytes = join_scan; const size_t length = join_scan_length; join_scan = NULL; join_scan_length = 0;
+  struct nw_control_view view; int result = -EINVAL;
+  msleep(SCAN_AGAIN_MS);
+  if (!nw_control_decode(bytes, length, &view)) { join_scan_again = true; result = scan(rdev, &view); join_scan_again = false; }
+  kfree(bytes);
+  lx_log(6, "wifi: that scan was too short to be one, again: %d", result);
+  return result == 0;
 }
 static int snapshot_build(struct cfg80211_registered_device *rdev) {
   snapshot_free(); struct bss_snapshot **tail = &snapshot;
@@ -487,12 +509,12 @@ struct sk_buff *nl80211_build_scan_msg(struct cfg80211_registered_device *rdev, 
   return message;
 }
 void nl80211_send_scan_msg(struct cfg80211_registered_device *rdev, struct sk_buff *message) {
-  (void)rdev;
   if (!message) return;
   struct nw_control_builder b = { .bytes = message->data, .length = message->len, .capacity = message->len };
   /* A scan may finish after a client reconnect. Never retag its old owner. */
   struct nw_control_view view;
-  if (!nw_control_decode(message->data, message->len, &view) && view.header.generation == generation && view.header.session == owner)
+  if (!nw_control_decode(message->data, message->len, &view) && view.header.generation == generation && view.header.session == owner &&
+      !scan_once_more(rdev, view.header.status))
     nw_cfg80211_event_send(&b);
   kfree_skb(message);
 }

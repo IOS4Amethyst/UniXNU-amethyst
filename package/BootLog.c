@@ -34,7 +34,7 @@ extern int native_ufs_log_sync(void) __attribute__((weak_import));
 // The display driver's last refused swap (LegacyDisplayProbe.cpp): counts, reason, layer state/options, request size, surface slots and the surface.
 extern unsigned native_legacy_frame_pacing(char *, unsigned) __attribute__((weak_import));
 extern volatile uint32_t armcpu_cpu_init_completed __attribute__((weak_import));
-extern volatile uint32_t amethyst_buttons_stats[8] __attribute__((weak_import));
+extern volatile uint32_t amethyst_buttons_stats[12] __attribute__((weak_import));
 extern volatile uint32_t sheng_edge_cross_type_steals[2] __attribute__((weak_import)), sheng_edge_idle_beside_excess[2] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swap_accepted_count __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swap_rejected_count __attribute__((weak_import));
@@ -1215,10 +1215,11 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // The power and volume keys' poller (touch/AmethystButtons.cpp).
   if (&amethyst_buttons_stats && amethyst_buttons_stats[0]) {
-    char row[160];
-    snprintf(row, sizeof row, "[buttons] st=%u reads=%u reports=%u failed=%u streak=%u last=%08x at=%ums keys=%x", amethyst_buttons_stats[0],
+    char row[224];
+    snprintf(row, sizeof row, "[buttons] st=%u reads=%u reports=%u failed=%u streak=%u last=%08x at=%ums keys=%x press=%u/%ums longer=%u", amethyst_buttons_stats[0],
              amethyst_buttons_stats[1], amethyst_buttons_stats[2], amethyst_buttons_stats[3], amethyst_buttons_stats[4], amethyst_buttons_stats[5],
-             amethyst_buttons_stats[6], amethyst_buttons_stats[7]);
+             amethyst_buttons_stats[6], amethyst_buttons_stats[7], amethyst_buttons_stats[8], amethyst_buttons_stats[9],
+             amethyst_buttons_stats[10]);
     at = put(out, at, cap, row, sizeof row);
   }
   if (&sheng_edge_cross_type_steals) {

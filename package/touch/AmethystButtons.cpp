@@ -15,8 +15,9 @@ IOLock *sinkLock;
 uint8_t current;
 }
 // BootLog's [buttons] row: [0] state (1 polling, 2 no channel, 3 no map), [1] reads, [2] reports, [3] failed reads, [4] longest run of failed
-// reads, [5] last failure (-rc << 16 | status low half), [6] ms of the last report, [7] keys now.
-extern "C" {volatile uint32_t amethyst_buttons_stats[8];}
+// reads, [5] last failure (-rc << 16 | status low half), [6] ms of the last report, [7] keys now, [8] real length of the last press in ms,
+// [9] the shortest, [10] presses made longer for iOS.
+extern "C" {volatile uint32_t amethyst_buttons_stats[12];}
 namespace {
 uint32_t rd(void *p,unsigned o) {
     uint32_t v;uintptr_t a=reinterpret_cast<uintptr_t>(p)+o;
@@ -58,15 +59,18 @@ void worker(void *,wait_result_t) {
     core->release();
     snapshotLog("AmethystButtons: polling pon=%d gpio=%d version=%08x\n",pon,gpio,version);
     if(pon>=0) {
-        AmethystButtonsFilter filter={};unsigned errors=0,streak=0;
+        AmethystButtonsFilter filter={};AmethystButtonsHold hold={};unsigned errors=0,streak=0;
         amethyst_buttons_stats[0]=1;
         for(;;) {
             uint8_t p=0,g=1,report=0;uint32_t status=0;
             int rc=amethyst_spmi_read8(reinterpret_cast<void *>(observer),rd,wr,delay,pon,16,&p,&status);
             if(!rc && gpio>=0)rc=amethyst_spmi_read8(reinterpret_cast<void *>(observer),rd,wr,delay,gpio,16,&g,&status);
-            if(amethyst_buttons_step(&filter,!rc,amethyst_buttons_mask(p,g),&report)) {
+            uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+            amethyst_buttons_step(&filter,!rc,amethyst_buttons_mask(p,g),&report);
+            const bool changed=amethyst_buttons_hold(&hold,!rc,report,ns/1000000,&report);
+            amethyst_buttons_stats[8]=hold.last_ms;amethyst_buttons_stats[9]=hold.least_ms;amethyst_buttons_stats[10]=hold.stretched;
+            if(changed) {
                 IOLockLock(sinkLock);current=report;if(sink)sink(sinkContext,current);IOLockUnlock(sinkLock);
-                uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
                 amethyst_buttons_stats[2]=amethyst_buttons_stats[2]+1;amethyst_buttons_stats[6]=(uint32_t)(ns/1000000);amethyst_buttons_stats[7]=report;
                 snapshotLog("AmethystButtons: report=%02x pon=%02x gpio=%02x rc=%d\n",report,p,g,rc);
             }

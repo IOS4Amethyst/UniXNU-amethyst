@@ -21,3 +21,29 @@ static inline int amethyst_buttons_step(struct AmethystButtonsFilter *f,
     if(changed)f->stable=sample;
     f->previous=sample;*report=f->stable;return changed;
 }
+// iOS ignored quick presses it was sent (kaud126: a press and its release delivered, the screen stayed on; the next, longer press worked).
+// So a press lasts at least this long for iOS: the release waits. A key pressed again while its release waits is released at once and
+// pressed on the next step, so a double press stays two presses.
+#define AMETHYST_BUTTONS_HOLD_MS 120u
+struct AmethystButtonsHold { uint8_t in,out,owed; uint64_t since[4]; uint32_t last_ms,least_ms,stretched; };
+// in: the filter's keys, ok: the last read worked (when not, keys go up at once). Returns 1 when *report changed.
+static inline int amethyst_buttons_hold(struct AmethystButtonsHold *h,int ok,uint8_t in,uint64_t now,uint8_t *report) {
+    uint8_t out=h->out;
+    for(unsigned b=1;b<4;++b) {
+        const uint8_t bit=(uint8_t)(1u<<b);
+        const uint64_t held=now-h->since[b];
+        if(!ok) {out&=(uint8_t)~bit;h->owed&=(uint8_t)~bit;continue;}
+        if((h->in&bit) && !(in&bit)) {          // the real release: its press length
+            h->last_ms=held>0xffffffffu?0xffffffffu:(uint32_t)held;
+            if(!h->least_ms || h->last_ms<h->least_ms)h->least_ms=h->last_ms;
+            if(held<AMETHYST_BUTTONS_HOLD_MS)h->stretched=h->stretched+1;
+            h->owed|=bit;
+        }
+        if(h->owed&bit) {
+            if((in&bit) || held>=AMETHYST_BUTTONS_HOLD_MS) {out&=(uint8_t)~bit;h->owed&=(uint8_t)~bit;}
+        } else if((in&bit) && !(out&bit)) {out|=bit;h->since[b]=now;}
+    }
+    h->in=ok?in:0;
+    const int changed=out!=h->out;
+    h->out=out;*report=out;return changed;
+}

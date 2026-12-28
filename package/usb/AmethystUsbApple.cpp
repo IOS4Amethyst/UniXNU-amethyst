@@ -265,6 +265,11 @@ int amethyst_usb_apple_cable(bool connected) {
     return !connected && gCount.powerOff < gCount.powerOn ? -1 : 0;
 }
 
+// Power management starts with configd's description of the device; until then the request is refused with IOPMNotYetInitialized.
+void amethyst_usb_apple_poll(void) {
+    if (gDevice && gCable && gCount.cable == IOPMNotYetInitialized) gCount.cable = gDevice->power(4);
+}
+
 void amethyst_usb_apple_text(char *out, size_t cap, bool live) {
     live = live && gIo;
     snprintf(out, cap, " ld=%x run=%u pm=%d on=%u/%u rst=%u/%x irq=%u cbl=%x bank=%u fsr=%x far=%x dcfg=%x dctl=%x dsts=%x eps=%x", gCount.load,

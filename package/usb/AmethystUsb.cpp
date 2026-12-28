@@ -228,7 +228,11 @@ void worker(void *, wait_result_t) {
         const uint32_t step = attached && gStatus.state == 4 ? 2 : 100;
         IOSleep(step);
         if (attached && gStatus.state == 4) ug_poll(&gGadget);
-        if ((sinceRow += step) >= 2000) {sinceRow = 0; statusRow();}
+        if ((sinceRow += step) >= 2000) {
+            sinceRow = 0;
+            if (stage == 5) amethyst_usb_apple_poll();
+            statusRow();
+        }
         if ((sinceRole += step) < 100) continue;
         const uint32_t elapsed = sinceRole;
         sinceRole = 0;

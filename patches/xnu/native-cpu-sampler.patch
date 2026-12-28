@@ -1,0 +1,39 @@
+amethyst: interrupt sampling profile for the boot log ([prof] rows), off unless BootLog.c turns it on (prof=N).
+
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3209,6 +3209,17 @@
+ 	/* kprintf("syscall: %d\n", saved_state64(regs)->x[16]);  */
+ }
+ 
++/*
++ * Sampling profile for the boot log (amethyst): while native_prof_on is set, every interrupt records the interrupted task's pid and
++ * PC, user or (unslid) kernel, as pid << 48 | kernel << 47 | pc & (2^47 - 1). BootLog.c sets it well after boot, only with prof=N.
++ */
++#define SHENG_PROF_SAMPLES 1024
++uint64_t sheng_prof_ring[SHENG_PROF_SAMPLES];
++uint32_t sheng_prof_head;
++uint32_t sheng_prof_cpu[8];
++uint32_t native_prof_on;
++extern int proc_selfpid(void);
++
+ static void
+ sleh_interrupt_handler_prologue(arm_saved_state_t *state, unsigned int type)
+ {
+@@ -3226,6 +3237,16 @@
+ 	uint64_t pc = is_user ? get_saved_state_pc(state) :
+ 	    VM_KERNEL_UNSLIDE(get_saved_state_pc(state));
+ 
++	if (__improbable(os_atomic_load(&native_prof_on, relaxed))) {
++		const uint32_t at = os_atomic_inc_orig(&sheng_prof_head, relaxed);
++		const int cpu = cpu_number();
++		sheng_prof_ring[at % SHENG_PROF_SAMPLES] = ((uint64_t)(proc_selfpid() & 0xffff) << 48) |
++		    (is_user ? 0 : 1ULL << 47) | (pc & ((1ULL << 47) - 1));
++		if (cpu >= 0 && cpu < 8) {
++			sheng_prof_cpu[cpu]++;
++		}
++	}
++
+ 	KDBG_RELEASE(MACHDBG_CODE(DBG_MACH_EXCP_INTR, 0) | DBG_FUNC_START,
+ 	    0, pc, is_user, type);
+ }

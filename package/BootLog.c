@@ -483,7 +483,9 @@ static size_t put(char *out, size_t at, size_t cap, const char *text, size_t max
   if (at + 1 < cap) out[at++] = '\n';
   return at;
 }
-// The kernel's sampling profile (sleh_irq on iPadOS 27): one packed word per interrupt, pid << 48 | kernel << 47 | pc.
+// The kernel's sampling profile (native-cpu-sampler.patch): one packed word per interrupt, pid << 48 | kernel << 47 | pc. Off unless
+// prof=N turns it on, N seconds after boot and never before 60.
+extern uint32_t native_prof_on __attribute__((weak_import));
 extern uint64_t sheng_prof_ring[1024] __attribute__((weak_import));
 extern uint32_t sheng_prof_head __attribute__((weak_import));
 extern uint32_t sheng_prof_cpu[8] __attribute__((weak_import));
@@ -967,7 +969,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     }
   }
   // [prof]: the last 32K interrupts: samples per CPU, then the processes they landed in (pid:name:count, busiest first; pid 0 the kernel's
-  // own threads, idle included). [prof N]: for the three busiest, user and kernel samples and their hottest PCs (u/k, low 40 bits).
+  // own threads, idle included). [prof N]: for the four busiest, user and kernel samples and their hottest PCs (u/k, low 40 bits).
   if (&sheng_prof_head && &sheng_prof_ring) {
     const uint32_t head = sheng_prof_head;
     const size_t n = head < 1024 ? head : 1024;
@@ -989,7 +991,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
         used += (size_t)snprintf(row + used, sizeof row - used, " %d:%s:%llu", pid, name, (unsigned long long)(prof_rank[procs - 1 - k] >> 16));
       }
       at = put(out, at, cap, row, sizeof row);
-      for (size_t k = 0; k < 3 && k < procs; ++k) {
+      for (size_t k = 0; k < 4 && k < procs; ++k) {
         const uint64_t pid = prof_rank[procs - 1 - k] & 0xffff;
         size_t first = 0; while (first < n && prof_snap[first] >> 48 != pid) ++first;
         size_t last = first; while (last < n && prof_snap[last] >> 48 == pid) ++last;
@@ -2315,6 +2317,10 @@ static void writer(void *arg, wait_result_t result) {
       boot_diag_status = 1;
       if (kernel_thread_start_priority(diag_thread, NULL, MINPRI_KERNEL, &diag) == KERN_SUCCESS) thread_deallocate(diag);
       else boot_diag_status = -10;
+    }
+    if (&native_prof_on && !native_prof_on) {
+      uint32_t from = 0;
+      if (PE_parse_boot_argn("prof", &from, sizeof from) && from && now >= (from < 60 ? 60 : from)) native_prof_on = 1;
     }
     h.uptime_s = now; h.rounds = ++boot_log_rounds; h.state = boot_log_state;
     // Every 30 rounds the GPT is read back; any change stops the writer for good.

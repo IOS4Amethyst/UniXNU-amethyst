@@ -23,3 +23,5 @@ native-staged-apps-union.patch
 native-ls-store-persist.patch
 # amethyst: no pf starter references is an empty list, so pfd stays up (it left with exit 3 every 10 s)
 native-pf-empty-starters.patch
+# amethyst: interrupt sampling profile for the boot log's [prof] rows, off unless prof=N
+native-cpu-sampler.patch

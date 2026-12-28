@@ -23,7 +23,7 @@ static void capture_worker(void *argument, wait_result_t result) {
 
 void boot_process_start(void) {
   unsigned enabled = 0;
-  if (!PE_parse_boot_argn("boot-ui-trace", &enabled, sizeof enabled) || enabled != 1) return;
+  if (!PE_parse_boot_argn("boot-ui-trace", &enabled, sizeof enabled) || (enabled != 1 && enabled != 2)) return;
   if (__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) return;
   thread_t thread;
   if (kernel_thread_start_priority(capture_worker, NULL, MINPRI_KERNEL, &thread) == KERN_SUCCESS) {
@@ -45,9 +45,11 @@ extern queue_head_t threads;
 extern uint64_t recount_thread_time_mach(struct thread *thread);
 extern void proc_name(int pid, char *buf, int size);
 extern int task_pid(task_t task);
-enum {CpuTopSlots = 4096, CpuTopPids = 1024, CpuTopProcs = 8, CpuTopThreads = 10, CpuTopRows = 16};
+#include <arm/thread.h>
+#include <vm/vm_map_xnu.h>
+enum {CpuTopSlots = 4096, CpuTopPids = 1024, CpuTopProcs = 8, CpuTopThreads = 9, CpuTopRows = 16};
 struct cpu_top_prev {uint64_t tid, cpu;};
-struct cpu_top_thread {uint64_t delta, tid; int pid; char name[28];};
+struct cpu_top_thread {uint64_t delta, tid; int pid; char name[28]; thread_t thread;};
 static struct cpu_top_prev cpu_top_table[2][CpuTopSlots];
 static unsigned cpu_top_side, cpu_top_started;
 static struct {int pid; uint64_t delta;} cpu_top_pid[CpuTopPids];
@@ -65,6 +67,37 @@ static uint64_t cpu_top_lookup(const struct cpu_top_prev *table, uint64_t tid, i
 static void cpu_top_store(struct cpu_top_prev *table, uint64_t tid, uint64_t cpu) {
   for (unsigned i = (unsigned)(tid * 0x9e3779b97f4a7c15ull >> 52) % CpuTopSlots, n = 0; n < CpuTopSlots; ++n, i = (i + 1) % CpuTopSlots)
     if (!table[i].tid || table[i].tid == tid) {table[i].tid = tid; table[i].cpu = cpu; return;}
+}
+// "S" rows: pid, thread, then pc, lr and the callers' return addresses. Shared cache addresses are without the slide, as `ipsw dyld a2s`
+// takes them. Only reads: the registers saved at the thread's last entry into the kernel (it may run on meanwhile, then the stack is only
+// roughly right) and its frame chain through its own map. This worker may wait for a page; the log writer never does.
+static unsigned cpu_top_stack(thread_t thread, int pid, char (*rows)[120], unsigned n) {
+  const uint64_t mask = (1ull << 39) - 1;
+  uint64_t frames[20]; unsigned count = 0;
+  task_t task = get_threadtask(thread);
+  if (!task || !thread->machine.upcb) return n;
+  vm_map_t map = get_task_map_reference(task);
+  if (!map) return n;
+  const uint32_t raw = task->task_shared_region_slide, slide = raw == UINT32_MAX ? 0 : raw;
+  frames[count++] = get_saved_state_pc(thread->machine.upcb) & mask;
+  frames[count++] = get_saved_state_lr(thread->machine.upcb) & mask;
+  uint64_t fp = get_saved_state_fp(thread->machine.upcb) & mask;
+  while (count < 20 && fp && !(fp & 15)) {
+    uint64_t frame[2];
+    if (vm_map_read_user(map, fp, frame, sizeof frame) != KERN_SUCCESS) break;
+    frames[count++] = frame[1] & mask;
+    if ((frame[0] & mask) <= fp) break;
+    fp = frame[0] & mask;
+  }
+  vm_map_deallocate(map);
+  for (unsigned i = 0; i < count && n < CpuTopRows; ) {
+    unsigned at = (unsigned)snprintf(rows[n], 120, "S %d t%llu", pid, (unsigned long long)thread->thread_id);
+    for (unsigned k = 0; k < 10 && i < count; ++k, ++i)
+      if (at < 109) at += (unsigned)snprintf(rows[n] + at, 120 - at, " %llx",
+          (unsigned long long)(frames[i] >= 0x180000000ull && frames[i] - slide >= 0x180000000ull ? frames[i] - slide : frames[i]));
+    ++n;
+  }
+  return n;
 }
 static void cpu_top_pass(uint64_t window) {
   const struct cpu_top_prev *old = cpu_top_table[cpu_top_side];
@@ -93,11 +126,19 @@ static void cpu_top_pass(uint64_t window) {
     if (delta > top[CpuTopThreads - 1].delta) {
       unsigned k = CpuTopThreads - 1;
       while (k && top[k - 1].delta < delta) {top[k] = top[k - 1]; --k;}
-      top[k].delta = delta; top[k].tid = tid; top[k].pid = pid;
+      top[k].delta = delta; top[k].tid = tid; top[k].pid = pid; top[k].thread = thread;
       char name[64] = {}; thread_get_thread_name(thread, name);
       strlcpy(top[k].name, name, sizeof top[k].name);
     }
   }
+  // One of the four hottest user threads per pass, in turn: its user stack says what it is busy with.
+  thread_t sampled = THREAD_NULL; int sampled_pid = 0;
+  for (unsigned i = 0, user = 0, want = cpu_top_published % 4; window && i < CpuTopThreads && top[i].delta; ++i) {
+    if (top[i].pid <= 0 || top[i].delta * 10 < window) continue;    // the kernel, or under 10 %
+    sampled = top[i].thread; sampled_pid = top[i].pid;
+    if (user++ == want) break;
+  }
+  if (sampled) thread_reference(sampled);
   lck_mtx_unlock(&tasks_threads_lock);
   cpu_top_side ^= 1;
   if (!window) return;
@@ -134,6 +175,10 @@ static void cpu_top_pass(uint64_t window) {
     snprintf(rows[n++], 120, "T %3llu.%llu%% %d %.19s/%.27s t%llu", (unsigned long long)(top[i].delta * 100 / window),
              (unsigned long long)(top[i].delta * 1000 / window % 10), top[i].pid, process, top[i].name[0] ? top[i].name : "-",
              (unsigned long long)top[i].tid);
+  }
+  if (sampled) {
+    n = cpu_top_stack(sampled, sampled_pid, rows, n);
+    thread_deallocate(sampled);
   }
   cpu_top_count[side] = n;
   __atomic_store_n(&cpu_top_published, cpu_top_published + 1, __ATOMIC_RELEASE);

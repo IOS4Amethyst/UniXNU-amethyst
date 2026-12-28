@@ -46,6 +46,20 @@ static int followed_slot(proc_t p) {
  if(follow_pid[1]>0 && pid==follow_pid[1])return 1;
  return 10;
 }
+// boot-ui-trace=2: Safari has several WebContent processes (the page, suspended ones, a spare one). Slot 3 follows the one whose main
+// thread switched most since the last pass, and stays with it while all are quiet, so a page that then hangs is still the one traced.
+static unsigned web_follow,web_best_delta,web_next;
+static int web_pid,web_best;
+static struct {int pid;unsigned switches;} web_prev[16];
+static int web_skip(int pid,unsigned switches) {
+ unsigned i=0;while(i<16 && web_prev[i].pid!=pid)++i;
+ unsigned delta=0;
+ if(i<16)delta=switches-web_prev[i].switches;
+ else {i=web_next++%16;web_prev[i].pid=pid;delta=1;}
+ web_prev[i].switches=switches;
+ if(delta>web_best_delta){web_best_delta=delta;web_best=pid;}
+ return web_pid>0 && pid!=web_pid;
+}
 static int selected(proc_t p,void *arg) {
  (void)arg;
  const char *name=proc_best_name(p);
@@ -65,11 +79,12 @@ static int capture(proc_t p,void *arg) {
  if(!task || !task_lock_try(task)) {
   snprintf(capture_rows[index],120,"%.18s p%d task unavailable/busy",name,proc_pid(p));return PROC_RETURNED;
  }
- unsigned count=0,running=0,waiting=0,busy=0,state=0,sampled=0;int priority=0;
+ unsigned count=0,running=0,waiting=0,busy=0,state=0,sampled=0,switches=0;int priority=0;
  uint64_t wait=0,continuation=0,userPC=0;
  thread_t thread;
  queue_iterate(&task->threads,thread,thread_t,task_threads){
   if(count++>=128)break;
+  if(count==1)switches=(unsigned)thread->c_switch;
   bool irq=ml_set_interrupts_enabled(false);
   if(!simple_lock_try(&thread->sched_lock,&thread_lck_grp)){++busy;ml_set_interrupts_enabled(irq);continue;}
   unsigned flags=(unsigned)thread->state;
@@ -84,6 +99,7 @@ static int capture(proc_t p,void *arg) {
   thread_unlock(thread);ml_set_interrupts_enabled(irq);
  }
  unsigned total=(unsigned)task->thread_count,slide=task->task_shared_region_slide;task_unlock(task);
+ if(web_follow && index==3 && web_skip(proc_pid(p),switches))return PROC_RETURNED;
  snprintf(capture_rows[index],120,"%.15s p%d n%u r%u w%u b%u t%u s%x/%d W%llx C%llx U%llx +%x",
   name,proc_pid(p),total,running,waiting,busy,sampled,state,priority,wait,continuation,userPC,slide);
  if(trace_slot[index] && boot_ui_trace_task)boot_ui_trace_task(task,index,proc_pid(p),name,slide);
@@ -97,6 +113,10 @@ void boot_process_capture(void) {
  if(!chrono_focus_initialized) {
   unsigned focus=0;PE_parse_boot_argn("boot-ui-chrono",&focus,sizeof(focus));
   if(focus==1){targets[1]="chronod";targets[3]="backboardd";}
+  // boot-ui-trace=2: sharingd (the Wi-Fi password wait) and WebKit's processes (WebGL), without spelling them in the (nearly full)
+  // argument line. Of several WebContent processes the active one is traced (web_skip).
+  unsigned mode=0;PE_parse_boot_argn("boot-ui-trace",&mode,sizeof(mode));
+  if(mode==2){targets[1]="sharingd";targets[2]="com.apple.WebKit.GPU";targets[3]="com.apple.WebKit.WebContent";targets[4]="Preferences";trace_slot[3]=trace_slot[4]=1;web_follow=1;}
   // boot-ui-focus=<process> replaces the sampled second slot; the chronod flag above stays as a fallback.
   if(PE_parse_boot_argn("boot-ui-focus",focus_name,sizeof(focus_name)) && focus_name[0]) {
    focus_name[sizeof(focus_name)-1]=0;targets[1]=focus_name;targets[3]="backboardd";
@@ -126,10 +146,11 @@ void boot_process_capture(void) {
   }
  }
  for(unsigned i=0;i<10;++i)snprintf(capture_rows[i],120,"%.17s: absent from this process pass",targets[i]);
- capture_seen=0;
+ capture_seen=0;web_best_delta=0;
  if(boot_ui_trace_begin)boot_ui_trace_begin();
  // No waiting for exec/exit transitions; callouts run outside proc_list_lock.
  proc_iterate(PROC_ALLPROCLIST|PROC_NOWAITTRANS,capture,NULL,selected,NULL);
+ if(web_best_delta)web_pid=web_best;
  if(boot_ui_trace_publish)boot_ui_trace_publish();
  ++capture_passes;
  if(!__atomic_exchange_n(&publish_lock,1,__ATOMIC_ACQUIRE)) {

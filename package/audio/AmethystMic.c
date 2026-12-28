@@ -251,6 +251,25 @@ int mic_init(Mic *m)
     return rc;
 }
 
+int mic_restart(Mic *m)
+{
+    if (m->on) return MicErrBus;
+    mic_reset(m);
+    return mic_init(m);
+}
+
+void mic_snapshot(Mic *m, uint32_t regs[16], uint8_t codec[16])
+{
+    static const struct {uint8_t window; uint32_t offset;} at[16] = {{MicTx, 0x0}, {MicTx, 0x4}, {MicTx, TX_MUX}, {MicTx, TX_PATH}, {MicVa, 0x0},
+        {MicVa, 0x4}, {MicVa, 0x80}, {MicSwr, 0x4}, {MicSwr, 0x101c}, {MicSwr, 0x1044}, {MicSwr, 0x104c}, {MicSwr, 0x200}, {MicSwr, 0x14},
+        {MicSwr, 0x1090}, {MicLpi, 0}, {MicSlew, 0}};
+    static const uint16_t plain[8] = {0x60, 0x70, 0x100, 0x104, 0x120, 0x130, 0x132, 0x134};
+    static const uint32_t paged[8] = {W_SM0_USAGE, W_SM0_MICB, W_SM0_ACT_PS, W_ANA_TX_CH1, 0x40180592u, W_SLEEP_CTL, W_ANA_BIAS, W_TX_CH12_MUX};
+    for (unsigned i = 0; i < 16; ++i) regs[i] = get(m, at[i].window, at[i].offset);
+    for (unsigned i = 0; i < 8; ++i) if (!swr_read(m, m->dev, plain[i], &codec[i])) codec[i] = 0xee;
+    for (unsigned i = 0; i < 8; ++i) if (!wcd_read(m, paged[i], &codec[8 + i])) codec[8 + i] = 0xee;
+}
+
 int mic_on(Mic *m)
 {
     if (!m->ready) return MicErrNoCodec;

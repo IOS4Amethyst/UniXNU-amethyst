@@ -56,6 +56,12 @@ int mic_init(Mic *m);
 /* Ports, bias, ADC and decimator on; the decimator stays muted until mic_unmute, 300 ms later. */
 int mic_on(Mic *m);
 void mic_unmute(Mic *m);
+/* The codec reset and everything after it again, for a bus that went stale. The microphone must be off. */
+int mic_restart(Mic *m);
+/* Reads only, while recording. regs: TX macro 0x0, 0x4, SMIC mux, path; VA macro 0x0, 0x4, 0x80; master 0x4, 0x101c, 0x1044, 0x104c, 0x200,
+ * 0x14, 0x1090; clock pin; slew. codec: SCP frame shape bank 0 and 1, DP1 interrupt status, prepare status, channel enable bank 0 and 1,
+ * interval bank 1, offset bank 1, SmartMIC0 usage, micbias, power state, ADC1 gain, TX sequencer, sleep control, bias, CH12 mux. 0xee: no answer. */
+void mic_snapshot(Mic *m, uint32_t regs[16], uint8_t codec[16]);
 /* Decimator, ADC and bias off. */
 int mic_off(Mic *m);
 

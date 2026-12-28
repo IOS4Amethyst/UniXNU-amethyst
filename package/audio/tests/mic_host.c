@@ -73,7 +73,7 @@ static void wr(void *ctx, unsigned w, uint32_t o, uint32_t v)
     m->swr[o / 4] = v;
     const uint8_t dev = v >> 20 & 0xf, id = v >> 16 & 0xf, value = (uint8_t)(v >> 24);
     if (o == 0x31c) {
-        if (dev == 15) {m->broadcast++; if (id != 0xf || (v & 0xffff) != 0x70 || value != m->swr[0x101c / 4]) m->bad++; return;}
+        if (dev == 15) {m->broadcast++; if (id != 0xf || (v & 0xffff) != 0x70 || value != m->swr[0x101c / 4]) m->bad++; m->scp[0x70] = value; return;}
         if (dev != 1 || id == 0xf) {m->bad++; return;}
         if (!m->answers) return;
         const uint16_t reg = (uint16_t)v;
@@ -133,6 +133,19 @@ int main(void)
     mic_unmute(&m);
     CHECK(model.tx[path] & 0x10);
     CHECK(mic_off(&m) == MicOk && mic_on(&m) == MicOk && mic_off(&m) == MicOk && !model.bad);
+    /* a restart from off: the codec is found and set up again, silent, and records; refused while on. The snapshot only reads. */
+    CHECK(mic_restart(&m) == MicOk && m.ready && !m.on && model.broadcast == 2 && *paged(&model, 0x41000098) == 0);
+    CHECK(mic_on(&m) == MicOk && mic_restart(&m) == MicErrBus);
+    mic_unmute(&m);
+    {
+        uint32_t regs[16];
+        uint8_t codec[16];
+        mic_snapshot(&m, regs, codec);
+        CHECK(regs[2] == 1 && regs[3] == 0x24 && regs[8] == 0xf && regs[14] == 0x44 && regs[15] == 0x55);
+        CHECK(codec[1] == 0xf && codec[4] == 1 && codec[5] == 1 && codec[8] == 3 && codec[9] == 5 && codec[10] == 0 && (codec[11] & 0x1f) == 6);
+        CHECK(model.tx[path] == 0x24 && m.on && !m.timeouts);
+    }
+    CHECK(mic_off(&m) == MicOk && !model.bad);
     /* the sequencer never comes up: reported, and everything off again */
     model.stuck_ps = 1;
     CHECK(mic_on(&m) == MicErrPower && !m.on && *paged(&model, 0x41000098) == 0 && !(model.tx[path] & 0x20) && m.act_ps == 3);

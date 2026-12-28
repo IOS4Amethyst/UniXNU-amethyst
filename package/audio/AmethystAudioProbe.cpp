@@ -8,6 +8,7 @@
 //   4  a 750 Hz test tone at boot for amethyst-audio-tone-ms (default 1500), attenuated by amethyst-audio-tone-atten dB (default 18).
 //   8  the bottom microphone (AmethystMic.c) as the HPMic endpoint, with 2: powered only while iOS records. Not yet run on the phone.
 //   16 the software limiter for the speakers (AmethystGuard.c; its constants are guesses), with 2.
+//   32 with 8, a test: records one second at boot (levels only) and restarts the codec before every second recording; see [mic runs].
 // So amethyst-audio=1 is the silent driver, 3 plays sound, 7 also beeps once, 11 adds the microphone, 19 the limiter. Default 0: nothing runs.
 //
 // The speaker path is filipnavara/UniXNU-asteroids adafb2b package/AsteroidsAudioProbe.cpp (same SoC, SM7635; itself sheng's
@@ -110,6 +111,10 @@ extern "C" {volatile int32_t amethyst_audio_safe[16];}
 // bring-up. capture [0] 1 idle, 2 recording, negative MicErr or -10 graphs, -11 no buffers; [1] DSP status, [2] periods asked, [3] returned,
 // [4] bytes, [5] peak of this recording (a level, never samples), [6] recordings started, [7] recordings stopped.
 extern "C" {volatile int32_t native_mic_stats[16]; volatile int32_t native_mic_capture[8];}
+// amethyst-audio bit 32, a test: one second recorded at boot (levels only are kept), and every second recording after it restarts the codec and
+// its bus first. [mic runs] row, a recording each: 1 with a restart, its result, the peak and the non-zero samples; [mic codec]: mic_snapshot.
+constexpr unsigned kMicRuns = 8;
+extern "C" {volatile int32_t amethyst_mic_runs[kMicRuns][4]; volatile uint32_t native_mic_regs[16]; volatile uint8_t amethyst_mic_codec[16];}
 
 namespace {
 constexpr uint32_t kIntentSize = 512, kIntentCount = 20, kRing = 16, kMessage = 128;
@@ -229,8 +234,8 @@ struct Audio {
     // The microphone.
     Mic mic;
     Region micWindow[MicWindows];
-    bool micReady, capturing, micMuted;
-    uint32_t micEpoch, micFails, capRun, capInFlight;
+    bool micReady, capturing, micMuted, micTested;
+    uint32_t micRun, micEpoch, micFails, capRun, capInFlight;
     uint64_t capNext, capDone, capFirst, unmuteAt, micRetryAt, capLast;
 };
 Audio gAudio;
@@ -926,12 +931,19 @@ void startInput() {
     gAudio.capInFlight = 0;
     native_mic_capture[5] = 0;
     native_mic_capture[6] = native_mic_capture[6] + 1;
-    const int rc = mic_on(&gAudio.mic);
+    const unsigned run = (unsigned)native_mic_capture[6] - 1;
+    gAudio.micRun = run < kMicRuns ? run : kMicRuns - 1;
+    volatile int32_t *seen = amethyst_mic_runs[gAudio.micRun];
+    seen[1] = seen[2] = seen[3] = 0;
+    seen[0] = (gAudio.mode & 32) && run && !(run & 1);
+    int rc = seen[0] ? mic_restart(&gAudio.mic) : 0;
+    if (!rc) rc = mic_on(&gAudio.mic);
+    seen[1] = rc;
     native_mic_stats[9] = (int32_t)gAudio.mic.act_ps;
     if (rc) {stopInput(rc); return;}
     if (!micGraph(AR_OP_GRAPH_PREPARE, AR_SG_MIC) || !micGraph(AR_OP_GRAPH_PREPARE, AR_SG_CAPTURE) ||
         !micGraph(AR_OP_GRAPH_START, AR_SG_MIC) || !micGraph(AR_OP_GRAPH_START, AR_SG_CAPTURE)) {stopInput(-10); return;}
-    gAudio.micEpoch = __atomic_load_n(&gAudio.ioa2->input_epoch, __ATOMIC_ACQUIRE);
+    if (gAudio.ioa2) gAudio.micEpoch = __atomic_load_n(&gAudio.ioa2->input_epoch, __ATOMIC_ACQUIRE);
     gAudio.capturing = gAudio.micMuted = true;
     gAudio.capLast = nowMs();
     gAudio.unmuteAt = gAudio.capLast + 300;   // the analog path settles (stock's unmute delay for analog microphones)
@@ -947,8 +959,9 @@ void captured(const ArAnswer &a) {
     native_mic_capture[3] = native_mic_capture[3] + 1;
     native_mic_capture[4] = native_mic_capture[4] + (int32_t)a.data_bytes;
     NativeIOA2SharedState *s = gAudio.ioa2;
-    if (__atomic_load_n(&s->mic_running, __ATOMIC_ACQUIRE)) {
-        const uint32_t epoch = __atomic_load_n(&s->input_epoch, __ATOMIC_ACQUIRE);
+    const bool wanted = s && __atomic_load_n(&s->mic_running, __ATOMIC_ACQUIRE);
+    if (wanted || !s) {   // without the endpoints: the test at boot, levels only
+        const uint32_t epoch = s ? __atomic_load_n(&s->input_epoch, __ATOMIC_ACQUIRE) : gAudio.micEpoch;
         if (epoch != gAudio.micEpoch) {gAudio.micEpoch = epoch; gAudio.capFirst = gAudio.capDone;}
         const uint32_t slot = (a.token & 0xffffff) % kCapSlots, offset = a.offset < kCapBytes ? a.offset & ~1u : kCapBytes;
         const uint32_t bytes = a.status ? 0 : a.data_bytes < kCapBytes - offset ? a.data_bytes : kCapBytes - offset;
@@ -956,23 +969,33 @@ void captured(const ArAnswer &a) {
         const uint64_t at = (gAudio.capDone - gAudio.capFirst) * kPeriodFrames;
         for (uint32_t i = 0; i < kPeriodFrames; ++i) {   // a short buffer ends in silence, so the time stays right
             const int32_t v = i < bytes / 2 ? src[i] : 0, level = v < 0 ? -v : v;
-            s->mic_ring[(at + i) % NATIVE_IOA2_RING_FRAMES] = (int16_t)v;
+            if (s) s->mic_ring[(at + i) % NATIVE_IOA2_RING_FRAMES] = (int16_t)v;
             if (level > native_mic_capture[5]) native_mic_capture[5] = level;
+            if (level) amethyst_mic_runs[gAudio.micRun][3] = amethyst_mic_runs[gAudio.micRun][3] + 1;
         }
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        native_ioa2_on_input_dma(at + kPeriodFrames, mach_absolute_time());
+        amethyst_mic_runs[gAudio.micRun][2] = native_mic_capture[5];
+        if (s) native_ioa2_on_input_dma(at + kPeriodFrames, mach_absolute_time());
     }
     gAudio.capDone++;
     while (gAudio.capInFlight < kInFlight && askCapture(gAudio.capNext)) gAudio.capNext++;
 }
 void serveMic() {
     if (!gAudio.micReady) return;
-    const bool want = __atomic_load_n(&gAudio.ioa2->mic_running, __ATOMIC_ACQUIRE) != 0;
+    const bool want = gAudio.ioa2 ? __atomic_load_n(&gAudio.ioa2->mic_running, __ATOMIC_ACQUIRE) != 0 : !gAudio.micTested;
     if (want && !gAudio.capturing) startInput();
     else if (!want && gAudio.capturing) stopInput(1);
     else if (gAudio.capturing) {
         const uint64_t now = nowMs();
-        if (gAudio.micMuted && now >= gAudio.unmuteAt) {mic_unmute(&gAudio.mic); gAudio.micMuted = false;}
+        if (gAudio.micMuted && now >= gAudio.unmuteAt) {
+            mic_unmute(&gAudio.mic);
+            gAudio.micMuted = false;
+            if (gAudio.mode & 32) {
+                uint32_t regs[16]; uint8_t codec[16];
+                mic_snapshot(&gAudio.mic, regs, codec);
+                for (unsigned i = 0; i < 16; ++i) {native_mic_regs[i] = regs[i]; amethyst_mic_codec[i] = codec[i];}
+            }
+        }
         if (now - gAudio.capLast > 1000) stopInput(-11);
     }
 }
@@ -1142,6 +1165,13 @@ void audioThread(void *, wait_result_t) {
     const bool path = (gAudio.mode & 2) && speakerPath();
     if (path && gAudio.toneMs) playTone();
     if (path && (gAudio.mode & 8)) gAudio.micReady = micBringUp();
+    if (gAudio.micReady && (gAudio.mode & 32)) {
+        ArAnswer a;
+        for (const uint64_t end = nowMs() + 1500; nowMs() < end;) {serveMic(); if (nextAnswer(a, 20)) handle(a);}
+        gAudio.micTested = true;
+        serveMic();
+        gAudio.micFails = 0; gAudio.micRetryAt = 0;
+    }
     publish();
     if (!gAudio.ioa2 || !gAudio.ioa2->mic_ring) gAudio.micReady = false;
     native_audio_stats[15] = amethyst_audio_safe[15] = (int32_t)(nowMs() - start);
@@ -1156,7 +1186,7 @@ extern "C" void amethyst_audio_probe(void) {
     if (once) return;
     once = true;
     unsigned mode = 0;
-    if (!PE_parse_boot_argn("amethyst-audio", &mode, sizeof mode) || !mode || mode > 31) return;
+    if (!PE_parse_boot_argn("amethyst-audio", &mode, sizeof mode) || !mode || mode > 63) return;
     gAudio.mode = mode;
     gAudio.toneMs = (mode & 4) ? 1500 : 0;
     gAudio.toneAtten = 18;

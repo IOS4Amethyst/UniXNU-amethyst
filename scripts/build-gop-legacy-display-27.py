@@ -699,6 +699,19 @@ touch_objects = [backlight_late if o == OUT / 'AmethystBacklight.o' else o for o
 input_objects = [hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', *touch_objects]
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeKeyStoreEvents'], text=True), end='')
 keyevents = ROOT / 'build/apple-key-store-state'
+# Software AES behind the original IOAESAccelerator, so AppleImage4 finishes starting and IOKit goes quiet (AmethystAes.cpp).
+AES_OUT = OUT / 'software-aes'
+AES_OUT.mkdir(parents=True, exist_ok=True)
+compile_cpp(ROOT / 'drivers/SoftwareAES/NativeAES.cpp', AES_OUT / 'NativeAES.o',
+            ('-DNATIVE_AES_DARWIN26=1', '-Wno-missing-designated-field-initializers', '-mgeneral-regs-only') + touch_cpp_kept)
+print(run(['python3', Path(__file__).resolve().with_name('bind-aes27-d94.py'), ROOT / 'kits/XnuPrelink', kernelcache, AES_OUT / 'NativeAES.o',
+           AES_OUT], text=True), end='')
+for stem in ('aes-bindings', 'aes-addresses'):
+    run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', AES_OUT / (stem + '.S'), '-o', AES_OUT / (stem + '.o')])
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeAES.cpp',
+     AES_OUT / 'NativeAES.o', AES_OUT / 'NativeAES.late.o'])
+compile_cpp(ROOT / 'kits' / KIT / 'AmethystAes.cpp', OUT / 'AmethystAes.o', touch_cpp_kept)
+input_objects += [AES_OUT / 'NativeAES.late.o', AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', OUT / 'AmethystAes.o']
 keyevents_late = keyevents / 'NativeKeyStoreEvents.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp',
      keyevents / 'NativeKeyStoreEvents.o', keyevents_late])

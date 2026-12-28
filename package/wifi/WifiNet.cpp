@@ -904,7 +904,7 @@ void log_busy() {
   IOService *root = IOService::getServiceRoot(); if (!root) return;
   const UInt32 busy = root->getBusyState();
   if (!busy) { quietSeen = true; log(6, "wifi-net: IOKit is quiet"); return; }
-  char line[110]; int at = snprintf(line, sizeof line, "wifi-net: IOKit busy %u:", static_cast<unsigned>(busy)); unsigned shown = 0;
+  char line[240]; int at = snprintf(line, sizeof line, "wifi-net: IOKit busy %u:", static_cast<unsigned>(busy)); unsigned shown = 0;
   if (IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively)) {
     while (OSObject *o = it->getNextObject()) {
       IOService *svc = OSDynamicCast(IOService, o); if (!svc || !svc->getBusyState()) continue;
@@ -935,6 +935,8 @@ void trafficLog(void *, wait_result_t) {
       log(6, "wifi-net: control rx %u tx %u accepted %llu dispatched %llu last %u status %u", control.rx_items, control.tx_items,
           static_cast<unsigned long long>(control.accepted), static_cast<unsigned long long>(control.dispatched), control.last_operation, control.last_status);
     }
+    // Until it is quiet configd names no new interface and asks for no address: after 240 s it gives up waiting (InterfaceNamer, WaitQuietTimeout).
+    if (diagnostics && second % 10 == 0) log_busy();
     if (st.state != NW_STA_UP) continue;
     check_input(); if (second % 10 == 0) log_traffic();
   }

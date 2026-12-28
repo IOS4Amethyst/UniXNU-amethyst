@@ -34,6 +34,7 @@ extern "C" {
 #include <kern/locks.h>
 #include <kern/thread.h>
 #include <kern/thread_call.h>
+#include <sys/proc.h>
 #include <sys/systm.h>
 #include <stdarg.h>
 #include "nw_abi.h"
@@ -63,6 +64,11 @@ extern "C" void sheng_wifi_wake(void);   // WifiProbe.cpp: the WiFi thread sends
 extern "C" int sheng_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
 extern "C" int boot_kthread_report(const char *name, char *out, unsigned size);   // BootUiTraceProbe.c
 extern "C" unsigned boot_cpu_kick(char *out, unsigned size);                      // BootUiTraceProbe.c
+// BootUiTraceProbe.c: the calling thread's user return addresses, and the images of those outside the shared cache.
+struct boot_user_image {uint64_t base; uint8_t uuid[16];};
+struct boot_user_stack {uint64_t slide, frames[16]; struct boot_user_image images[2]; uint32_t count, error;};
+static_assert(sizeof(boot_user_stack) == 192, "user stack");
+extern "C" void boot_user_stack_here(struct boot_user_stack *) __attribute__((weak_import));
 
 namespace {
 
@@ -208,6 +214,30 @@ void disconnect_user() {
   log(6, "wifi-net: explicit link down");
   post_link_down(false, 0);
   if (pending) post_association_result();
+}
+// Who asked to leave the network and from where: iOS ends a join by itself in many cases, and its own log is not readable here.
+// Addresses: s = shared cache without its slide, a/b = offset in the first / second image outside it, x = neither.
+void log_leave(const apple80211req &rq) {
+  static unsigned shown;
+  if (rq.req_kernel || shown >= 24) return;
+  ++shown;
+  uint32_t w[4] = {};
+  const uint32_t n = rq.req_len < sizeof w ? rq.req_len : static_cast<uint32_t>(sizeof w);
+  if (n && rq.req_data && copyin(rq.req_data, w, n)) w[0] = ~0u;
+  char name[33] = {};
+  proc_selfname(name, sizeof name);
+  log(6, "wifi-net: leave asked by %d %s: %x %x %x %x", proc_selfpid(), name, w[0], w[1], w[2], w[3]);
+  if (!&boot_user_stack_here) return;
+  boot_user_stack st; boot_user_stack_here(&st);
+  for (unsigned i = 0; i < st.count && i < 16; i += 4) {
+    char k[4] = {'-', '-', '-', '-'}; uint64_t a[4] = {};
+    for (unsigned j = 0; j < 4 && i + j < st.count; ++j) {
+      const uint64_t f = st.frames[i + j]; k[j] = 'x'; a[j] = f;
+      if (f >= 0x180000000ull && f < 0x300000000ull) {k[j] = 's'; a[j] = f - st.slide; continue;}
+      for (unsigned m = 0; m < 2; ++m) if (st.images[m].base && f >= st.images[m].base && f - st.images[m].base < 0x4000000) {k[j] = static_cast<char>('a' + m); a[j] = f - st.images[m].base;}
+    }
+    log(6, "wifi-net: leave from %u: %c%llx %c%llx %c%llx %c%llx", i, k[0], a[0], k[1], a[1], k[2], a[2], k[3], a[3]);
+  }
 }
 int drain_disconnect() {
   disconnect_user(); sheng_wifi_wake();
@@ -649,7 +679,7 @@ int apple80211(bool set, apple80211req &rq) {
       else { gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE); }
       memset(pass, 0, sizeof pass); memset(&a, 0, sizeof a);
       return r ? EINVAL : 0; }
-    case kDisassociate: case kDeauth: log(6, "wifi-net: leave"); disconnect_user(); return 0;
+    case kDisassociate: case kDeauth: log(6, "wifi-net: leave"); log_leave(rq); disconnect_user(); return 0;
     case kScanCacheClear: case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     default: return EOPNOTSUPP;
     }

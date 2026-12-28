@@ -55,7 +55,7 @@ int main() {
         reset(); gRtc = s; gStep = 1; gOffset = B; CHECK(native_clock_now() - B - s <= 9);
     }
     reset(); map(5, 0x063); CHECK(native_clock_now() == B + 7 && amethyst_clock_stats[3] == 19);    // no such channel
-    reset(); map(5, 0x061); map(9, 0x061); CHECK(native_clock_now() == B + 7 && gChannel < 0);      // two owners
+    reset(); gRtc = R; gOffset = 0; map(5, 0x061); map(9, 0x061); CHECK(native_clock_now() == B + 7 && gChannel == 5 && amethyst_clock_stats[2] == R && amethyst_clock_stats[7] == (6u << 16 | 2));   // two owners
     printf("clock: PASS (%u register reads, no other register, no write)\n", gReads); return 0;
 }
 '''

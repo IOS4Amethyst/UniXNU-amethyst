@@ -17,7 +17,8 @@
 
 // [0] source at boot: 0 none, 1 base, 2 PMIC clock; [1] seconds given to XNU at boot; [2] PMIC seconds then; [3] last read error, 0 good;
 // [4] UTC minus PMIC clock when iOS last set the time, 0 never; [5] times iOS set it; [6] uptime then, s.
-extern "C" {volatile uint32_t amethyst_clock_stats[7];}
+// [7] arbiter channels found for the clock (low half) and SID 0 peripherals 0x60..0x6f that have one (high half, a bit each).
+extern "C" {volatile uint32_t amethyst_clock_stats[8];}
 
 namespace {
 constexpr uint32_t kFiveYears = 5u * 366 * 86400;
@@ -51,12 +52,16 @@ bool open() {
         void *base = reinterpret_cast<void *>(core->getVirtualAddress());
         const uint32_t version = rd(base, 0), count = rd(base, 4) & 2047;
         if (version >= 0x70000000 && version < 0x80000000 && count && count <= 1024) {
-            unsigned found = 0;
+            unsigned found = 0, near = 0;
             for (unsigned i = 0; i < count; ++i) {
                 const uint32_t m = rd(base, 0x2000 + 4 * i);
-                if (m && ((m >> 8) & 4095) == kRtcPpid) {gChannel = (int)i; ++found;}
+                const unsigned ppid = (m >> 8) & 4095;
+                if (!m || (ppid & ~15u) != (kRtcPpid & ~15u)) continue;
+                near |= 1u << (ppid & 15);
+                // Two owners have two channels; a read through the observer is good on either (Linux read_apid_map_v5 keeps one too).
+                if (ppid == kRtcPpid && !found++) gChannel = (int)i;
             }
-            if (found != 1) gChannel = -1;
+            amethyst_clock_stats[7] = near << 16 | found;
         }
         gObserver = obs->getVirtualAddress();
     }

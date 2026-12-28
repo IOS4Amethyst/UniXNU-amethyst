@@ -213,6 +213,7 @@ extern volatile uint64_t native_audio_pa __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_ioa2[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_diag[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_safe[16] __attribute__((weak_import));
+extern volatile int32_t amethyst_audio_gaps[9] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_diag[13] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
@@ -315,7 +316,7 @@ extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_gov[9] __attribute__((weak_import));
 unsigned amethyst_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));   // AmethystThermal.cpp
 extern volatile uint32_t native_gpu_thermal[3] __attribute__((weak_import));
-extern volatile uint32_t amethyst_clock_stats[7] __attribute__((weak_import));   // AmethystClock.cpp
+extern volatile uint32_t amethyst_clock_stats[8] __attribute__((weak_import));   // AmethystClock.cpp
 extern volatile uint32_t native_cpufreq_boosts __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_frame[2] __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_throttle[9] __attribute__((weak_import));
@@ -1228,8 +1229,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // The time at boot: src 1 the image's date, 2 the PMIC clock; offset is what clock-offset= of the next image should be.
   if (&amethyst_clock_stats && (amethyst_clock_stats[0] || amethyst_clock_stats[5])) {
     char row[160];
-    snprintf(row, sizeof row, "[clock] src=%u start=%u rtc=%u err=%u offset=%u sets=%u at=%us", amethyst_clock_stats[0], amethyst_clock_stats[1],
-             amethyst_clock_stats[2], amethyst_clock_stats[3], amethyst_clock_stats[4], amethyst_clock_stats[5], amethyst_clock_stats[6]);
+    snprintf(row, sizeof row, "[clock] src=%u start=%u rtc=%u err=%u offset=%u sets=%u at=%us ch=%x", amethyst_clock_stats[0], amethyst_clock_stats[1],
+             amethyst_clock_stats[2], amethyst_clock_stats[3], amethyst_clock_stats[4], amethyst_clock_stats[5], amethyst_clock_stats[6], amethyst_clock_stats[7]);
     at = put(out, at, cap, row, sizeof row);
   }
   // CPU clusters and L3 as voted (CpuFreqProbe, refreshed every round) and the GPU's initial HFI perf/bandwidth vote.
@@ -1852,6 +1853,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                amethyst_audio_ioa2[5], amethyst_audio_ioa2[6], amethyst_audio_ioa2[7], amethyst_audio_ioa2[8], amethyst_audio_ioa2[9],
                amethyst_audio_ioa2[10], amethyst_audio_ioa2[11], amethyst_audio_ioa2[12], amethyst_audio_ioa2[13], amethyst_audio_ioa2[14],
                amethyst_audio_ioa2[15]);
+      at = put(out, at, cap, row, sizeof row);
+    }
+    // Playback gaps (AmethystAudioProbe.cpp amethyst_audio_gaps): iOS wrote late, or the DSP's periods came back late.
+    if (&amethyst_audio_gaps) {
+      snprintf(row, sizeof row, "[audio-gaps] gaps=%d frames=%d at=%dms lead=%d/%d late>12:%d >20:%d >30:%d max=%dms", amethyst_audio_gaps[0],
+               amethyst_audio_gaps[1], amethyst_audio_gaps[2], amethyst_audio_gaps[3], amethyst_audio_gaps[4], amethyst_audio_gaps[5],
+               amethyst_audio_gaps[6], amethyst_audio_gaps[7], amethyst_audio_gaps[8]);
       at = put(out, at, cap, row, sizeof row);
     }
     // Speaker path errors (AmethystAudioProbe.cpp): the first DSP command that failed (opcode, status; -60 no answer), error results

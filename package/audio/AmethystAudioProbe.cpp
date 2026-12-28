@@ -105,6 +105,10 @@ extern "C" {volatile int32_t amethyst_audio_diag[8];}
 // four failed amplifier transfers, [8..11]: ms since the audio thread's start << 16 | GENI error << 13 | write << 12 | address low digit << 8 | register;
 // [12..15] ms from that start to: amplifiers done, DSP framework ready, graphs open, endpoints published.
 extern "C" {volatile int32_t amethyst_audio_safe[16];}
+// [audio-gaps] row, playback only: [0] gaps in what iOS wrote (frames not written when their period was sent, between written ones), [1] their
+// frames, [2] uptime of the last one in ms, [3] the least and [4] the present lead of iOS's writes over the period read (frames), [5..7] returned
+// periods more than 12, 20 and 30 ms after the one before (30: the DSP had nothing left to play), [8] the longest such wait in ms.
+extern "C" {volatile int32_t amethyst_audio_gaps[9];}
 // [mic] and [mic capture] rows (BootLog.c, laid out for sheng's and the 3a's probes): stats [0] stage (10 rails, 20 PRM, 30 codec, 40 graphs,
 // 80 ready; negative: failed), [1] PRM macro | dcodec << 8 | VA clock << 16 | TX clock << 24, [2] rails (2 on), [3] master version, [4] link, [5]
 // slaves, [6]/[7] codec id, [8] part id, [9] SmartMIC0 power state after the last start, [14] codec reads without an answer, [15] ms of the
@@ -129,6 +133,7 @@ constexpr uint32_t kSlots = 8, kBufferBytes = 64 * 1024, kInFlight = 4, kKeepMs 
 constexpr uint64_t kGcc = 0x00100000ULL, kTlmm = 0x0f100000ULL, kSmmu = 0x15000000ULL, kSmmuBytes = 0xd0000ULL, kSe = 0x00894000ULL;
 constexpr uint64_t kLpi = 0x03440000ULL;
 constexpr uint32_t kFsVolumeStock = 249, kAttenLeast = 6;
+constexpr int16_t kReadLeft = -32768, kReadRight = 32767;   // a ring frame already played; no sound has this pair
 constexpr uint32_t kCapOffset = 32 * 1024, kCapSlots = 8, kCapBytes = kPeriodFrames * 2;   // the capture half of the DSP buffer
 static_assert(kSlots * kPeriodMax <= kCapOffset && kCapOffset + kCapSlots * kCapBytes <= kBufferBytes, "DSP buffer layout");
 // GCC (gcc-volcano.c): GPLL0 (mode 0x0, vote 0x52020 bit 0); QUPv3 wrapper 1 votes in 0x52010: core 0, s_ahb 1, m_ahb 2, core_2x 3, s5 9;
@@ -228,6 +233,9 @@ struct Audio {
     uint64_t runFirst;                 // the first period of this run of the graphs (the reported position counts from it)
     uint64_t stopAsked, retryAt;       // retryAt: no new start before this time (the last one failed)
     uint32_t inFlight, toneAt;
+    bool wrote;                        // iOS has written frames in this start
+    uint32_t unwritten;                // frames missing since the last written one
+    uint64_t doneAt;                   // when the last period came back, ms; 0 none in this run
     uint64_t threadStart;
     // Protection.
     Guard guard;
@@ -782,18 +790,37 @@ void fill(int16_t *dst, uint64_t n) {
     q15 = (q15 * kFine[gAudio.atten % 6]) >> 15;
     q15 = guard_gain(q15, gAudio.guard.cut);
     const int64_t start = (int64_t)((n - gAudio.first) * kPeriodFrames) - (int64_t)gAudio.lag;
-    const int16_t *ring = s->speaker_ring;
+    int16_t *ring = s->speaker_ring;
     int32_t peak = 0;
+    if (n == gAudio.first) {gAudio.wrote = false; gAudio.unwritten = 0;}
     for (uint32_t i = 0; i < frames; ++i) {
         const int64_t t = start + i;
         if (t < 0) {dst[2 * i] = dst[2 * i + 1] = 0; continue;}
         const uint32_t idx = (uint32_t)((uint64_t)t % NATIVE_IOA2_RING_FRAMES) * kChannels;
+        // A frame read is marked. If the mark is still there a ring later, iOS was late: silence, instead of the sound of 85 ms before.
+        if (ring[idx] == kReadLeft && ring[idx + 1] == kReadRight) {dst[2 * i] = dst[2 * i + 1] = 0; gAudio.unwritten++; continue;}
+        if (gAudio.wrote && gAudio.unwritten) {
+            amethyst_audio_gaps[0] = amethyst_audio_gaps[0] + 1;
+            amethyst_audio_gaps[1] = amethyst_audio_gaps[1] + (int32_t)gAudio.unwritten;
+            amethyst_audio_gaps[2] = (int32_t)nowMs();
+        }
+        gAudio.wrote = true; gAudio.unwritten = 0;
         for (uint32_t c = 0; c < kChannels; ++c) {
             const int32_t v = ring[idx + c] < 0 ? -(int32_t)ring[idx + c] : ring[idx + c];
             if (v > peak) peak = v;
         }
         dst[2 * i] = (int16_t)(((int32_t)ring[idx] * (int32_t)q15) >> 15);
         dst[2 * i + 1] = (int16_t)(((int32_t)ring[idx + 1] * (int32_t)q15) >> 15);
+        ring[idx] = kReadLeft; ring[idx + 1] = kReadRight;
+    }
+    if (gAudio.wrote && start >= 0) {
+        int32_t lead = 0;
+        for (; lead < (int32_t)(NATIVE_IOA2_RING_FRAMES - kPeriodFrames); ++lead) {
+            const uint32_t idx = (uint32_t)((uint64_t)(start + frames + lead) % NATIVE_IOA2_RING_FRAMES) * kChannels;
+            if (ring[idx] == kReadLeft && ring[idx + 1] == kReadRight) break;
+        }
+        amethyst_audio_gaps[4] = lead;
+        if (!amethyst_audio_gaps[3] || lead < amethyst_audio_gaps[3]) amethyst_audio_gaps[3] = lead ? lead : -1;
     }
     if (gAudio.mode & 16) limiter_run(&gAudio.limiter, dst, frames);
     amethyst_audio_ioa2[3] = amethyst_audio_ioa2[3] + 1;
@@ -840,6 +867,7 @@ void startOutput() {
     }
     gAudio.next = gAudio.done = gAudio.first = gAudio.runFirst = 0;
     gAudio.inFlight = 0;
+    gAudio.doneAt = 0;
     gAudio.running = true;
     gAudio.epoch = gAudio.ioa2 ? __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE) : 0;
     while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
@@ -1083,6 +1111,10 @@ void handle(const ArAnswer &a) {
         if (a.status) native_audio_stats[1] = (int32_t)a.status;
         if (gAudio.inFlight) gAudio.inFlight--;
         gAudio.done++;
+        const uint64_t at = nowMs(), wait = gAudio.doneAt ? at - gAudio.doneAt : 0;
+        gAudio.doneAt = at;
+        for (unsigned i = 0; i < 3; ++i) if (wait > (i ? 10 + 10 * i : 12)) amethyst_audio_gaps[5 + i] = amethyst_audio_gaps[5 + i] + 1;
+        if ((int32_t)wait > amethyst_audio_gaps[8]) amethyst_audio_gaps[8] = (int32_t)wait;
         if (gAudio.ioa2 && !gAudio.tone && __atomic_load_n(&gAudio.ioa2->speaker_running, __ATOMIC_ACQUIRE))
             native_ioa2_on_output_dma(NATIVE_IOA2_ROUTE_SPEAKER, (gAudio.done - gAudio.runFirst) * kPeriodFrames, mach_absolute_time());
         if (gAudio.running) while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;

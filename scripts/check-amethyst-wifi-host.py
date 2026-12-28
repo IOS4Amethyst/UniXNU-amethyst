@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run WifiNet.cpp's scan result, current network and signal bounds replies on the PC (what the daemon needs to join a saved network by
-itself). Adapted from UniXNU-uke's check-uke-wifi-scan-result.py and check-uke-wifi-rssi-bounds.py."""
+itself), and AsteroidsWifi.cpp's choice of board data and region file. Adapted from UniXNU-uke's check-uke-wifi-scan-result.py and check-uke-wifi-rssi-bounds.py."""
 import subprocess
 import tempfile
 from pathlib import Path
@@ -78,3 +78,46 @@ with tempfile.TemporaryDirectory() as tmp:
                     '-I', str(ROOT / 'package/wifi'), '-I', str(ROOT / 'drivers/Ath11kWifi/include'), str(path / 'wifi.cpp'), '-o', str(path / 'wifi')],
                    check=True)
     subprocess.run([str(path / 'wifi')], check=True)
+
+# The firmware file choice (pFwGet), with only the add-on's names behind it: the stock rule first, the generic files when those are missing.
+source = (ROOT / 'package/wifi/AsteroidsWifi.cpp').read_text()
+begin, end = '// Firmware files by name, each read once', '// What the CPU really does with a mapping'
+assert source.count(begin) == 1 and source.count(end) == 1
+chooser = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <set>
+#include <string>
+static std::set<std::string> addon; static std::string opened, argument;
+static uint32_t native_wlan_stats[16];
+static uint8_t blob[4];
+#define logf(...) ((void)0)
+static size_t copy_name(char *to, const char *from, size_t n) { snprintf(to, n, "%s", from); return strlen(from); }
+#define strlcpy copy_name
+static bool boardMac(uint8_t *) { return false; }
+static bool PE_parse_boot_argn(const char *, char *to, size_t n) { if (argument.empty()) return false; snprintf(to, n, "%s", argument.c_str()); return true; }
+static int asteroids_modem_file(const char *path, uint8_t **data, size_t *size) {
+  const char *b = strrchr(path, '/'); b = b ? b + 1 : path; if (!addon.count(b)) return 2; opened = b; *data = blob; *size = sizeof blob; return 0; }
+''' + source[source.index(begin):source.index(end)] + r'''
+int readVfs(const char *, uint8_t **, size_t *) { return 2; }
+static std::string ask(const char *name) {
+  for (auto &f : gFw) f = FwCache{};
+  opened = "none"; const uint8_t *d; size_t n; const int rc = pFwGet(name, &d, &n); assert((rc == 0) == (opened != "none")); return opened; }
+int main() {
+  addon = {"bdwlan.elf", "bdwlan.b05", "regdb.bin", "bd_o16u.elf", "bd_o16ugl.elf", "bd_o16uin.elf", "regdb_xiaomi.bin"};
+  assert(ask("ath11k/WCN6750/hw1.0/bdwlan.bff") == "bd_o16ugl.elf"); assert(ask("bdwlan.b05") == "bdwlan.b05");
+  assert(ask("regdb.bin") == "regdb_xiaomi.bin"); assert(ask("board.bin") == "bdwlan.elf"); assert(ask("board-2.bin") == "none");
+  argument = "bd_o16uin.elf"; assert(ask("bdwlan.bff") == "bd_o16uin.elf"); argument = "";
+  addon = {"bdwlan.elf", "regdb.bin"};   // an older add-on
+  assert(ask("bdwlan.bff") == "none"); assert(ask("board.bin") == "bdwlan.elf"); assert(ask("regdb.bin") == "regdb.bin");
+  puts("PASS: 9 Wi-Fi board data and region file checks");
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    (path / 'files.cpp').write_text(chooser)
+    subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-fsanitize=address,undefined', str(path / 'files.cpp'),
+                    '-o', str(path / 'files')], check=True)
+    subprocess.run([str(path / 'files')], check=True)

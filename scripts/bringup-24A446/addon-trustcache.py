@@ -120,7 +120,7 @@ def build(mods):
     return struct.pack('<I', len(blobs)) + struct.pack('<%dI' % len(blobs), *offs) + b''.join(blobs)
 
 
-STORED = ('wpss.', 'bdwlan.', 'regdb.bin', 'board.bin', 'msbtfw', 'msnv', 'vpu20_',   # read in place by the kernel (AmethystWifiProbe.cpp unstore): zlib level 0
+STORED = ('wpss.', 'bdwlan.', 'bd_', 'regdb', 'board.bin', 'msbtfw', 'msnv', 'vpu20_',   # read in place by the kernel (AmethystWifiProbe.cpp unstore): zlib level 0
           'fs19xx.fsm', 'aw8697_haptic.bin')   # audio/haptics presets: AmethystWifiAddonFiles.cpp load() refuses non-stored data
 
 

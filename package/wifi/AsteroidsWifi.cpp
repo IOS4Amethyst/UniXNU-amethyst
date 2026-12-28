@@ -631,6 +631,9 @@ void publishMac(const uint8_t m[6], bool replace) {
     }
 }
 
+// amethyst's own board data comes first when the chip has no board id (0xff), as in the stock icnss2 (qmi.c icnss_get_bdf_file_name:
+// project O16U with region Global; bd_o16u.elf is China, bd_o16uin.elf India: name those with wifi-bdf=), and its region file is always
+// regdb_xiaomi.bin. With the reference board's bdwlan.elf nothing sent on 5 GHz was ever acknowledged.
 // Firmware files by name, each read once and kept for the boot. ath11k asks for board-2.bin, then bdwlan.b<board id> (the vendor's name,
 // in image/qca6750/ of the firmware partition), board.bin and regdb.bin; ath11k sends an ELF as such. wifi-bdf=PATH names the board data file in
 // the firmware partition; an owner-installed file below /private/var/firmware/ath11k/WCN6750/hw1.0 wins over both.
@@ -662,11 +665,12 @@ int pFwGet(const char *path, const uint8_t **data, size_t *size) {
             static char vendor[48];
             if (!strncmp(base, "bdwlan.", 7)) {  // the vendor's board data by board id (the module's copy of core.c asks for it first)
                 if (PE_parse_boot_argn("wifi-bdf", chosen, sizeof chosen) && chosen[0]) candidates[0] = chosen;
+                else if (!strcmp(base, "bdwlan.bff")) candidates[0] = "image/qca6750/bd_o16ugl.elf";
                 else {snprintf(vendor, sizeof vendor, "image/qca6750/%s", base); candidates[0] = vendor;}
             } else if (!strcmp(base, "board.bin")) {
                 candidates[0] = "image/qca6750/bdwlan.elf"; candidates[1] = "image/qca6750/bdwlan.bin"; candidates[2] = "image/bdwlan.elf";
             } else if (!strcmp(base, "regdb.bin")) {
-                candidates[0] = "image/qca6750/regdb.bin"; candidates[1] = "image/regdb.bin";
+                candidates[0] = "image/qca6750/regdb_xiaomi.bin"; candidates[1] = "image/qca6750/regdb.bin"; candidates[2] = "image/regdb.bin";
             }
             for (unsigned i = 0; error && candidates[i]; ++i) {
                 error = asteroids_modem_file(candidates[i], &slot->data, &slot->size);

@@ -197,6 +197,18 @@ int main(int argc, char **argv) {
             gap = fmax(5, gap + v * (now - was));
         }
         CHECK(contacts.stats.downs == 2 && report.count == 2, "%.0f fps: pinch, %u contacts", fps[f], contacts.stats.downs);
+        // Light taps (700 here is about 500 after the line filter): nearly every one counts, and once, unless it is fainter still, on the rim, or the rule is off.
+        static const struct {double depth, col; unsigned light, downs;} kLight[] = {{700, 36, GoodixDiffLight, 40}, {700, 36, 0, 5}, {400, 36, GoodixDiffLight, 0}, {560, 0, GoodixDiffLight, 0}};
+        for (unsigned k = 0; k < sizeof kLight / sizeof *kLight; ++k) {
+            start(1); s.tune.light = kLight[k].light;
+            while (now < 40 * 200) {
+                const double at = fmod(now, 200), up = at < 10 ? at / 10 : at < 65 ? 1 : at < 85 ? (85 - at) / 20 : 0;
+                if (up > 0) finger(9, kLight[k].col, kLight[k].depth * up, 1.3, 1.5);
+                frame(fps[f]);
+            }
+            CHECK(contacts.stats.downs + 5 >= kLight[k].downs && contacts.stats.downs <= kLight[k].downs, "%.0f fps: 40 taps %.0f deep at column %.0f, rule %u: %u contacts",
+                fps[f], kLight[k].depth, kLight[k].col, kLight[k].light, contacts.stats.downs);
+        }
         // A long press is not cut off after 600 frames (3.8 s at 158 fps); one that never moves for stuckMs is a baseline shift.
         start(1);
         while (now < 9000) { finger(9, 20, 1200, 1.3, 1.5); frame(fps[f]); }

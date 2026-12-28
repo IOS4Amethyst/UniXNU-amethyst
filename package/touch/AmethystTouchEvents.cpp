@@ -219,12 +219,13 @@ void framePublish() {
     if(!logPresses) {
         // tap: contacts that stayed put, by length (<40, <60, <100, <200 ms, longer). jump: a contact at rest moved 1.5 nodes in one
         // frame (two fingers taken for one; must stay 0). slid: short contacts that ended over a node away. split: jumps prevented.
+        // light: presses begun by a light tap, and dips that deep which ended without a press.
         // late: frames more than 15 ms apart while touched. gap, pub: the longest such gap and hand-over to the HID driver, in us.
         const GoodixContactStats &c=contacts.stats;
         amethyst_touch_row_set(47,
-            "AmethystTouch: tap=%u/%u/%u/%u/%u ov=%u jump=%u slid=%u split=%u ro=%u/%u/%u late=%u gap=%u pub=%u\n",
+            "AmethystTouch: tap=%u/%u/%u/%u/%u ov=%u jump=%u slid=%u split=%u ro=%u/%u/%u late=%u gap=%u pub=%u light=%u/%u\n",
             c.taps[0],c.taps[1],c.taps[2],c.taps[3],c.taps[4],c.overlaps,c.jumps,c.slid,d.splits,d.rollovers,d.pairs,d.promotions,
-            lateFrames,longestGapUs,longestPublishUs);
+            lateFrames,longestGapUs,longestPublishUs,d.lights,d.faint);
         return;
     }
     // Presses in order: newest is (pr-1)%6. index = node of the strongest diff, value signed.
@@ -398,6 +399,8 @@ extern "C" int amethyst_touch_events_start(struct geni_spi *spi,unsigned mode,co
         if(PE_parse_boot_argn("amethyst-touch-release",&v,sizeof v) && v>=1 && v<=8)diff.tune.release=v;
         if(PE_parse_boot_argn("amethyst-touch-tap-release",&v,sizeof v) && v>=1 && v<=8)diff.tune.tapRelease=v;
         if(PE_parse_boot_argn("amethyst-touch-rollover",&v,sizeof v) && v<=2)diff.tune.rollover=v;
+        // amethyst-touch-light=N: depth of a light tap (GoodixDiffLight); 0: light taps are ignored, as before.
+        if(PE_parse_boot_argn("amethyst-touch-light",&v,sizeof v) && (!v || (v>=350 && v<=600)))diff.tune.light=v;
         // amethyst-touch-split=0: a contact may jump to another finger again, as before (goodix_diff_reaches).
         if(PE_parse_boot_argn("amethyst-touch-split",&v,sizeof v) && v<=1)diff.tune.split=v;
     }

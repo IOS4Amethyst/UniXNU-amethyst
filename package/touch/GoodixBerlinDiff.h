@@ -73,6 +73,12 @@ enum {
                                     // debounce is added to every keystroke
     GoodixDiffRollApart = 4,        // a second finger this many nodes (Chebyshev) or more from a tap's own finger, with a
                                     // shallower node half-way between them, is a second contact, not the first one sliding
+    GoodixDiffLight = 450,          // a light tap: V58's recorder has 8 taps in 2 s on one key that reached only -445..-604 and typed
+                                    // nothing. A dip this deep starts a press too, once it has lasted GoodixDiffLightUs, unless
+                                    // it lies on the panel's rim, where the hand and noise make such dips
+    GoodixDiffLightUs = 24000,
+    GoodixDiffLightKeepUs = 200000, // the baseline waits this long under such a dip (it took 14 % of a 60 ms tap); then it follows again
+    GoodixDiffLightNodes = 16,      // nodes at or below -release in the frame: more is a palm or noise, not a light fingertip
     GoodixDiffSupport = 150,        // adjacent-line neighbour depth that backs a dip (an edge
                                     // tap in V20: -1124 on the edge line, -200..-245 next to it)
 };
@@ -86,6 +92,7 @@ struct GoodixDiffTuning {
                             // 2: a second finger is a second contact, down and moving at the same time as the first (pinch)
     unsigned split;         // with rollover = 2: a finger that lands while another lifts is a new contact, never the old one jumping
                             // to it (goodix_diff_reaches); 0: any finger-deep node within GoodixDiffFollow continues a contact
+    unsigned light;         // depth that starts a press when it lasts (GoodixDiffLight); 0: only -GoodixDiffPress does
     unsigned stuckMs;       // a press held still this long is a baseline shift (GoodixDiffStuckMs); used when frameUs is known
 };
 
@@ -126,6 +133,8 @@ struct GoodixDiffState {
     int candidateRow16, candidateCol16;         // where the finger that is about to become a press was in the last frame
     unsigned rival;                             // the other finger's node while one contact's centroid is taken (nodes: none)
     unsigned stillUs, stillRow16, stillCol16;   // how long the first contact has stayed within a node of this spot
+    unsigned lightUs, lightFrames, lightAt;     // how long a dip of tune.light has lasted, in how many frames, and where it is
+    unsigned lights, faint;                     // presses begun that way; dips of tune.light or more that ended without a press
     unsigned splits;                            // times a contact was kept from jumping to another finger (counted once per finger)
     int splitSeen;
 };
@@ -134,7 +143,7 @@ static inline void goodix_diff_reset(struct GoodixDiffState *s, unsigned rows, u
     memset(s, 0, sizeof *s);
     s->tune.hold = GoodixDiffHold; s->tune.release = GoodixDiffReleaseFrames;
     s->tune.tapRelease = GoodixDiffTapReleaseFrames; s->tune.rollover = 1;
-    s->tune.split = 1; s->tune.stuckMs = GoodixDiffStuckMs; s->rival = GoodixDiffMaxNodes;
+    s->tune.split = 1; s->tune.stuckMs = GoodixDiffStuckMs; s->tune.light = GoodixDiffLight; s->rival = GoodixDiffMaxNodes;
     if (rows * cols <= GoodixDiffMaxNodes) { s->rows = rows; s->cols = cols; s->nodes = rows * cols; }
 }
 static inline int16_t goodix_grid_value(const uint8_t *grid, unsigned i) {
@@ -595,7 +604,17 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
                 s->vr = s->vc = 0;                          // another finger
             s->candidateRow16 = here.row16; s->candidateCol16 = here.col16;
         }
-        if (s->candidate >= s->tune.hold) {
+        const int lightRow = (int)(at / s->cols), lightCol = (int)(at % s->cols);
+        const int32_t lightDepth = (int32_t)(s->lightFrames ? s->tune.light * 3 / 4 : s->tune.light);   // once begun, it may waver
+        const int light = s->tune.light && !noisy && low <= -lightDepth;
+        const int inside = lightRow > 0 && lightRow < (int)s->rows - 1 && lightCol > 1 && lightCol < (int)s->cols - 2;
+        if (light && s->lightFrames && goodix_diff_apart(s, at, s->lightAt) > GoodixDiffStep) s->lightFrames = 0;
+        if (!light) { s->faint += s->lightFrames != 0; s->lightFrames = 0; }
+        else { s->lightUs = s->lightFrames++ ? s->lightUs + s->frameUs : 0; s->lightAt = at; }
+        const int lasted = light && inside && deep <= GoodixDiffLightNodes && s->lightFrames >= GoodixDiffHold && s->frameUs &&
+                           s->lightUs >= GoodixDiffLightUs;
+        if (s->candidate >= s->tune.hold || lasted) {
+            s->lights += s->candidate < s->tune.hold; s->lightFrames = 0;
             s->pressed = 1; started = 1; s->serial = ++s->presses; s->candidate = 0;
             s->current.index = (uint16_t)at; s->current.value = (int16_t)low;
             goodix_diff_centroid(s, grid, at, &s->current);
@@ -681,6 +700,7 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
             if (fingerLine && d > 0) continue;
         }
         if (r >= pr - 2 && r <= pr + 2 && c >= pc - 2 && c <= pc + 2) continue;
+        if (s->lightFrames && s->lightUs < GoodixDiffLightKeepUs && goodix_diff_apart(s, i, s->lightAt) <= 2) continue;
         if (s->two.down && goodix_diff_apart(s, i, s->two.live.index) <= 2) continue;
         if (goodix_abs32(d) < GoodixDiffDrift && d) {
             int32_t step = d / 32;

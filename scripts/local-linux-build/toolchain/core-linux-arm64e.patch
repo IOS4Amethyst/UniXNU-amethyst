@@ -1,0 +1,82 @@
+diff --git a/scripts/build-fileset-release-reference.py b/scripts/build-fileset-release-reference.py
+index a33ee77..7bb0512 100644
+--- a/scripts/build-fileset-release-reference.py
++++ b/scripts/build-fileset-release-reference.py
+@@ -2,6 +2,7 @@
+ """Build a symbol-bearing RELEASE comparison kernel in an isolated output tree."""
+ import json
+ import os
++import platform
+ import re
+ import shutil
+ import hashlib
+@@ -144,6 +145,15 @@ def main():
+                                         *map(str,archives),*(f'-Wl,-force_load,{p}' for p in forced)]),
+         'XNU_EXTERNAL_KERNEL_ARCHIVES='+' '.join(map(str,archives+forced)),
+         f'OBJROOT={output}/{mode}-obj',f'SYMROOT={output}/{mode}-sym',f'DSTROOT={output}/{mode}-dst']
++    if platform.system() == 'Linux':
++        # What a Mac provides itself, as in build-xnu-4k-baseline.sh: host compiler, mig, memory and CPU counts.
++        cpus = os.cpu_count()
++        env.update(PLATFORM='iPhoneOS', HOST_CC=os.environ['CLT_PREFIX'] + '/bin/xnu-host-cc',
++                   MIGCOM=os.environ['CLT_PREFIX'] + '/libexec/migcom')
++        args += ['TIGHTBEAMC=tightbeamc-not-supported', 'BUILD_DSYM=0',
++                 f"MEMORY_SIZE={os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')}",
++                 f'SYSCTL_HW_PHYSICALCPU={cpus}', f'SYSCTL_HW_LOGICALCPU={cpus}',
++                 f'LD_KERNEL_LIBS={sdk}/usr/local/lib/kernel/libcc_kext.a']
+     (output/f'{mode}-command.json').write_text(json.dumps(args,indent=2)+'\n')
+     with (output/f'{mode}-build.log').open('w') as log:
+         result = subprocess.run(args,cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT)
+diff --git a/scripts/linux/prepare-xnu.py b/scripts/linux/prepare-xnu.py
+index efef7a6..392d831 100755
+--- a/scripts/linux/prepare-xnu.py
++++ b/scripts/linux/prepare-xnu.py
+@@ -9,6 +9,7 @@
+ Each rewrite checks whether it is still needed, so both modes can run on every build.
+ """
+ from pathlib import Path
++import os
+ import shutil
+ import subprocess
+ import sys
+@@ -119,8 +120,10 @@ def build_cc_kext():
+     objects = src / 'cc_kext'
+     objects.mkdir(parents=True, exist_ok=True)
+     out.parent.mkdir(parents=True, exist_ok=True)
++    # ld skips an archive of another architecture, so follow the kernel's.
++    arch, version = os.environ.get('UNIXNU_XNU_ARCH', 'arm64'), os.environ.get('UNIXNU_IOS_VERSION', '17.0')
+     for name in PROFILE_SOURCES:
+-        subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-arch', 'arm64', '-isysroot', FAKEROOT,
++        subprocess.run(['xcrun', 'clang', '-target', f'{arch}-apple-ios{version}', '-arch', arch, '-isysroot', FAKEROOT,
+                         '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-w',
+                         '-I', rt / 'include', '-I', FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Headers',
+                         '-idirafter', src / 'Libc/include', '-idirafter', XNU / 'libsyscall/wrappers',
+diff --git a/scripts/unixnu/kernel.py b/scripts/unixnu/kernel.py
+index f010f97..4c831a8 100644
+--- a/scripts/unixnu/kernel.py
++++ b/scripts/unixnu/kernel.py
+@@ -117,13 +117,22 @@ def linux_env(ctx):
+         if not path.exists():
+             raise Error(f'{path} missing; run "sudo scripts/linux/setup-toolchain.py {toolchain}"')
+     fakeroot = ctx.tree / '.cache/fakeroot'
++    # A target older than the deployment version would win over it.
++    version = ctx.board.get('os', {}).get('ios_version', '17.0')
++    extra = ['-mllvm', '-disable-atexit-based-global-dtor-lowering']
++    arch = ctx.profile_roots.get('arch')
++    if arch and arch.name == 'arm64e':
++        # Apple clang signs function pointers by type for an arm64e -mkernel compile; upstream makes it opt-in.
++        extra.append('-fptrauth-function-pointer-type-discrimination')
++        # So are signed block descriptors: Apple's kexts sign theirs, and _Block_copy must authenticate them.
++        extra += ['-Xclang', '-fptrauth-block-descriptor-pointers']
+     return {'PATH': os.pathsep.join([str(clt / 'bin'), str(toolchain / 'bin'), os.environ.get('PATH', '')]),
+             'LC_ALL': 'C', 'CLT_PREFIX': str(clt), 'XCTOOLCHAIN_PREFIX': str(xctoolchain),
+             'XNU_TOOLCHAIN_BIN': f'{clt / "bin"} {xctoolchain / "bin"}',
+-            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': '17.0',
++            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': version,
+             'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
+-            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': 'arm64-apple-ios17.0',
+-            'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',
++            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': f'arm64-apple-ios{version}',
++            'CROSS_EXTRA_FLAGS': ' '.join(extra),
+             'CCC_OVERRIDE_OPTIONS': '# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global'}
+ 
+ 

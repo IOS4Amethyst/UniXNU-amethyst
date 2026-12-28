@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for Homebrew: the build scripts only ask where LLVM/LLD live.
+[ "$1" = --prefix ] && case "$2" in llvm|lld|"") echo /usr/lib/llvm-21; exit 0;; esac
+echo "brew stand-in: unsupported: $*" >&2; exit 1

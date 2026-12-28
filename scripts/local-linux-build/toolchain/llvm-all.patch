@@ -1,0 +1,373 @@
+diff --git a/clang/include/clang/AST/TypeBase.h b/clang/include/clang/AST/TypeBase.h
+index 69aa4cde..e8f14b22 100644
+--- a/clang/include/clang/AST/TypeBase.h
++++ b/clang/include/clang/AST/TypeBase.h
+@@ -288,6 +288,11 @@ public:
+     return (Data & AuthenticatesNullValuesMask) >> AuthenticatesNullValuesShift;
+   }
+ 
++  /// Whether null is signed when stored; false if there is no qualifier.
++  bool signsNullValues() const {
++    return isPresent() && authenticatesNullValues();
++  }
++
+   PointerAuthQualifier withoutKeyNone() const {
+     return hasKeyNone() ? PointerAuthQualifier() : *this;
+   }
+diff --git a/clang/include/clang/Basic/Attr.td b/clang/include/clang/Basic/Attr.td
+index 8c6730e6..406534d2 100644
+--- a/clang/include/clang/Basic/Attr.td
++++ b/clang/include/clang/Basic/Attr.td
+@@ -3836,7 +3836,8 @@ def PointerAuth : TypeAttr {
+   let Spellings = [CustomKeyword<"__ptrauth">];
+   let Args = [IntArgument<"Key">,
+               BoolArgument<"AddressDiscriminated", 1>,
+-              IntArgument<"ExtraDiscriminator", 1>];
++              IntArgument<"ExtraDiscriminator", 1>,
++              StringArgument<"Options", 1>];
+   let Documentation = [PtrAuthDocs];
+ }
+ 
+diff --git a/clang/include/clang/Basic/Builtins.td b/clang/include/clang/Basic/Builtins.td
+index d148cb4b..84f6ae75 100644
+--- a/clang/include/clang/Basic/Builtins.td
++++ b/clang/include/clang/Basic/Builtins.td
+@@ -1219,6 +1219,14 @@ def GetVtablePointer : LangBuiltin<"CXX_LANG"> {
+   let Prototype = "void*(void*)";
+ }
+ 
++// Apple's: the function a constant member function pointer selects for an
++// object, as an opaque function pointer. A virtual one comes from the vtable.
++def LoadMemberFunctionPointer : LangBuiltin<"CXX_LANG"> {
++  let Spellings = ["__builtin_load_member_function_pointer"];
++  let Attributes = [CustomTypeChecking, NoThrow];
++  let Prototype = "void*(...)";
++}
++
+ // GCC exception builtins
+ def EHReturn : Builtin {
+   let Spellings = ["__builtin_eh_return"];
+diff --git a/clang/include/clang/Basic/DiagnosticParseKinds.td b/clang/include/clang/Basic/DiagnosticParseKinds.td
+index 4ca2ed38..79eb8122 100644
+--- a/clang/include/clang/Basic/DiagnosticParseKinds.td
++++ b/clang/include/clang/Basic/DiagnosticParseKinds.td
+@@ -1627,7 +1627,7 @@ def warn_pragma_unroll_cuda_value_in_parens : Warning<
+   InGroup<CudaCompat>;
+ 
+ def err_ptrauth_qualifier_bad_arg_count : Error<
+-  "'__ptrauth' qualifier must take between 1 and 3 arguments">;
++  "'__ptrauth' qualifier must take between 1 and 4 arguments">;
+ 
+ def warn_cuda_attr_lambda_position : Warning<
+   "nvcc does not allow '__%0__' to appear after the parameter list in lambdas">,
+diff --git a/clang/include/clang/Basic/DiagnosticSemaKinds.td b/clang/include/clang/Basic/DiagnosticSemaKinds.td
+index aac9b473..043caf84 100644
+--- a/clang/include/clang/Basic/DiagnosticSemaKinds.td
++++ b/clang/include/clang/Basic/DiagnosticSemaKinds.td
+@@ -1100,6 +1100,11 @@ def err_ptrauth_qualifier_redundant: Error<
+   "type %0 is already '__ptrauth'-qualified">;
+ def err_ptrauth_arg_not_ice : Error<
+   "argument to '__ptrauth' must be an integer constant expression">;
++def err_ptrauth_option_not_string : Error<
++  "options argument to '__ptrauth' must be an ordinary string literal">;
++def err_ptrauth_unknown_option : Error<
++  "unknown '__ptrauth' option '%0'; only 'authenticates-null-values' is "
++  "supported">;
+ def err_ptrauth_address_discrimination_invalid : Error<
+   "invalid address discrimination flag '%0'; '__ptrauth' requires '0' or '1'">;
+ def err_ptrauth_extra_discriminator_invalid : Error<
+@@ -13473,6 +13478,10 @@ def err_get_vtable_pointer_incorrect_type
+     : Error<"__builtin_get_vtable_pointer requires an argument of%select{| "
+             "polymorphic}0 class pointer type"
+             ", but %1 %select{was provided|has no virtual methods}0">;
++def err_load_member_function_pointer_args
++    : Error<"__builtin_load_member_function_pointer requires "
++            "%select{an object of complete class type|a constant, non-null "
++            "member function pointer}0, but %1 was provided">;
+ def err_get_vtable_pointer_requires_complete_type
+     : Error<"__builtin_get_vtable_pointer requires an argument with a complete "
+             "type, but %0 is incomplete">;
+diff --git a/clang/lib/AST/TypePrinter.cpp b/clang/lib/AST/TypePrinter.cpp
+index 80d63434..f0aded14 100644
+--- a/clang/lib/AST/TypePrinter.cpp
++++ b/clang/lib/AST/TypePrinter.cpp
+@@ -2677,7 +2677,10 @@ void PointerAuthQualifier::print(raw_ostream &OS,
+   OS << "__ptrauth(";
+   OS << getKey();
+   OS << "," << unsigned(isAddressDiscriminated()) << ","
+-     << getExtraDiscriminator() << ")";
++     << getExtraDiscriminator();
++  if (authenticatesNullValues())
++    OS << ",\"authenticates-null-values\"";
++  OS << ")";
+ }
+ 
+ std::string Qualifiers::getAsString() const {
+diff --git a/clang/lib/CodeGen/CGBuiltin.cpp b/clang/lib/CodeGen/CGBuiltin.cpp
+index 1e65a6a3..b9e7d14f 100644
+--- a/clang/lib/CodeGen/CGBuiltin.cpp
++++ b/clang/lib/CodeGen/CGBuiltin.cpp
+@@ -6184,6 +6184,35 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
+     return RValue::get(VTablePointer);
+   }
+ 
++  case Builtin::BI__builtin_load_member_function_pointer: {
++    Expr::EvalResult Member;
++    [[maybe_unused]] bool Constant =
++        E->getArg(1)->EvaluateAsRValue(Member, getContext());
++    assert(Constant && Member.Val.isMemberPointer());
++    const auto *MD = cast<CXXMethodDecl>(Member.Val.getMemberPointerDecl());
++    Address Object = EmitLValue(E->getArg(0)).getAddress();
++    llvm::Type *FnTy = CGM.getTypes().GetFunctionType(
++        CGM.getTypes().arrangeCXXMethodDeclaration(MD));
++    CGCallee Callee =
++        MD->isVirtual()
++            ? CGM.getCXXABI().getVirtualFunctionPointer(
++                  *this, GlobalDecl(MD), Object, FnTy, E->getExprLoc())
++            : CGCallee::forDirect(
++                  CGM.getRawFunctionPointer(GlobalDecl(MD), FnTy));
++    // The result is an opaque function pointer: re-sign it the way a function
++    // pointer converted to void * is.
++    CGPointerAuthInfo Opaque;
++    if (CGM.getCodeGenOpts().PointerAuth.FunctionPointers)
++      Opaque = CGM.getFunctionPointerAuthInfo(getContext().VoidPtrTy);
++    llvm::Value *Result = emitPointerAuthResign(
++        Callee.getFunctionPointer(), getContext().VoidPtrTy,
++        Callee.getPointerAuthInfo(), Opaque, /*IsKnownNonNull=*/true);
++    // Never null: callers' "?:" fallback for a null result is dead code.
++    if (CGM.getCodeGenOpts().OptimizationLevel > 0)
++      Builder.CreateAssumption(Builder.CreateIsNotNull(Result));
++    return RValue::get(Result);
++  }
++
+   case Builtin::BI__exception_code:
+   case Builtin::BI_exception_code:
+     return RValue::get(EmitSEHExceptionCode());
+diff --git a/clang/lib/CodeGen/CGExprAgg.cpp b/clang/lib/CodeGen/CGExprAgg.cpp
+index f18978c7..bfb593dd 100644
+--- a/clang/lib/CodeGen/CGExprAgg.cpp
++++ b/clang/lib/CodeGen/CGExprAgg.cpp
+@@ -1736,7 +1736,9 @@ void AggExprEmitter::EmitInitializationToLValue(Expr *E, LValue LV) {
+   QualType type = LV.getType();
+   // FIXME: Ignore result?
+   // FIXME: Are initializers affected by volatile?
+-  if (Dest.isZeroed() && isSimpleZero(E, CGF)) {
++  const bool SignsNull =
++      LV.getQuals().getPointerAuth().signsNullValues();
++  if (Dest.isZeroed() && !SignsNull && isSimpleZero(E, CGF)) {
+     // Storing "i32 0" to a zero'd memory location is a noop.
+     return;
+   } else if (isa<ImplicitValueInitExpr>(E) || isa<CXXScalarValueInitExpr>(E)) {
+@@ -1755,6 +1757,13 @@ void AggExprEmitter::EmitInitializationToLValue(Expr *E, LValue LV) {
+ void AggExprEmitter::EmitNullInitializationToLValue(LValue lv) {
+   QualType type = lv.getType();
+ 
++  // A null that is authenticated on load has to be signed when stored.
++  if (lv.getQuals().getPointerAuth().signsNullValues()) {
++    CGF.EmitStoreThroughLValue(RValue::get(CGF.CGM.EmitNullConstant(type)), lv,
++                               /*isInit=*/true);
++    return;
++  }
++
+   // If the destination slot is already zeroed out before the aggregate is
+   // copied into it, we don't have to emit any zeros here.
+   if (Dest.isZeroed() && CGF.getTypes().isZeroInitializable(type))
+diff --git a/clang/lib/CodeGen/CGExprConstant.cpp b/clang/lib/CodeGen/CGExprConstant.cpp
+index 48e80910..dd529626 100644
+--- a/clang/lib/CodeGen/CGExprConstant.cpp
++++ b/clang/lib/CodeGen/CGExprConstant.cpp
+@@ -1310,6 +1310,8 @@ public:
+         return CGM.GetAddrOfConstantStringFromLiteral(S).getPointer();
+       return nullptr;
+     case CK_NullToPointer:
++      if (destType.getPointerAuth().signsNullValues())
++        return nullptr;
+       if (Visit(subExpr, destType))
+         return CGM.EmitNullConstant(destType);
+       return nullptr;
+@@ -1530,6 +1532,8 @@ public:
+ 
+   llvm::Constant *VisitImplicitValueInitExpr(const ImplicitValueInitExpr *E,
+                                              QualType T) {
++    if (T.getPointerAuth().signsNullValues())
++      return nullptr;
+     return CGM.EmitNullConstant(T);
+   }
+ 
+@@ -2221,6 +2225,9 @@ llvm::Constant *ConstantLValueEmitter::tryEmit() {
+   // If there's no base at all, this is a null or absolute pointer,
+   // possibly cast back to an integer type.
+   if (!base) {
++    // Null has to be signed too, which only code can do.
++    if (DestType.getPointerAuth().signsNullValues())
++      return nullptr;
+     return tryEmitAbsolute(destTy);
+   }
+ 
+diff --git a/clang/lib/CodeGen/CGPointerAuth.cpp b/clang/lib/CodeGen/CGPointerAuth.cpp
+index 438d08b5..cc27e9d8 100644
+--- a/clang/lib/CodeGen/CGPointerAuth.cpp
++++ b/clang/lib/CodeGen/CGPointerAuth.cpp
+@@ -362,6 +362,20 @@ llvm::Value *CodeGenFunction::emitPointerAuthResign(
+   if (!CurAuthInfo && !NewAuthInfo)
+     return Value;
+ 
++  // A schema that authenticates null values also signs them, so null must not
++  // bypass the operation.
++  const bool CurSignsNull = CurAuthInfo && CurAuthInfo.authenticatesNullValues();
++  const bool NewSignsNull = NewAuthInfo && NewAuthInfo.authenticatesNullValues();
++  if (CurAuthInfo && NewAuthInfo && CurSignsNull != NewSignsNull) {
++    // Null is a plain zero in only one of the two schemas. Go through the
++    // unsigned value so each side applies its own rule.
++    Value = emitPointerAuthResign(Value, Type, CurAuthInfo, CGPointerAuthInfo(),
++                                  IsKnownNonNull);
++    return emitPointerAuthResign(Value, Type, CGPointerAuthInfo(), NewAuthInfo,
++                                 IsKnownNonNull);
++  }
++  const bool SignsNull = CurSignsNull || NewSignsNull;
++
+   llvm::Value *Null = nullptr;
+   // If the value is obviously null, we're done.
+   if (auto *PointerValue = dyn_cast<llvm::PointerType>(Value->getType())) {
+@@ -370,7 +384,7 @@ llvm::Value *CodeGenFunction::emitPointerAuthResign(
+     assert(Value->getType()->isIntegerTy());
+     Null = llvm::ConstantInt::get(IntPtrTy, 0);
+   }
+-  if (Value == Null)
++  if (Value == Null && !SignsNull)
+     return Value;
+ 
+   // If both schemas sign the same way, we're done.
+@@ -390,7 +404,8 @@ llvm::Value *CodeGenFunction::emitPointerAuthResign(
+ 
+   // Null pointers have to be mapped to null, and the ptrauth_resign
+   // intrinsic doesn't do that.
+-  if (!IsKnownNonNull && !llvm::isKnownNonZero(Value, CGM.getDataLayout())) {
++  if (!SignsNull && !IsKnownNonNull &&
++      !llvm::isKnownNonZero(Value, CGM.getDataLayout())) {
+     ContBB = createBasicBlock("resign.cont");
+     ResignBB = createBasicBlock("resign.nonnull");
+ 
+diff --git a/clang/lib/Parse/ParseDecl.cpp b/clang/lib/Parse/ParseDecl.cpp
+index 1d3789a1..0eed50d0 100644
+--- a/clang/lib/Parse/ParseDecl.cpp
++++ b/clang/lib/Parse/ParseDecl.cpp
+@@ -3200,7 +3200,7 @@ void Parser::ParsePtrauthQualifier(ParsedAttributes &Attrs) {
+   T.consumeClose();
+   SourceLocation EndLoc = T.getCloseLocation();
+ 
+-  if (ArgExprs.empty() || ArgExprs.size() > 3) {
++  if (ArgExprs.empty() || ArgExprs.size() > 4) {
+     Diag(KwLoc, diag::err_ptrauth_qualifier_bad_arg_count);
+     return;
+   }
+diff --git a/clang/lib/Sema/SemaChecking.cpp b/clang/lib/Sema/SemaChecking.cpp
+index 25996ddb..c9fc80bc 100644
+--- a/clang/lib/Sema/SemaChecking.cpp
++++ b/clang/lib/Sema/SemaChecking.cpp
+@@ -2095,6 +2095,40 @@ static ExprResult GetVTablePointer(Sema &S, CallExpr *Call) {
+   return Call;
+ }
+ 
++static ExprResult LoadMemberFunctionPointer(Sema &S, CallExpr *Call) {
++  if (S.checkArgCount(Call, 2))
++    return ExprError();
++  ExprResult Object = S.CheckPlaceholderExpr(Call->getArg(0));
++  if (Object.isInvalid())
++    return ExprError();
++  Call->setArg(0, Object.get());
++  QualType ObjectType = Object.get()->getType();
++  if (!Object.get()->isGLValue() || !ObjectType->isRecordType() ||
++      !S.isCompleteType(Object.get()->getBeginLoc(), ObjectType)) {
++    S.Diag(Object.get()->getBeginLoc(),
++           diag::err_load_member_function_pointer_args)
++        << 0 << ObjectType;
++    return ExprError();
++  }
++
++  ExprResult Member = S.DefaultLvalueConversion(Call->getArg(1));
++  if (Member.isInvalid())
++    return ExprError();
++  Call->setArg(1, Member.get());
++  Expr::EvalResult Value;
++  if (!Member.get()->getType()->isMemberFunctionPointerType() ||
++      (!Member.get()->isValueDependent() &&
++       (!Member.get()->EvaluateAsRValue(Value, S.Context) ||
++        !Value.Val.isMemberPointer() || !Value.Val.getMemberPointerDecl()))) {
++    S.Diag(Member.get()->getBeginLoc(),
++           diag::err_load_member_function_pointer_args)
++        << 1 << Member.get()->getType();
++    return ExprError();
++  }
++  Call->setType(S.Context.VoidPtrTy);
++  return Call;
++}
++
+ static ExprResult BuiltinLaunder(Sema &S, CallExpr *TheCall) {
+   if (S.checkArgCount(TheCall, 1))
+     return ExprError();
+@@ -3664,6 +3698,8 @@ Sema::CheckBuiltinFunctionCall(FunctionDecl *FDecl, unsigned BuiltinID,
+   case Builtin::BI__builtin_ptrauth_string_discriminator:
+     return PointerAuthStringDiscriminator(*this, TheCall);
+ 
++  case Builtin::BI__builtin_load_member_function_pointer:
++    return LoadMemberFunctionPointer(*this, TheCall);
+   case Builtin::BI__builtin_get_vtable_pointer:
+     return GetVTablePointer(*this, TheCall);
+ 
+diff --git a/clang/lib/Sema/SemaType.cpp b/clang/lib/Sema/SemaType.cpp
+index 9de4f12a..969e1a99 100644
+--- a/clang/lib/Sema/SemaType.cpp
++++ b/clang/lib/Sema/SemaType.cpp
+@@ -8659,8 +8659,8 @@ static void HandleNeonVectorTypeAttr(QualType &CurType, const ParsedAttr &Attr,
+ static void HandlePtrAuthQualifier(ASTContext &Ctx, QualType &T,
+                                    const ParsedAttr &Attr, Sema &S) {
+ 
+-  assert((Attr.getNumArgs() > 0 && Attr.getNumArgs() <= 3) &&
+-         "__ptrauth qualifier takes between 1 and 3 arguments");
++  assert((Attr.getNumArgs() > 0 && Attr.getNumArgs() <= 4) &&
++         "__ptrauth qualifier takes between 1 and 4 arguments");
+   Expr *KeyArg = Attr.getArgAsExpr(0);
+   Expr *IsAddressDiscriminatedArg =
+       Attr.getNumArgs() >= 2 ? Attr.getArgAsExpr(1) : nullptr;
+@@ -8682,6 +8682,31 @@ static void HandlePtrAuthQualifier(ASTContext &Ctx, QualType &T,
+   IsInvalid |= !S.checkPointerAuthDiscriminatorArg(
+       ExtraDiscriminatorArg, PointerAuthDiscArgKind::Extra, ExtraDiscriminator);
+ 
++  // The optional fourth argument is a comma-separated list of options.
++  bool AuthenticatesNullValues = false;
++  if (Attr.getNumArgs() >= 4) {
++    Expr *OptionsArg = Attr.getArgAsExpr(3);
++    const auto *Options = dyn_cast<StringLiteral>(OptionsArg->IgnoreParens());
++    if (!Options || !Options->isOrdinary()) {
++      S.Diag(OptionsArg->getExprLoc(), diag::err_ptrauth_option_not_string)
++          << OptionsArg->getSourceRange();
++      IsInvalid = true;
++    } else {
++      SmallVector<StringRef, 2> Names;
++      Options->getString().split(Names, ',');
++      for (StringRef Name : Names) {
++        Name = Name.trim();
++        if (Name == "authenticates-null-values") {
++          AuthenticatesNullValues = true;
++        } else {
++          S.Diag(OptionsArg->getExprLoc(), diag::err_ptrauth_unknown_option)
++              << Name << OptionsArg->getSourceRange();
++          IsInvalid = true;
++        }
++      }
++    }
++  }
++
+   if (IsInvalid) {
+     Attr.setInvalid();
+     return;
+@@ -8710,7 +8735,7 @@ static void HandlePtrAuthQualifier(ASTContext &Ctx, QualType &T,
+   PointerAuthQualifier Qual = PointerAuthQualifier::Create(
+       Key, IsAddressDiscriminated, ExtraDiscriminator,
+       PointerAuthenticationMode::SignAndAuth, /*IsIsaPointer=*/false,
+-      /*AuthenticatesNullValues=*/false);
++      AuthenticatesNullValues);
+   T = S.Context.getPointerAuthType(T, Qual);
+ }
+ 

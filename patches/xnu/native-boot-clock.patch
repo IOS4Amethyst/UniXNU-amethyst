@@ -6,8 +6,8 @@ amethyst: the board's clock answers when no platform clock does, so a boot does 
  	PESetUTCTimeOfDay(secs, 0);
  }
  
-+extern uint64_t amethyst_clock_now(void) __attribute__((weak_import));
-+extern void amethyst_clock_set(uint64_t utc) __attribute__((weak_import));
++extern uint64_t native_clock_now(void) __attribute__((weak_import));
++extern void native_clock_set(uint64_t utc) __attribute__((weak_import));
 +
  void
  PEGetUTCTimeOfDay(clock_sec_t * secs, clock_usec_t * usecs)
@@ -17,8 +17,8 @@ amethyst: the board's clock answers when no platform clock does, so a boot does 
  		gIOPlatform->getUTCTimeOfDay(secs, &nsecs);
  	}
 +	/* amethyst: no platform clock here answers, so the board's does (package/AmethystClock.cpp). */
-+	if (!*secs && &amethyst_clock_now) {
-+		*secs = (clock_sec_t)amethyst_clock_now();
++	if (!*secs && &native_clock_now) {
++		*secs = (clock_sec_t)native_clock_now();
 +	}
  
  	assert(nsecs < NSEC_PER_SEC);
@@ -27,8 +27,8 @@ amethyst: the board's clock answers when no platform clock does, so a boot does 
  	if (gIOPlatform) {
  		gIOPlatform->setUTCTimeOfDay(secs, usecs * NSEC_PER_USEC);
  	}
-+	if (&amethyst_clock_set) {
-+		amethyst_clock_set((uint64_t)secs);
++	if (&native_clock_set) {
++		native_clock_set((uint64_t)secs);
 +	}
  }
  

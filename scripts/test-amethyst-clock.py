@@ -42,20 +42,20 @@ int main() {
     *(uint32_t *)core = 0x70010000; *(uint32_t *)(core + 4) = 16;
     auto map = [](unsigned i, uint32_t ppid) {*(uint32_t *)(core + 0x2000 + 4 * i) = ppid << 8;}; map(3, 0x062); map(5, 0x061);
     const uint32_t B = 1798450000, R = 40000000;
-    reset(); gBase = 0; gOffset = 0; CHECK(amethyst_clock_now() == 0 && !gReads); amethyst_clock_set(B); CHECK(!gReads && !amethyst_clock_stats[5]);
-    gBase = 5; CHECK(amethyst_clock_now() == 0);
-    reset(); gBase = B; gRtc = R; CHECK(amethyst_clock_now() == B + 7 && amethyst_clock_stats[0] == 1 && amethyst_clock_stats[2] == R);
-    amethyst_clock_set(B + 5000); CHECK(amethyst_clock_stats[4] == B + 5000 - R && amethyst_clock_stats[5] == 1);
-    amethyst_clock_set(100); CHECK(amethyst_clock_stats[5] == 1);                                     // iOS going back to 1970 is not a time
-    reset(); gOffset = B + 5000 - R; gRtc = R + 86400; CHECK(amethyst_clock_now() == B + 5000 + 86400 && amethyst_clock_stats[0] == 2);
-    reset(); gRtc = 10; CHECK(amethyst_clock_now() == B + 7 && amethyst_clock_stats[0] == 1);         // the clock chip lost its power
-    reset(); gRtc = R + 6u * 366 * 86400; CHECK(amethyst_clock_now() == B + 7);                       // too far ahead
-    reset(); gRtc = R; gFault = true; CHECK(amethyst_clock_now() == B + 7 && amethyst_clock_stats[3] == 5); amethyst_clock_set(B + 9); CHECK(!amethyst_clock_stats[5]);
+    reset(); gBase = 0; gOffset = 0; CHECK(native_clock_now() == 0 && !gReads); native_clock_set(B); CHECK(!gReads && !amethyst_clock_stats[5]);
+    gBase = 5; CHECK(native_clock_now() == 0);
+    reset(); gBase = B; gRtc = R; CHECK(native_clock_now() == B + 7 && amethyst_clock_stats[0] == 1 && amethyst_clock_stats[2] == R);
+    native_clock_set(B + 5000); CHECK(amethyst_clock_stats[4] == B + 5000 - R && amethyst_clock_stats[5] == 1);
+    native_clock_set(100); CHECK(amethyst_clock_stats[5] == 1);                                     // iOS going back to 1970 is not a time
+    reset(); gOffset = B + 5000 - R; gRtc = R + 86400; CHECK(native_clock_now() == B + 5000 + 86400 && amethyst_clock_stats[0] == 2);
+    reset(); gRtc = 10; CHECK(native_clock_now() == B + 7 && amethyst_clock_stats[0] == 1);         // the clock chip lost its power
+    reset(); gRtc = R + 6u * 366 * 86400; CHECK(native_clock_now() == B + 7);                       // too far ahead
+    reset(); gRtc = R; gFault = true; CHECK(native_clock_now() == B + 7 && amethyst_clock_stats[3] == 5); native_clock_set(B + 9); CHECK(!amethyst_clock_stats[5]);
     for (uint32_t s : {0x023456ffu, 0x0234fffeu, 0x02fffffdu, 0x02fffffcu}) {                         // the clock ticks between the byte reads
-        reset(); gRtc = s; gStep = 1; gOffset = B; CHECK(amethyst_clock_now() - B - s <= 9);
+        reset(); gRtc = s; gStep = 1; gOffset = B; CHECK(native_clock_now() - B - s <= 9);
     }
-    reset(); map(5, 0x063); CHECK(amethyst_clock_now() == B + 7 && amethyst_clock_stats[3] == 19);    // no such channel
-    reset(); map(5, 0x061); map(9, 0x061); CHECK(amethyst_clock_now() == B + 7 && gChannel < 0);      // two owners
+    reset(); map(5, 0x063); CHECK(native_clock_now() == B + 7 && amethyst_clock_stats[3] == 19);    // no such channel
+    reset(); map(5, 0x061); map(9, 0x061); CHECK(native_clock_now() == B + 7 && gChannel < 0);      // two owners
     printf("clock: PASS (%u register reads, no other register, no write)\n", gReads); return 0;
 }
 '''

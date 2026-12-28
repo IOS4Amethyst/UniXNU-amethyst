@@ -85,7 +85,7 @@ uint32_t uptime() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time()
 }  // namespace
 
 // IOPlatformExpert.cpp asks when the platform has no time of its own. 0: no answer.
-extern "C" uint64_t amethyst_clock_now(void) {
+extern "C" uint64_t native_clock_now(void) {
     uint32_t base = 0, offset = 0, seconds = 0;
     if (!PE_parse_boot_argn("clock-base", &base, sizeof base) || base < 1700000000u) return 0;
     if (!PE_parse_boot_argn("clock-offset", &offset, sizeof offset)) offset = 0;
@@ -104,7 +104,7 @@ extern "C" uint64_t amethyst_clock_now(void) {
     return now;
 }
 // iOS set the time (the network's): the difference goes to the log, for the next image.
-extern "C" void amethyst_clock_set(uint64_t utc) {
+extern "C" void native_clock_set(uint64_t utc) {
     uint32_t base = 0, seconds = 0;
     if (!PE_parse_boot_argn("clock-base", &base, sizeof base) || base < 1700000000u) return;
     if (utc < base || utc > UINT32_MAX || !rtc(&seconds) || seconds >= utc) return;

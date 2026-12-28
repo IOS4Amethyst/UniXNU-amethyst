@@ -13,7 +13,7 @@ constexpr uint32_t kPeriodFrames = 480, kChannels = 2, NATIVE_IOA2_RING_FRAMES =
 @MARKS@
 struct NativeIOA2SharedState {uint32_t speaker_running, speaker_volume; int16_t *speaker_ring;};
 struct {bool guardOff, tone, wrote; uint32_t toneAtten, toneAt, atten, mode, lag, unwritten; uint64_t first, base; NativeIOA2SharedState *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
-int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[10];
+int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[35];
 uint32_t native_ioa2_volume_q15(uint32_t) {return 32768;} uint32_t guard_gain(uint32_t q, uint32_t) {return q;} void limiter_run(int *, int16_t *, uint32_t) {}
 uint64_t nowMs() {return 1234;}
 @FILL@

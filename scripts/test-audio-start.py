@@ -20,7 +20,7 @@ struct Shared {uint32_t speaker_running, speaker_volume, output_epoch; uint64_t 
 using NativeIOA2SharedStateT = Shared;
 #define NativeIOA2SharedState NativeIOA2SharedStateT
 struct {bool guardOff, tone, wrote; uint32_t toneAtten, toneAt, atten, mode, lag, unwritten, epoch, inFlight; uint64_t first, base, next, done; Shared *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
-int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[10]; uint64_t gNow;   // ticks, 19.2 MHz
+int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[35]; uint64_t gNow;   // ticks, 19.2 MHz
 uint32_t guard_gain(uint32_t q, uint32_t) {return q;} void limiter_run(int *, int16_t *, uint32_t) {}
 uint64_t nowMs() {return gNow / 19200;} uint64_t mach_absolute_time() {return gNow;}
 void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {*ns = t * 10000 / 192;}

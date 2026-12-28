@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOUCH = ROOT / 'package/touch'
 CHECKS = (ROOT / 'scripts/log/check-goodix-diff.c', ROOT / 'scripts/touch-typing-check.c', ROOT / 'scripts/touch-pinch-check.c',
-          ROOT / 'scripts/touch-typing-sim.c')
+          ROOT / 'scripts/touch-typing-sim.c', ROOT / 'scripts/touch-pace-check.c')
 
 
 def main() -> int:

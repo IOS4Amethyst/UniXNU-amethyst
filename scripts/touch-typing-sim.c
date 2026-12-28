@@ -44,7 +44,7 @@ static void frame(double fps) {
             grid[2 * i] = (uint8_t)v; grid[2 * i + 1] = (uint8_t)(v >> 8);
         }
     }
-    s.frameUs = (uint32_t)(period * 1000);
+    s.frameUs = (uint32_t)(period * 1000); goodix_diff_pace(&s);
     goodix_diff_frame(&s, grid);
     goodix_contacts_report(&contacts, &s, &report);
     memset(field, 0, sizeof field);

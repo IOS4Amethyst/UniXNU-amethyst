@@ -86,6 +86,7 @@ enum {
 // Tunables (goodix_diff_reset sets the defaults; AmethystTouchEvents.cpp reads boot arguments over them).
 struct GoodixDiffTuning {
     unsigned hold;          // frames at or below -GoodixDiffPress that start a press (GoodixDiffHold)
+    unsigned lifted;        // a finger that lifts after this many such frames, at rest and off the rim, was a tap (0: no; goodix_diff_pace)
     unsigned release;       // weak frames that end a moving press (GoodixDiffReleaseFrames)
     unsigned tapRelease;    // weak frames that end a press still inside its slop (GoodixDiffTapReleaseFrames)
     unsigned rollover;      // 1: a second finger on a tap ends the tap and starts its own press (typing with two thumbs)
@@ -130,6 +131,7 @@ struct GoodixDiffState {
     unsigned frameUs;                           // set by the caller before each frame: time since the last one, 0 = not known
     int vr, vc;                                 // the first contact's movement in the last frame, 1/16 node
     int downRow16, downCol16, roaming;          // where the first contact came down; it has gone GoodixDiffRoam from there
+    struct GoodixDiffPress landing;             // that finger in the last frame
     int candidateRow16, candidateCol16;         // where the finger that is about to become a press was in the last frame
     unsigned rival;                             // the other finger's node while one contact's centroid is taken (nodes: none)
     unsigned stillUs, stillRow16, stillCol16;   // how long the first contact has stayed within a node of this spot
@@ -473,6 +475,15 @@ static inline void goodix_diff_second_frame(struct GoodixDiffState *s, const uin
 }
 
 // Returns 1 when this frame started a new press.
+// The frame counts above in time. Frames come every 6 ms, or every 12-13 ms while the poller is slow (nothing touched for a while): kaud115's
+// recording has 2 of 244 typed keys that were down for only 3 slow frames and started no press. A finger that lifts after two slow frames
+// counts too (tune.lifted). A lift needs about the same time either way, so that a swipe is not cut by a short dip. Call before each
+// frame, with frameUs set.
+enum { GoodixDiffSlowUs = 9000 };
+static inline void goodix_diff_pace(struct GoodixDiffState *s) {
+    const int fast = s->frameUs && s->frameUs < GoodixDiffSlowUs;
+    s->tune.lifted = fast ? 0 : 2; s->tune.release = fast ? 5 : 3; s->tune.tapRelease = fast ? 3 : 2;
+}
 static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *grid) {
     if (!s->nodes || !grid) return 0;
     ++s->frames;
@@ -594,6 +605,7 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
         s->current.index = (uint16_t)at; s->current.value = (int16_t)low;
         goodix_diff_centroid(s, grid, at, &s->current);
     } else if (!s->pressed) {
+        const unsigned seen = s->candidate;
         s->candidate = !noisy && low <= -GoodixDiffPress ? s->candidate + 1 : 0;
         s->rival = s->nodes;
         if (s->candidate) {                                 // a swipe lands moving: its speed is known when the press starts
@@ -603,6 +615,7 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
             if (s->vr > GoodixDiffFollow * 16 || -s->vr > GoodixDiffFollow * 16 || s->vc > GoodixDiffFollow * 16 || -s->vc > GoodixDiffFollow * 16)
                 s->vr = s->vc = 0;                          // another finger
             s->candidateRow16 = here.row16; s->candidateCol16 = here.col16;
+            here.index = (uint16_t)at; here.value = (int16_t)low; s->landing = here;
         }
         const int lightRow = (int)(at / s->cols), lightCol = (int)(at % s->cols);
         const int32_t lightDepth = (int32_t)(s->lightFrames ? s->tune.light * 3 / 4 : s->tune.light);   // once begun, it may waver
@@ -613,7 +626,17 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
         else { s->lightUs = s->lightFrames++ ? s->lightUs + s->frameUs : 0; s->lightAt = at; }
         const int lasted = light && inside && deep <= GoodixDiffLightNodes && s->lightFrames >= GoodixDiffHold && s->frameUs &&
                            s->lightUs >= GoodixDiffLightUs;
-        if (s->candidate >= s->tune.hold || lasted) {
+        // A key can be up again after two slow frames. That is known only once it lifts: a finger still down after two may be the start of
+        // a swipe, whose speed needs a third. On the rim two frames can be noise (gpu15 and gpu16 recorded one each, -793 and -638 deep).
+        const int lr = (int)(s->landing.index / s->cols), lc = (int)(s->landing.index % s->cols);
+        const int lifted = s->tune.lifted && seen >= s->tune.lifted && !s->candidate && !noisy && !lasted &&
+                           lr > 0 && lr < (int)s->rows - 1 && lc > 1 && lc < (int)s->cols - 2 &&
+                           s->vr < 8 && -s->vr < 8 && s->vc < 8 && -s->vc < 8;
+        if (lifted) {
+            s->pressed = 1; started = 1; s->serial = ++s->presses; s->lightFrames = 0; s->moving = 0; s->roaming = 0;
+            s->current = s->live = s->report = s->landing; s->weak = 1;     // this frame no longer has it
+            s->downRow16 = s->landing.row16; s->downCol16 = s->landing.col16;
+        } else if (s->candidate >= s->tune.hold || lasted) {
             s->lights += s->candidate < s->tune.hold; s->lightFrames = 0;
             s->pressed = 1; started = 1; s->serial = ++s->presses; s->candidate = 0;
             s->current.index = (uint16_t)at; s->current.value = (int16_t)low;

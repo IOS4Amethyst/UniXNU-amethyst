@@ -213,7 +213,7 @@ extern volatile uint64_t native_audio_pa __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_ioa2[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_diag[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_safe[16] __attribute__((weak_import));
-extern volatile int32_t amethyst_audio_gaps[10] __attribute__((weak_import));
+extern volatile int32_t amethyst_audio_gaps[35] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_diag[13] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
@@ -1861,6 +1861,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                amethyst_audio_gaps[1], amethyst_audio_gaps[2], amethyst_audio_gaps[3], amethyst_audio_gaps[4], amethyst_audio_gaps[5],
                amethyst_audio_gaps[6], amethyst_audio_gaps[7], amethyst_audio_gaps[8], amethyst_audio_gaps[9]);
       at = put(out, at, cap, row, sizeof row);
+      if (amethyst_audio_gaps[10]) {   // since the last start: frame of iOS's time : frames missing
+        int n = snprintf(row, sizeof row, "[audio-starts] n=%d", amethyst_audio_gaps[10]);
+        for (int i = 0; i < 12 && i < amethyst_audio_gaps[10] && n > 0 && n < (int)sizeof row - 26; ++i)
+          n += snprintf(row + n, sizeof row - (size_t)n, " %d:%d", amethyst_audio_gaps[11 + 2 * i], amethyst_audio_gaps[12 + 2 * i]);
+        at = put(out, at, cap, row, sizeof row);
+      }
     }
     // Speaker path errors (AmethystAudioProbe.cpp): the first DSP command that failed (opcode, status; -60 no answer), error results
     // from the DSP (count, last opcode, last status), the subgraph whose prepare or start failed first (4005 the TDM device, 4001 the stream), the port rate, FS preset loads (bits).

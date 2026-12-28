@@ -56,6 +56,7 @@ struct FrameStats {
     int16_t floor;unsigned floorIndex;            // smallest
 } fstats;
 GoodixDiffState diff;
+bool paced=true;   // goodix_diff_pace sets the frame counts, unless a boot argument did
 GoodixContacts contacts;
 // The press row shows where the last six presses were, which on a keyboard is what was typed: only with amethyst-touch-log-presses=1.
 // Otherwise the same row has counts of the contacts (GoodixContacts.h) and of late frames.
@@ -213,8 +214,8 @@ void worker(void *,wait_result_t) {
 void framePublish() {
     const GoodixDiffState &d=diff;
     amethyst_touch_row_set(46,
-        "AmethystTouch: fr rd=%u/%u act=%u pr=%u st=%u iso=%u ext=%d@%u now=%d@%u nz=%u/%u/%u ex=%d/%u/%u\n",
-        fstats.reads,fstats.readErrors,d.active,d.presses,d.stuck,d.isolated,d.extreme,d.extremeIndex,d.peak,d.peakIndex,
+        "AmethystTouch: fr rd=%u/%u/%u act=%u pr=%u st=%u iso=%u ext=%d@%u now=%d@%u nz=%u/%u/%u ex=%d/%u/%u\n",
+        fstats.reads,fstats.readErrors,fstats.notReady,d.active,d.presses,d.stuck,d.isolated,d.extreme,d.extremeIndex,d.peak,d.peakIndex,
         d.noisy,d.toodeep,d.relearn,exportStatus,exportGeneration,ringCount);
     if(!logPresses) {
         // tap: contacts that stayed put, by length (<40, <60, <100, <200 ms, longer). jump: a contact at rest moved 1.5 nodes in one
@@ -286,16 +287,25 @@ void frameWorker(void *,wait_result_t) {
     unsigned spin=0;
     if(!PE_parse_boot_argn("amethyst-touch-spin",&spin,sizeof spin) || spin!=1)engine->sleep_us=wireSleep;
     framePublish();
-    uint64_t lastFrameUs=0;
+    uint64_t lastFrameUs=0,touchedUs=0;
+    bool awake=false;   // something touched the panel in the last 5 s: every frame counts; otherwise about every second one will do
     for(;;) {
         ++fstats.polls;
         if(irqLevel()) {
             if(!(fstats.polls&255))framePublish();
-            IOSleep(4);
+            IOSleep(awake?1:4);
             continue;
         }
         ++fstats.lows;
-        int rc=amethyst_goodix_read(engine,frameBlock,frame,frameBytes,ftx,frx,sizeof ftx);
+        // The line is still low for a while after a frame was cleared. Reading the whole frame block to find that out took 3 ms, and with
+        // the 4 ms sleep after it every second frame was lost (kaud115: 160 reads and 85 frames a second). So its first byte comes first.
+        int rc=amethyst_goodix_read(engine,frameBlock,frame,1,ftx,frx,sizeof ftx);
+        if(!rc && !(frame[0]&0x80)) {
+            ++fstats.notReady;
+            IOSleep(awake?1:4);
+            continue;
+        }
+        if(!rc)rc=amethyst_goodix_read(engine,frameBlock,frame,frameBytes,ftx,frx,sizeof ftx);
         if(rc) {
             ++fstats.readErrors;
             if(!(fstats.readErrors&63))framePublish();
@@ -318,7 +328,10 @@ void frameWorker(void *,wait_result_t) {
             lastFrameUs=at;
             diff.frameUs=gap>1000000?1000000:(uint32_t)gap;
             if(diff.pressed && gap>15000){++lateFrames;if(gap>longestGapUs)longestGapUs=diff.frameUs;}
+            if(paced)goodix_diff_pace(&diff);
             press=goodix_diff_frame(&diff,frame+goodix_berlin_frame_grid_offset(&layout));
+            if(diff.pressed || diff.candidate || diff.lightFrames)touchedUs=at;
+            awake=touchedUs && at-touchedUs<5000000;
             if(hidEnabled)hidPublish();
             if(recordPressS && !recordUntilMs && diff.presses)recordUntilMs=nowMs()+(uint64_t)recordPressS*1000;
             // gpu11: the power press that wakes the screen came before any touch and froze an idle ring. Button presses
@@ -344,7 +357,7 @@ void frameWorker(void *,wait_result_t) {
         if(press || !(fstats.reads&15))framePublish();
         const uint64_t ms=nowMs();
         if(ms-lastExportMs>=kExportEvery && sequence!=exported && ((!recordButton && !recordNoise) || recordUntilMs)){lastExportMs=ms;ringExport(ms);framePublish();}
-        IOSleep(2);
+        IOSleep(awake?1:4);
     }
 }
 
@@ -395,9 +408,9 @@ extern "C" int amethyst_touch_events_start(struct geni_spi *spi,unsigned mode,co
     {
         unsigned v=0;
         diff.tune.rollover=2;
-        if(PE_parse_boot_argn("amethyst-touch-hold",&v,sizeof v) && v>=1 && v<=8)diff.tune.hold=v;
-        if(PE_parse_boot_argn("amethyst-touch-release",&v,sizeof v) && v>=1 && v<=8)diff.tune.release=v;
-        if(PE_parse_boot_argn("amethyst-touch-tap-release",&v,sizeof v) && v>=1 && v<=8)diff.tune.tapRelease=v;
+        if(PE_parse_boot_argn("amethyst-touch-hold",&v,sizeof v) && v>=1 && v<=8){diff.tune.hold=v;paced=false;}
+        if(PE_parse_boot_argn("amethyst-touch-release",&v,sizeof v) && v>=1 && v<=8){diff.tune.release=v;paced=false;}
+        if(PE_parse_boot_argn("amethyst-touch-tap-release",&v,sizeof v) && v>=1 && v<=8){diff.tune.tapRelease=v;paced=false;}
         if(PE_parse_boot_argn("amethyst-touch-rollover",&v,sizeof v) && v<=2)diff.tune.rollover=v;
         // amethyst-touch-light=N: depth of a light tap (GoodixDiffLight); 0: light taps are ignored, as before.
         if(PE_parse_boot_argn("amethyst-touch-light",&v,sizeof v) && (!v || (v>=350 && v<=600)))diff.tune.light=v;

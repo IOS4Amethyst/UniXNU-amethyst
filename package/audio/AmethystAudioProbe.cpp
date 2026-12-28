@@ -108,8 +108,8 @@ extern "C" {volatile int32_t amethyst_audio_safe[16];}
 // [audio-gaps] row, playback only: [0] gaps in what iOS wrote (frames not written when their period was sent, between written ones), [1] their
 // frames, [2] uptime of the last one in ms, [3] the least and [4] the present lead of iOS's writes over the period read (frames), [5..7] returned
 // periods more than 12, 20 and 30 ms after the one before (30: the DSP had nothing left to play), [8] the longest such wait in ms, [9] base of
-// the last start in ms.
-extern "C" {volatile int32_t amethyst_audio_gaps[10];}
+// the last start in ms, [10] gaps since that start, [11..34] the first twelve of them: the frame of iOS's time where each ended, and its length.
+extern "C" {volatile int32_t amethyst_audio_gaps[35];}
 // [mic] and [mic capture] rows (BootLog.c, laid out for sheng's and the 3a's probes): stats [0] stage (10 rails, 20 PRM, 30 codec, 40 graphs,
 // 80 ready; negative: failed), [1] PRM macro | dcodec << 8 | VA clock << 16 | TX clock << 24, [2] rails (2 on), [3] master version, [4] link, [5]
 // slaves, [6]/[7] codec id, [8] part id, [9] SmartMIC0 power state after the last start, [14] codec reads without an answer, [15] ms of the
@@ -806,6 +806,9 @@ void fill(int16_t *dst, uint64_t n) {
             amethyst_audio_gaps[0] = amethyst_audio_gaps[0] + 1;
             amethyst_audio_gaps[1] = amethyst_audio_gaps[1] + (int32_t)gAudio.unwritten;
             amethyst_audio_gaps[2] = (int32_t)nowMs();
+            const int32_t k = amethyst_audio_gaps[10];
+            if (k < 12) {amethyst_audio_gaps[11 + 2 * k] = (int32_t)t; amethyst_audio_gaps[12 + 2 * k] = (int32_t)gAudio.unwritten;}
+            amethyst_audio_gaps[10] = k + 1;
         }
         gAudio.wrote = true; gAudio.unwritten = 0;
         for (uint32_t c = 0; c < kChannels; ++c) {
@@ -871,6 +874,7 @@ void beginRun() {
     if (anchor && now > anchor) absolutetime_to_nanoseconds(now - anchor, &ns);
     gAudio.base = ns / 1000 * 48 / 1000 + gAudio.inFlight * kPeriodFrames;
     amethyst_audio_gaps[9] = (int32_t)(gAudio.base / 48);
+    amethyst_audio_gaps[10] = 0;
 }
 
 void startOutput() {

@@ -133,9 +133,12 @@ int main(void)
     mic_unmute(&m);
     CHECK(model.tx[path] & 0x10);
     CHECK(mic_off(&m) == MicOk && mic_on(&m) == MicOk && mic_off(&m) == MicOk && !model.bad);
-    /* a restart from off: the codec is found and set up again, silent, and records; refused while on. The snapshot only reads. */
-    CHECK(mic_restart(&m) == MicOk && m.ready && !m.on && model.broadcast == 2 && *paged(&model, 0x41000098) == 0);
-    CHECK(mic_on(&m) == MicOk && mic_restart(&m) == MicErrBus);
+    /* another decimator and input, only while off; the old ones stay off. The snapshot only reads. */
+    CHECK(mic_select(&m, 1, 1) == MicOk && mic_on(&m) == MicOk && mic_select(&m, 3, 1) == MicErrBus);
+    CHECK(model.tx[(0x400 + 0x80) / 4] == 0x34 && model.tx[(0x100 + 8) / 4] == 1 && !(model.tx[path] & 0x20) && !model.tx[mux]);
+    mic_input(&m, 5);
+    CHECK(model.tx[(0x100 + 8) / 4] == 5 && mic_off(&m) == MicOk && !(model.tx[(0x400 + 0x80) / 4] & 0x20));
+    CHECK(mic_select(&m, 8, 1) == MicErrBus && mic_select(&m, 3, 0) == MicErrBus && mic_select(&m, 3, 1) == MicOk && mic_on(&m) == MicOk);
     mic_unmute(&m);
     {
         uint32_t regs[16];

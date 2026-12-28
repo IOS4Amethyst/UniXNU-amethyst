@@ -38,8 +38,8 @@
 #define PS_ON 0x00u
 #define PS_OFF 0x03u            /* SDCA power state 3 */
 
-#define TX_MUX (0x100u + 8u * MIC_DECIMATOR)        /* LPASS_CDC_TX_INP_MUX_ADC_MUXn_CFG0 */
-#define TX_PATH (0x400u + 0x80u * MIC_DECIMATOR)    /* LPASS_CDC_TXn_TX_PATH_CTL; +4 CFG0, +0xc VOL_CTL (lpass-cdc-registers.h:61-64) */
+#define TX_MUX (0x100u + 8u * m->dec)        /* LPASS_CDC_TX_INP_MUX_ADC_MUXn_CFG0 */
+#define TX_PATH (0x400u + 0x80u * m->dec)    /* LPASS_CDC_TXn_TX_PATH_CTL; +4 CFG0, +0xc VOL_CTL (lpass-cdc-registers.h:61-64) */
 #define PATH_RATE 0x0fu
 #define PATH_MUTE 0x10u
 #define PATH_CLOCK 0x20u
@@ -242,6 +242,8 @@ static int ports(Mic *m)
 int mic_init(Mic *m)
 {
     m->ready = m->on = 0;
+    m->dec = MIC_DECIMATOR;
+    m->input = 1;
     m->act_ps = 0xff;
     pins_and_macros(m);
     int rc = master(m);
@@ -251,16 +253,9 @@ int mic_init(Mic *m)
     return rc;
 }
 
-int mic_restart(Mic *m)
-{
-    if (m->on) return MicErrBus;
-    mic_reset(m);
-    return mic_init(m);
-}
-
 void mic_snapshot(Mic *m, uint32_t regs[16], uint8_t codec[16])
 {
-    static const struct {uint8_t window; uint32_t offset;} at[16] = {{MicTx, 0x0}, {MicTx, 0x4}, {MicTx, TX_MUX}, {MicTx, TX_PATH}, {MicVa, 0x0},
+    const struct {uint8_t window; uint32_t offset;} at[16] = {{MicTx, 0x0}, {MicTx, 0x4}, {MicTx, TX_MUX}, {MicTx, TX_PATH}, {MicVa, 0x0},
         {MicVa, 0x4}, {MicVa, 0x80}, {MicSwr, 0x4}, {MicSwr, 0x101c}, {MicSwr, 0x1044}, {MicSwr, 0x104c}, {MicSwr, 0x200}, {MicSwr, 0x14},
         {MicSwr, 0x1090}, {MicLpi, 0}, {MicSlew, 0}};
     static const uint16_t plain[8] = {0x60, 0x70, 0x100, 0x104, 0x120, 0x130, 0x132, 0x134};
@@ -289,13 +284,26 @@ int mic_on(Mic *m)
     m->act_ps = act;
     if (!ok || act) {(void)mic_off(m); return ok ? MicErrPower : MicErrBus;}
     /* decimator: SWR_MIC0, 48 kHz, 150 Hz high-pass, the stock gain, muted */
-    set(m, MicTx, TX_MUX, 0x0f, 1);
+    set(m, MicTx, TX_MUX, 0x0f, m->input);
     set(m, MicTx, TX_MUX + 4, 0x03, 1);
     set(m, MicTx, TX_PATH + 4, 3u << 5 | 3u << 1, 2u << 5);
     set(m, MicTx, TX_PATH + 0xc, 0xff, TX_VOLUME);
     set(m, MicTx, TX_PATH, PATH_RATE | PATH_MUTE | PATH_CLOCK, 4 | PATH_MUTE);
     set(m, MicTx, TX_PATH, 0, PATH_CLOCK);
     return MicOk;
+}
+
+int mic_select(Mic *m, unsigned dec, unsigned input)
+{
+    if (m->on || dec > 7 || !input || input > 12) return MicErrBus;
+    m->dec = (uint8_t)dec;
+    m->input = (uint8_t)input;
+    return MicOk;
+}
+
+void mic_input(Mic *m, unsigned input)
+{
+    if (m->on && input && input <= 12) set(m, MicTx, TX_MUX, 0x0f, input);
 }
 
 void mic_unmute(Mic *m)

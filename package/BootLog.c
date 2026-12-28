@@ -202,6 +202,9 @@ extern volatile uint32_t native_mic_regs[16] __attribute__((weak_import));
 extern volatile int32_t native_mic_capture[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_mic_runs[8][4] __attribute__((weak_import));   // AmethystAudioProbe.cpp
 extern volatile uint8_t amethyst_mic_codec[16] __attribute__((weak_import));
+extern volatile int32_t amethyst_mic_tests[6][5] __attribute__((weak_import));
+extern volatile int32_t amethyst_mic_sweep[14] __attribute__((weak_import));
+extern volatile uint32_t amethyst_mic_done[5] __attribute__((weak_import));
 #include "ShengAudioAbi.h"
 extern const ShengAudioDiag *sheng_audio_diag(void) __attribute__((weak_import));
 extern volatile uint64_t native_audio_pa __attribute__((weak_import));
@@ -1954,13 +1957,23 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                native_mic_capture[6], native_mic_capture[7]);
       at = put(out, at, cap, row, sizeof row);
     }
-    if (&amethyst_mic_runs && &native_mic_capture && native_mic_capture[6]) {
+    if (&amethyst_mic_runs && &amethyst_mic_tests && &native_mic_capture) {
       int n = snprintf(row, sizeof row, "[mic runs]");
       for (unsigned i = 0; i < 8 && i < (unsigned)native_mic_capture[6] && n < (int)sizeof row; ++i)
-        n += snprintf(row + n, sizeof row - n, " %d/%d/%d/%d", amethyst_mic_runs[i][0], amethyst_mic_runs[i][1], amethyst_mic_runs[i][2], amethyst_mic_runs[i][3]);
+        n += snprintf(row + n, sizeof row - n, " %d/%d/%d/%d", amethyst_mic_runs[i][1], amethyst_mic_runs[i][2], amethyst_mic_runs[i][3], amethyst_mic_runs[i][0]);
       at = put(out, at, cap, row, sizeof row);
       n = snprintf(row, sizeof row, "[mic codec]");
       for (unsigned i = 0; i < 16 && n < (int)sizeof row; ++i) n += snprintf(row + n, sizeof row - n, " %x", amethyst_mic_codec[i]);
+      at = put(out, at, cap, row, sizeof row);
+      n = snprintf(row, sizeof row, "[mic tests]");
+      for (unsigned i = 0; i < 5 && n < (int)sizeof row; ++i)
+        n += snprintf(row + n, sizeof row - n, " %d/%d/%d/%d/%d", amethyst_mic_tests[i][0], amethyst_mic_tests[i][1], amethyst_mic_tests[i][2], amethyst_mic_tests[i][3], amethyst_mic_tests[i][4]);
+      if (n < (int)sizeof row) snprintf(row + n, sizeof row - n, " kept %d", amethyst_mic_tests[5][0]);
+      at = put(out, at, cap, row, sizeof row);
+      n = snprintf(row, sizeof row, "[mic sweep]");
+      for (unsigned i = 0; i < 13 && n < (int)sizeof row; ++i) n += snprintf(row + n, sizeof row - n, " %d", amethyst_mic_sweep[i]);
+      at = put(out, at, cap, row, sizeof row);
+      snprintf(row, sizeof row, "[mic done] %x:%x offset %x bytes %x handle %x", amethyst_mic_done[0], amethyst_mic_done[1], amethyst_mic_done[2], amethyst_mic_done[3], amethyst_mic_done[4]);
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_mic_regs) {

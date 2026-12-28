@@ -60,3 +60,21 @@ static inline void goodix_contacts_report(struct GoodixContacts *c, const struct
         else if (ms < 250 && goodix_contacts_far(&f->last, &f->down) >= 16) ++c->stats.slid;
     }
 }
+
+// Contacts that were down at any time while the screen was off (a hand picking the phone up, seen near the top edge in kaud128) stay
+// hidden from iOS until they lift: one held on after the unlock and iOS took no touches for 10 s. Fingers that come down with the
+// screen on are not affected. A contact down when the screen goes off is lifted for iOS at once.
+struct GoodixContactScreen { unsigned serial[2], held, hidden; };   // hidden: contacts hidden so far
+static inline void goodix_contacts_screen(struct GoodixContactScreen *h, const struct GoodixContacts *c, int off, struct GoodixContactReport *r) {
+    const struct GoodixContactScreen was = *h;
+    unsigned kept = 0;
+    h->held = 0;
+    for (unsigned k = 0; k < r->count; ++k) {
+        const unsigned serial = c->finger[k].serial;
+        int known = 0;
+        for (unsigned i = 0; i < was.held; ++i) known |= was.serial[i] == serial;
+        if (off || known) { h->serial[h->held++] = serial; h->hidden += !known; continue; }
+        r->id[kept] = r->id[k]; r->at[kept] = r->at[k]; ++kept;
+    }
+    r->count = kept;
+}

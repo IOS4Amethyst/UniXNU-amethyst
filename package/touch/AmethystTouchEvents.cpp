@@ -33,6 +33,7 @@ int boot_log_export_put(uint32_t generation,uint32_t total,uint32_t offset,const
 extern volatile uint32_t native_touch_seq,native_touch_count;
 extern volatile int native_touch_xs[12],native_touch_ys[12],native_touch_ids[12];
 void native_touch_published(void);
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));   // 1 while the panel sleeps (AmethystPanel.cpp)
 extern volatile uint32_t amethyst_hid_events[8] __attribute__((weak_import));   // AmethystButtonsHid.cpp
 volatile uint32_t amethyst_touch_hid_published,amethyst_touch_hid_downs,amethyst_touch_hid_shorts;
 volatile int amethyst_touch_hid_last[2];
@@ -58,6 +59,8 @@ struct FrameStats {
 GoodixDiffState diff;
 bool paced=true;   // goodix_diff_pace sets the frame counts, unless a boot argument did
 GoodixContacts contacts;
+GoodixContactScreen screenHeld;
+bool screenOff() {return &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off,__ATOMIC_ACQUIRE);}
 // The press row shows where the last six presses were, which on a keyboard is what was typed: only with amethyst-touch-log-presses=1.
 // Otherwise the same row has counts of the contacts (GoodixContacts.h) and of late frames.
 unsigned logPresses,lateFrames,longestGapUs,longestPublishUs;
@@ -214,9 +217,9 @@ void worker(void *,wait_result_t) {
 void framePublish() {
     const GoodixDiffState &d=diff;
     amethyst_touch_row_set(46,
-        "AmethystTouch: fr rd=%u/%u/%u act=%u pr=%u st=%u iso=%u ext=%d@%u now=%d@%u nz=%u/%u/%u ex=%d/%u/%u\n",
+        "AmethystTouch: fr rd=%u/%u/%u act=%u pr=%u st=%u iso=%u ext=%d@%u now=%d@%u nz=%u/%u/%u ex=%d/%u/%u so=%u\n",
         fstats.reads,fstats.readErrors,fstats.notReady,d.active,d.presses,d.stuck,d.isolated,d.extreme,d.extremeIndex,d.peak,d.peakIndex,
-        d.noisy,d.toodeep,d.relearn,exportStatus,exportGeneration,ringCount);
+        d.noisy,d.toodeep,d.relearn,exportStatus,exportGeneration,ringCount,screenHeld.hidden);   // so: contacts hidden, screen off
     if(!logPresses) {
         // tap: contacts that stayed put, by length (<40, <60, <100, <200 ms, longer). jump: a contact at rest moved 1.5 nodes in one
         // frame (two fingers taken for one; must stay 0). slid: short contacts that ended over a node away. split: jumps prevented.
@@ -254,6 +257,7 @@ unsigned hidIds=8;
 void hidPublish() {
     GoodixContactReport report;
     goodix_contacts_report(&contacts,&diff,&report);
+    goodix_contacts_screen(&screenHeld,&contacts,screenOff(),&report);
     if(!report.count && !hidDown)return;
     const uint64_t began=nowUs();
     uint32_t seq=__atomic_load_n(&native_touch_seq,__ATOMIC_RELAXED);
@@ -357,7 +361,8 @@ void frameWorker(void *,wait_result_t) {
         if(press || !(fstats.reads&15))framePublish();
         const uint64_t ms=nowMs();
         if(ms-lastExportMs>=kExportEvery && sequence!=exported && ((!recordButton && !recordNoise) || recordUntilMs)){lastExportMs=ms;ringExport(ms);framePublish();}
-        IOSleep(awake?1:4);
+        // Screen off: about 15 frames a second keep the detector's baseline; each frame wakes a core.
+        IOSleep(screenOff()?60:awake?1:4);
     }
 }
 

@@ -46,6 +46,7 @@ findings = [
   "Sm7635Platform is not selected: board services are provided by board-package code and test kernels instead.",
   "The board ADT keeps arm_io_base 0x01000000; a zero parent base made pe_identify_machine return early and skip clock-frequency initialisation.",
   "drivers/Adreno740 is fetched from IOS4Amethyst/NativeAdreno (main = 38227e7, the A810 branch of rootstockos/NativeAdreno); the add-on and seed workflows run by hand from main.",
+  "The board gives iOS 6 GiB of the phone's memory (dram_size 0x2FFE00000, owned_memory_size 0x180000000); the gpu42 D94 images up to kaud64 ran with it.",
 ]
 completion = [
   "All source pins resolve; every selected component has a record; status shows the intended overrides and patch order.",
@@ -127,6 +128,7 @@ findings = [
   "Without armcpu-self-ipi=1 the secondaries keep SIGPdisabled until their first IPI, so a stackshot (DebuggerXCallEnter) could not signal them and the boot hung.",
   "Booting all 8 cores cut time to the lock screen from about 272 s to about 152 s.",
   "scripts/log/AmethystSmc.c carries the SMC call helper used by the GPU zap load.",
+  "The CPU ceiling also follows the battery temperature (package/AmethystThermalPolicy.h): 90, 75 and 60 per cent at 41, 43 and 45 degrees.",
 ]
 completion = [
   "Every enabled CPU reaches its entry checkpoint and timer/IPI handling works on each enabled CPU.",
@@ -166,6 +168,7 @@ procedure = [
 findings = [
   "PMIC/RTC SPMI-local registers cannot be flattened into MMIO, so the board omits their ADT export markers.",
   "The GMU pool round trip (32 MiB, write-combined) passed with 0 pattern errors once firmware reserved it.",
+  "The board gives iOS 6 GiB (4.75 before). More than that is untested.",
 ]
 completion = [
   "All handoff regions are accounted for and each enabled DMA engine accesses its allocated range with the documented cache policy.",
@@ -254,6 +257,8 @@ paths = [
   "scripts/log/AmethystBacklight.cpp",
   "scripts/check-source-console.py",
   "patches/xnu/early-text-console.patch",
+  "package/AmethystDpu*",
+  "scripts/test-dpu-scanout.*",
 ]
 inputs = [
   "1220x2712 panel exposed by UEFI GOP; IOMobileFramebufferLegacy ABI of 21H461.",
@@ -274,6 +279,7 @@ findings = [
   "Presenting by CPU copy costs about 170 ms per frame; the GPU hand-off presenter (sheng-fb-gpu=1, sheng-vsync=120) brings swaps to about 10 ms.",
   "The o16u AMOLED has no backlight chip (bl_ctrl_dcs): brightness is DCS 0x51 hi lo, 8..4095. Commands go through DSI0's TPG command FIFO on the first front-porch line (ported from UniXNU-asteroids PanelProbe.cpp, same SM7635 DSI0 0x0ae94000), with no DMA buffer or display SMMU mapping.",
   "AmethystBacklight conforms to AppleARMBacklight with backlight-control; level 0 turns the panel off (28, 10) and the next level on (11, 120 ms, 29).",
+  "dpu=8 scans finished frames out directly: 17398 flips, none copied, none late (kaud62).",
 ]
 completion = [
   "A known frame appears with correct geometry and colors, then userland presentation and backlight controls work.",
@@ -319,6 +325,7 @@ paths = [
   "scripts/log/QcomRpmh*",
   "scripts/log/*Spmi*",
   "scripts/log/check-home-once.py",
+  "scripts/test-focaltech-identity.py",
 ]
 inputs = [
   "Goodix Berlin touch controller on a GENI SPI bus; 18x40 sensor grid.",
@@ -342,6 +349,7 @@ findings = [
   "A lifting finger's position jumped to a weak dip on the bottom line, so swipes up stuttered; a press now follows only its finger's neighbourhood (41 jumps to 0 on V56's recording).",
   "Taps wandered 10-47 pt as the finger rolled off; a 17 pt tap slop that ignores roll-off frames and a depth-past-floor centroid cut them from 16 of 29 to 7 of 37 without slowing swipes (V58 recording).",
   "On-screen keyboard: iOS types a key on lift, and with one contact a second thumb landing before the first lifted either pulled the press onto it (one letter for two keys) or was ignored until the lift (a short tap lost). Taps now end after 2 weak frames, and a second finger at least 4 nodes from a tap, as a separate blob, ends the tap and starts its own press (host check; not yet on hardware).",
+  "amethyst-touch-rollover=2 (default) reports a second finger as a contact of its own; pinch zoom works in Maps.",
 ]
 completion = [
   "Touches map to the display, simultaneous contacts keep stable IDs, release events arrive, and buttons produce expected HID reports.",
@@ -420,6 +428,7 @@ findings = [
   "An add-on built against an older UniXNU drew garbled text and hung the GPU; rebuilding it from rootstockos/UniXNU bd4766ae with NativeAdreno 38227e7 fixed both.",
   "A submission pins only its IBs: freeing a texture a queued job still read left the GPU on a translation fault and the CP stuck (V56, spamming Spotlight). NativeAdreno 26c1da7 keeps a freed BO mapped until the client's pending jobs pass it.",
   "NativeAdreno detects hangs but nothing installs its restart hook, so a hang is counted and never recovered.",
+  "The GPU service needs two classes, AGXAccelerator and its child AGXAcceleratorGAdreno: the shared app sandbox rule asks for the prefix AGXAcceleratorG, SpringBoard's protobox profile for AGXAccelerator itself. With the child alone SpringBoard had no GPU and Safari's tab view lost its background (kaud48 to kaud63, right again in kaud64).",
 ]
 completion = [
   "GPU submissions complete, mapping/fence handling is correct, a known image renders, and the selected Metal client presents it.",
@@ -466,6 +475,8 @@ paths = [
   "scripts/*wifi*",
   "scripts/*mhi*",
   "scripts/adt-chosen-u32.py",
+  "drivers/Ath11kWifi/**",
+  "package/wifi/*",
 ]
 inputs = [
   "WCN6750 WPSS on the APPS-WPSS GLINK-SMEM edge (SMEM 478/479/480, IPCC 0x18:0); Xiaomi qca6750 WPSS firmware.",
@@ -496,6 +507,7 @@ findings = [
   "D94 b58 advertised the local intent; the peer's next frame was RX_INTENT_REQ (command 7), which mode 6 leaves queued (rc -2). Host-tested mode 7 grants one request as Sheng does, logs the requested size and the first two words of a received packet, and still stops before QRTR.",
   "D94 b61 received a 52-byte GLINK payload with a QRTR v1 HELLO prefix. Opt-in mode 8 validates the full discovery envelope and reports node and service fields without sending a QRTR reply.",
   "D94 gpu10 (mode 8) validated that packet as a HELLO from WPSS node 13 to the broadcast node. Host-tested mode 9 answers it, keeps receiving and records the services WPSS announces (WLFW is service 0x45).",
+  "The password box opened only after about a minute because sharingd waited on Bluetooth for ever; the seed preference hasDoneGenuineDeviceCheck ends that wait.",
 ]
 completion = [
   "Scanning, association, address configuration and sustained receive/transmit traffic pass with the selected firmware.",
@@ -530,7 +542,7 @@ procedure = [
   "Inventory the modem firmware and the remoteproc/QRTR path on Android.",
 ]
 findings = [
-  "No cellular work has been started.",
+  "package/modem holds only the shared rail owner; the modem itself is not started. modemst1, modemst2, fsg and fsc must stay read only, with a copy in RAM for the modem.",
 ]
 completion = [
   "The modem boots, the SIM is identified, the network registers and a data session carries traffic.",
@@ -667,6 +679,7 @@ findings = [
   "The guarded ApplePMGR provider only publishes what AMFI needs; unimplemented power operations panic rather than touch unqualified registers.",
   "watchdogd traps without a backend, so the Data seed disables it.",
   "GPU power-up (CX GDSC, SMMU vote clock, GMU votes) runs from GpuPowerProbe modes 1-19; scripts/log/check-gpu-power.c covers the GMU pool round trip on the host.",
+  "The CPU and GPU also slow down at 41, 43 and 45 degrees of battery temperature, since the silicon limits were never reached while the phone went from 39.5 to 44.2 degrees in 17 minutes.",
 ]
 completion = [
   "Declared power controls and battery readings match observations; each claimed sleep/resume transition restores its dependent peripherals.",
@@ -704,6 +717,7 @@ paths = [
   "scripts/log/adt-add-gpuaddon.py",
   "scripts/log/compile-*.py",
   "scripts/log/*.patch",
+  "scripts/adhoc-sign.py",
 ]
 inputs = [
   "XNU xnu-12377 with arch, soc, os and device patch series; iPadOS 17.7.11 21H461 kernelcache for prelink.",
@@ -728,6 +742,7 @@ findings = [
   "Object qualification patches only its pinned A810 board-source copy so required reset MMIO failures stop recovery at the failing step; the checked sequence passed host fixtures but has not been built for the target.",
   "Test kernels use the unchanged original pe_init.o object; hand-assembled pe_init flags caused an earlier regression.",
   "pack-log.py --aks adds sheng-aks=1; --fb-gpu adds sheng-fb-gpu=1 sheng-vsync=120 and requires --gpu-addon.",
+  "The GPU archive pinned in scripts/prepare-d94-gpu-link.py is older than patches/native-adreno: a810-map-here and a810-accelerator-class-family need it built and qualified again.",
 ]
 completion = [
   "Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit.",
@@ -816,6 +831,7 @@ findings = [
   "The log is found by partition name in recovery because this device keeps its root image in a split partition.",
   "Row 48 shows the swap rejection reason (why=, surface format and planes) once a swap is refused.",
   "scripts/log/check-goodix-diff.c held its swipe 600 frames, which reached the iOS 27 header's 600-frame stuck limit; it now holds short of either header's limit and passes against package/touch (scripts/test-touch-typing.py).",
+  "boot-ui-trace=2 follows sharingd and WebKit's processes, and [cpu top] adds the user stack of one of the four busiest threads per pass.",
 ]
 completion = [
   "Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result.",

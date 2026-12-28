@@ -27,3 +27,5 @@ native-pf-empty-starters.patch
 native-cpu-sampler.patch
 # amethyst: the time at boot from the image's date or the PMIC clock instead of 1970 (package/AmethystClock.cpp)
 native-boot-clock.patch
+# amethyst: bt=5 shows the add-on's bluetoothd, BlueTool and library over /usr/sbin and /usr/lib; off unless the add-on carries them
+native-bluetooth-runtime-mounts.patch

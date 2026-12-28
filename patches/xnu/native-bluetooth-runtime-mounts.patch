@@ -1,0 +1,90 @@
+amethyst: show the add-on's Bluetooth programs (bluetoothd, BlueTool, their library) over /usr/sbin and /usr/lib, only with bt=5 and only when
+this boot's add-on carries all of them. Mount points, order and probes are those of UniXNU-sheng's sheng-bluetooth-runtime.patch and
+UniXNU-asteroids' zzzzzzzzze-board-bluetooth-runtime-mount.patch. Applies after native-ls-store-keep.patch. Not yet run on hardware.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8427,6 +8427,11 @@
+ 	}
+ 	return 0;
+ }
++/* amethyst: Bluetooth's four user-space files, by bit, that this boot's add-on carries and that are in place. Copies an earlier add-on left on
++ * the persistent Data volume do not count. */
++static const char *const native_bluetooth_runtime_names[] = {"bluetooth-lib/QcaBTType0.dylib", "bluetooth-bin/bluetoothd", "bluetooth-bin/BlueTool",
++	"bluetooth-bin/QcaBluetooth.runtime"};
++static uint32_t native_bluetooth_runtime_files;
+ static void
+ native_gpu_addon_install(proc_t p, user_addr_t scratch)
+ {
+@@ -8506,6 +8511,11 @@
+ 		if (data) {
+ 			kfree_data(data, size ? size : 1);
+ 		}
++		for (unsigned k = 0; k < sizeof(native_bluetooth_runtime_names) / sizeof(native_bluetooth_runtime_names[0]); ++k) {
++			if (error <= 0 && !strcmp(name, native_bluetooth_runtime_names[k])) {
++				native_bluetooth_runtime_files |= 1u << k;
++			}
++		}
+ 		if (error < 0) {
+ 			native_gpu_addon_same++;
+ 		} else if (error) {
+@@ -8777,6 +8787,36 @@
+ 		kfree_data(path, 256);
+ 	}
+ }
++/* amethyst: bluetoothd's side of Bluetooth (UniXNU-sheng sheng-bluetooth-runtime.patch, UniXNU-asteroids
++ * zzzzzzzzze-board-bluetooth-runtime-mount.patch). The daemon with a Qualcomm controller type, its BlueTool and its library are shown over /usr/sbin
++ * and /usr/lib by the same read-only unions as the rest of the add-on; the library first, since the daemon does not start without it. Only with bt=5
++ * and only when this boot's add-on carries all four files; otherwise the OS's own programs run as before. The driver then publishes the device
++ * bluetoothd looks for once, at its start, and accepts start requests. Result: BootLog.c's row [bluetooth runtime]. */
++extern int amethyst_bluetooth_wants_stack(void) __attribute__((weak_import));
++extern int amethyst_bluetooth_prepare(void) __attribute__((weak_import));
++extern volatile int native_bluetooth_runtime_state[6] __attribute__((weak_import));
++static void
++native_bluetooth_runtime_mounts(proc_t p, user_addr_t scratch)
++{
++	static const char lib_source[] = "/private/var/ngpu/bluetooth-lib", lib_point[] = "/usr/lib";
++	static const char bin_source[] = "/private/var/ngpu/bluetooth-bin", bin_point[] = "/usr/sbin";
++	volatile int *state = native_bluetooth_runtime_state;
++	if (!&native_bluetooth_runtime_state || !amethyst_bluetooth_wants_stack || !amethyst_bluetooth_prepare || !amethyst_bluetooth_wants_stack()) {
++		return;
++	}
++	state[0] = (int)native_bluetooth_runtime_files;
++	if (native_bluetooth_runtime_files == (1u << (sizeof(native_bluetooth_runtime_names) / sizeof(native_bluetooth_runtime_names[0]))) - 1) {
++		native_gpu_addon_mount(p, scratch, 0x600, lib_source, sizeof(lib_source), lib_point, sizeof(lib_point), "/usr/lib/dyld",
++		    "/usr/lib/QcaBTType0.dylib", &state[1], &state[2]);
++		if (state[1] == 5) {
++			native_gpu_addon_mount(p, scratch, 0x600, bin_source, sizeof(bin_source), bin_point, sizeof(bin_point), "/usr/sbin/notifyd",
++			    "/usr/sbin/QcaBluetooth.runtime", &state[3], &state[4]);
++		}
++		if (state[3] == 5) {
++			state[5] = amethyst_bluetooth_prepare();
++		}
++	}
++}
+ static void
+ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+ {
+@@ -8819,6 +8859,7 @@
+ 	    "/usr/libexec/xpcproxy", "/usr/libexec/unixnu-wpa_supplicant", &wifi_bin_stage, &wifi_bin_status);
+ 	printf("wifi: launchd cache mount stage %d status %d, supplicant mount stage %d status %d\n", wifi_xpc_stage, wifi_xpc_status,
+ 	    wifi_bin_stage, wifi_bin_status);
++	native_bluetooth_runtime_mounts(p, scratch);
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -11318,9 +11318,12 @@
+ 	/*
+ 	 * amethyst: the same for the add-on's wifi-bin/ over /usr/libexec. Its one file was all readdir returned, so CoreFoundation found
+ 	 * none of the resources there: dasd (freezer_app_ranking_model.mlmodelc) and gamed (GKCentralCache.momd) aborted on a nil path.
++	 * The Bluetooth files over /usr/lib and /usr/sbin (native-bluetooth-runtime-mounts.patch) need the same.
+ 	 */
+ 	if (*eofflag && (vp->v_flag & VROOT) && (vp->v_mount->mnt_flag & MNT_UNION) &&
+-	    strcmp(vp->v_mount->mnt_vfsstat.f_mntonname, "/usr/libexec") == 0 &&
++	    (strcmp(vp->v_mount->mnt_vfsstat.f_mntonname, "/usr/libexec") == 0 ||
++	    strcmp(vp->v_mount->mnt_vfsstat.f_mntonname, "/usr/lib") == 0 ||
++	    strcmp(vp->v_mount->mnt_vfsstat.f_mntonname, "/usr/sbin") == 0) &&
+ 	    (user_ssize_t)bufsize != uio_resid(auio)) {
+ 		*eofflag = 0;
+ 	}

@@ -88,6 +88,7 @@ enum {
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
   kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kRssiBounds = 106, kChannelsInfo = 207, kHwSupportedChannels = 254,
+  kEventFilter = 564,
 };
 // events
 enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10 };
@@ -680,6 +681,10 @@ int apple80211(bool set, apple80211req &rq) {
       memset(pass, 0, sizeof pass); memset(&a, 0, sizeof a);
       return r ? EINVAL : 0; }
     case kDisassociate: case kDeauth: log(6, "wifi-net: leave"); log_leave(rq); disconnect_user(); return 0;
+    // Which events the daemon wants (a bitmap, 33 bytes): every event is sent, so there is nothing to set. Refused, wifid leaves
+    // WiFiDeviceScheduleWithQueue early, never opens its SCDynamicStore session, never hears of en0's address and drops an automatic join
+    // after 60 s as "not routable" (kaud110's system log).
+    case kEventFilter: return rq.req_len == 33 ? 0 : EINVAL;
     case kScanCacheClear: case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     default: return EOPNOTSUPP;
     }

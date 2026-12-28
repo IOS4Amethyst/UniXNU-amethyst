@@ -111,11 +111,11 @@ void test_slew_math() {
         { cfg.zts_slew_cum_extra[0], cfg.zts_slew_cum_extra[1], cfg.zts_slew_cum_extra[2] },
     };
     assert(native_ioa2_slew_target_hw_frames(0, &on) == 0u);
-    assert(native_ioa2_slew_target_hw_frames(1, &on) == R + 716u);
-    assert(native_ioa2_slew_target_hw_frames(2, &on) == 2u * R + 1126u);
-    assert(native_ioa2_slew_target_hw_frames(3, &on) == 3u * R + 1280u);
-    assert(native_ioa2_slew_target_hw_frames(4, &on) == 4u * R + 1280u);
-    assert(native_ioa2_slew_target_hw_frames(100, &on) == 100u * R + 1280u);
+    assert(native_ioa2_slew_target_hw_frames(1, &on) == R + (R / 4096u) * 716u);
+    assert(native_ioa2_slew_target_hw_frames(2, &on) == 2u * R + (R / 4096u) * 1126u);
+    assert(native_ioa2_slew_target_hw_frames(3, &on) == 3u * R + (R / 4096u) * 1280u);
+    assert(native_ioa2_slew_target_hw_frames(4, &on) == 4u * R + (R / 4096u) * 1280u);
+    assert(native_ioa2_slew_target_hw_frames(100, &on) == 100u * R + (R / 4096u) * 1280u);
 
     // Exact inverse at every wrap boundary and monotonic across [0, 5*R]
     for (uint64_t w = 0; w <= 10; ++w) {
@@ -138,42 +138,43 @@ void test_clock_dma_and_fallback() {
     uint64_t st = 0, ht = 0;
 
     native_ioa2_clock_reset(&ck, 1000000u);
+    const uint64_t R = NATIVE_IOA2_RING_FRAMES;
     // Before wrap 1: fallback tick does not emit
-    assert(!native_ioa2_clock_tick(&ck, &tb, &slew, 1000000u + 4095u * 400u, &st, &ht));
+    assert(!native_ioa2_clock_tick(&ck, &tb, &slew, 1000000u + (R - 1u) * 400u, &st, &ht));
     // Exact wrap 1 via fallback tick (no DMA yet)
-    assert(native_ioa2_clock_tick(&ck, &tb, &slew, 1000000u + 4096u * 400u + 50u, &st, &ht));
-    assert(st == 4096u);
-    assert(ht == 1000000u + 4096u * 400u);
+    assert(native_ioa2_clock_tick(&ck, &tb, &slew, 1000000u + R * 400u + 50u, &st, &ht));
+    assert(st == R);
+    assert(ht == 1000000u + R * 400u);
 
     // DMA first sample activates DMA without emitting
-    const uint64_t t_dma0 = 1000000u + 8000u * 400u;
-    assert(!native_ioa2_clock_on_dma(&ck, &slew, 8000u, t_dma0, &st, &ht));
+    const uint64_t t_dma0 = 1000000u + (2u * R - 192u) * 400u;
+    assert(!native_ioa2_clock_on_dma(&ck, &slew, 2u * R - 192u, t_dma0, &st, &ht));
     assert(ck.dma_active);
 
     // Fallback tick suppressed while DMA active within 250 ms (12000 frames)
     assert(!native_ioa2_clock_tick(&ck, &tb, &slew, t_dma0 + 11999u * 400u, &st, &ht));
 
-    // DMA crosses wrap 2 (8192) halfway between 8000 and 8384
+    // DMA crosses wrap 2 halfway between 192 frames before and after it
     const uint64_t t_dma1 = t_dma0 + 384u * 400u;
-    assert(native_ioa2_clock_on_dma(&ck, &slew, 8384u, t_dma1, &st, &ht));
-    assert(st == 8192u);
+    assert(native_ioa2_clock_on_dma(&ck, &slew, 2u * R + 192u, t_dma1, &st, &ht));
+    assert(st == 2u * R);
     assert(ht == t_dma0 + 192u * 400u);
 
     // Cross wrap 3 right at t_dma2, then cross wrap 4 at the exact same timestamp:
     // strictly monotonic host time must bump by +1 tick.
-    const uint64_t t_dma2 = t_dma1 + 3904u * 400u;
-    assert(native_ioa2_clock_on_dma(&ck, &slew, 12288u, t_dma2, &st, &ht));
-    assert(st == 12288u && ht == t_dma2);
-    assert(native_ioa2_clock_on_dma(&ck, &slew, 16384u, t_dma2, &st, &ht));
-    assert(st == 16384u && ht == t_dma2 + 1u);
+    const uint64_t t_dma2 = t_dma1 + (R - 192u) * 400u;
+    assert(native_ioa2_clock_on_dma(&ck, &slew, 3u * R, t_dma2, &st, &ht));
+    assert(st == 3u * R && ht == t_dma2);
+    assert(native_ioa2_clock_on_dma(&ck, &slew, 4u * R, t_dma2, &st, &ht));
+    assert(st == 4u * R && ht == t_dma2 + 1u);
 
     // Backwards DMA counter resets latch without emitting
     assert(!native_ioa2_clock_on_dma(&ck, &slew, 100u, ht + 100u, &st, &ht));
 
     // After >= 250 ms DMA idle, fallback tick resumes and catches up multi-wrap
-    const uint64_t t_idle = ht + 12000u * 400u + 1000u;
+    const uint64_t t_idle = ht + (12000u + R) * 400u + 1000u;   // wrap 4 was reported a ring early above
     assert(native_ioa2_clock_tick(&ck, &tb, &slew, t_idle, &st, &ht));
-    assert(st >= 20480u);
+    assert(st >= 5u * R);
     assert(ht <= t_idle);
 }
 

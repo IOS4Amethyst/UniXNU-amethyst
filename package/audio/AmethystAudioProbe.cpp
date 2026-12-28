@@ -36,7 +36,7 @@
 // mask; [15:8] TDM slots per frame; [23:16] slot or sample width; [25:24] TDM sync mode; [27:26] TDM data delay + 1 (0: one bit clock); [28] inverted frame sync.
 // Other arguments: amethyst-audio-pa (the period buffer), amethyst-audio-prm (bits, default 3: 1 LPASS core vote, 2 the port's bit clock),
 // amethyst-audio-atten (dB taken off the speaker, default and least 6: the amplifiers run without the vendor's DSP speaker protection),
-// amethyst-audio-fs-vol (FS19xx volume, default and most 249: stock's FSM_Volume for the speaker, mixer_paths_overlay_static.xml), amethyst-audio-lag (frames the ring is read behind the reported position, default 2400),
+// amethyst-audio-fs-vol (FS19xx volume, default and most 249: stock's FSM_Volume for the speaker, mixer_paths_overlay_static.xml), amethyst-audio-lag (frames the ring is read behind the reported position, default 4640: the start-up slew takes 2560 of them, 43 ms stay),
 // amethyst-audio-rate (the port and device rate: 48000, or 96000 = each of iOS's 48 kHz frames sent twice; default 96000 with FS19xx
 // parts, as the stock FourSemi back end TDM-LPAIF_WSA-RX-PRIMARY runs (odm backend_conf_fs.xml: 96 kHz, 4 x 16-bit slots), else 48000).
 // amethyst-audio-lanes (the TDM data line mask, default 2 as in the stock calibration; 0 leaves it unset).
@@ -1296,7 +1296,7 @@ extern "C" void amethyst_audio_probe(void) {
     gAudio.atten = kAttenLeast;
     gAudio.prm = 3;
     gAudio.lanes = 2;   // stock: the TDM sink plays on data line 1 (ShengAudioReach.c PARAM_TDM_LANE)
-    gAudio.lag = 2400;
+    gAudio.lag = 4640;
     gAudio.fsVolume = kFsVolumeStock;
     PE_parse_boot_argn("amethyst-audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
     PE_parse_boot_argn("amethyst-audio-tone-atten", &gAudio.toneAtten, sizeof gAudio.toneAtten);

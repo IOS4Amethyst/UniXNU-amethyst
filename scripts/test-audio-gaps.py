@@ -9,7 +9,7 @@ MAIN = r'''
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-constexpr uint32_t kPeriodFrames = 480, kChannels = 2, NATIVE_IOA2_RING_FRAMES = 4096;
+constexpr uint32_t kPeriodFrames = 480, kChannels = 2, NATIVE_IOA2_RING_FRAMES = 8192;
 @MARKS@
 struct NativeIOA2SharedState {uint32_t speaker_running, speaker_volume; int16_t *speaker_ring;};
 struct {bool guardOff, tone, wrote; uint32_t toneAtten, toneAt, atten, mode, lag, unwritten; uint64_t first; NativeIOA2SharedState *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
@@ -18,8 +18,8 @@ uint32_t native_ioa2_volume_q15(uint32_t) {return 32768;} uint32_t guard_gain(ui
 uint64_t nowMs() {return 1234;}
 @FILL@
 #define CHECK(c) do {if (!(c)) {printf("FAIL %d: %s\n", __LINE__, #c); return 1;}} while (0)
-static int16_t ring[4096 * 2]; static int16_t val(uint64_t t) {return (int16_t)(1 + t % 30000);}
-static void put(uint64_t at, uint32_t n) {for (uint32_t i = 0; i < n; ++i) {ring[(at + i) % 4096 * 2] = val(at + i); ring[(at + i) % 4096 * 2 + 1] = (int16_t)-val(at + i);}}
+static int16_t ring[8192 * 2]; static int16_t val(uint64_t t) {return (int16_t)(1 + t % 30000);}
+static void put(uint64_t at, uint32_t n) {for (uint32_t i = 0; i < n; ++i) {ring[(at + i) % 8192 * 2] = val(at + i); ring[(at + i) % 8192 * 2 + 1] = (int16_t)-val(at + i);}}
 int main() {
     NativeIOA2SharedState s{1, 100, ring}; gAudio.ioa2 = &s; gAudio.lag = 2400; gAudio.first = 3;
     int16_t out[960]; uint64_t written = 0;

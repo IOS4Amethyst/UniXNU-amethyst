@@ -12,9 +12,10 @@ extern "C" {
 // Default stream timing and ring geometry (48 kHz LPCM, 16-bit signed packed).
 enum {
     NATIVE_IOA2_RATE = 48000u,
-    // 4096 frames = 16 KiB for stereo int16 (power of two).
+    // 8192 frames = 32 KiB for stereo int16 (power of two). 4096 was too small for a reader 2080 frames behind when iOS writes 2048 at
+    // a time, 144 ahead: 176 frames wrapped over sound not played yet (kaud112: 25 gaps a second, 170 frames each).
     // Absorbs 2x1024 CoreAudio write-ahead and 3-wrap ZTS slew without wrap collisions.
-    NATIVE_IOA2_RING_FRAMES = 4096u,
+    NATIVE_IOA2_RING_FRAMES = 8192u,
     NATIVE_IOA2_DEFAULT_OUT_LATENCY_FRAMES = 3360u,      // 1440 steady lag + 4*480 DSP flight (70.0 ms)
     NATIVE_IOA2_DEFAULT_OUT_SAFETY_FRAMES = 144u,        // 3.0 ms
     NATIVE_IOA2_DEFAULT_IN_LATENCY_FRAMES = 960u,        // 20.0 ms

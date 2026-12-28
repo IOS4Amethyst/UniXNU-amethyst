@@ -58,11 +58,13 @@ void native_ioa2_config_init_defaults(struct NativeIOA2Config *cfg) {
 
 void native_ioa2_config_set_slew_19_2mhz(struct NativeIOA2Config *cfg) {
     if (!cfg) return;
-    // +716 (470 tpf), +410 (440 tpf), +154 (415 tpf), then exact 400 tpf @ 48 kHz / 19.2 MHz.
+    // Per 4096 frames: +716 (470 tpf), +410 (440 tpf), +154 (415 tpf), then exact 400 tpf @ 48 kHz / 19.2 MHz. A longer ring keeps
+    // the same ticks per frame.
+    const uint32_t scale = NATIVE_IOA2_RING_FRAMES / 4096u;
     cfg->enable_zts_slew = 1u;
-    cfg->zts_slew_cum_extra[0] = 716u;
-    cfg->zts_slew_cum_extra[1] = 1126u;
-    cfg->zts_slew_cum_extra[2] = 1280u;
+    cfg->zts_slew_cum_extra[0] = 716u * scale;
+    cfg->zts_slew_cum_extra[1] = 1126u * scale;
+    cfg->zts_slew_cum_extra[2] = 1280u * scale;
 }
 
 bool native_ioa2_config_normalize(const struct NativeIOA2Config *in,

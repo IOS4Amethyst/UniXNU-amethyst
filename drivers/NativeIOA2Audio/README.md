@@ -11,12 +11,12 @@ By subclassing `IOAudio2Device` directly inside the kernel via late `OSMetaClass
 - **Board- and haptics-agnostic core**: `NativeIOA2Audio` contains no board-specific headers, no boot-arg parsing, no DSP/codec/amplifier drivers, no voice/modem graph logic, and no haptics driver symbols.
 - **Configurable endpoints & timing (`NativeIOA2Config`)**:
   - Selectable `endpoint_mask` (`NATIVE_IOA2_EP_SPEAKER`, `NATIVE_IOA2_EP_RECEIVER`, `NATIVE_IOA2_EP_MIC`; default all three) and per-endpoint channel counts (`1..8`).
-  - Fixed 48 kHz 16-bit signed packed LPCM with a 4096-frame power-of-two shared ring buffer (16 KiB stereo) allocated via `IOBufferMemoryDescriptor` (`kIOMemoryKernelUserShared`).
+  - Fixed 48 kHz 16-bit signed packed LPCM with a 8192-frame power-of-two shared ring buffer (32 KiB stereo) allocated via `IOBufferMemoryDescriptor` (`kIOMemoryKernelUserShared`).
   - Configurable output/input/actuator latency and safety offsets, custom `manufacturer` string (defaults to `"Apple"`), and optional 8-element `service_counters` telemetry array.
 - **Optional 3-wrap ZTS startup slew**:
   - CoreAudio `24A446` `HALS_IOClock` assumes Apple's 24.0 MHz host clock (500 ticks/frame at 48 kHz) at start.
   - Slew is **disabled by default** (exact 1:1 wrap spacing for 24.0 MHz platforms).
-  - Non-24 MHz platforms can supply a monotonic 3-wrap cumulative extra-frame curve; `native_ioa2_config_set_slew_19_2mhz()` provides `{716, 1126, 1280}` (`470 -> 440 -> 415 -> 400` ticks/frame) for 19.2 MHz ARM generic timers (e.g. Qualcomm SM8550).
+  - Non-24 MHz platforms can supply a monotonic 3-wrap cumulative extra-frame curve; `native_ioa2_config_set_slew_19_2mhz()` provides `{716, 1126, 1280}` per 4096 ring frames (`470 -> 440 -> 415 -> 400` ticks/frame) for 19.2 MHz ARM generic timers (e.g. Qualcomm SM8550).
 - **Phase-locked DMA clock with fallback timer**:
   - Hardware PCM backends call `native_ioa2_on_output_dma()` / `native_ioa2_on_input_dma()` to interpolate exact wrap host timestamps with a strictly monotonic `mHostTime` guard.
   - A `thread_call` fallback timer advances zero-timestamps before DMA latches or after 250 ms of DMA inactivity.

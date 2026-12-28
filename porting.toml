@@ -333,7 +333,7 @@ inputs = [
 ]
 configuration = [
   "sheng-touch-hid=1 publishes touches as a HID digitizer; amethyst-touch-ids=N cycles contact identifiers 1..N (default 8); amethyst-touch-record-button=1 records frames until a button press.",
-  "Typing tuning (GoodixBerlinDiff.h GoodixDiffTuning): amethyst-touch-hold=N frames to start a press (default 3), amethyst-touch-release=N weak frames to end a moving press (3), amethyst-touch-tap-release=N to end a tap (2), amethyst-touch-rollover=0 turns the two-finger rollover off.",
+  "Typing tuning (GoodixBerlinDiff.h GoodixDiffTuning): amethyst-touch-hold=N frames to start a press (default 3), amethyst-touch-release=N weak frames to end a moving press (3), amethyst-touch-tap-release=N to end a tap (2), amethyst-touch-rollover=0 turns the two-finger rollover off. amethyst-touch-split=0 lets a contact jump to another finger again (fast typing then slides from key to key); amethyst-touch-log-presses=1 logs the last six press positions (they show what was typed) instead of the contact counts.",
 ]
 procedure = [
   "pack-log.py --touch-snapshot --touch-goodix --touch-frames --touch-hid --buttons, boot, read the AmethystTouch and AmethystHid rows in the pulled log.",

@@ -65,11 +65,35 @@ static IORegistryEntry *findEventDriver(IORegistryEntry *parent,unsigned depth) 
     }
     it->release();return found;
 }
+// iOS delays the power key of any keyboard by 150 ms and drops shorter presses (IOHIDKeyboardFilter.mm processLockKeyDelay,
+// kLockKeyDelayMS: no accidental lock from a keyboard's lock key). These are the phone's own buttons on a device that has to look like a
+// keyboard to match, so every quick press was lost (kaud130: none of 11 presses under 150 ms arrived, all over it did, 155 ms late).
+// The filter reads the delay from the event service's HIDEventServiceProperties when it opens the service.
+void amethyst_hid_no_lock_delay(IORegistryEntry *entry) {
+    static const char kProperties[]="HIDEventServiceProperties",kDelay[]="LockKeyDelay";
+    OSObject *have=entry->copyProperty(kProperties);
+    OSDictionary *old=OSDynamicCast(OSDictionary,have);
+    OSNumber *delay=old?OSDynamicCast(OSNumber,old->getObject(kDelay)):nullptr;
+    if(!delay || delay->unsigned32BitValue()) {
+        OSDictionary *all=old?OSDictionary::withDictionary(old,old->getCount()+1):OSDictionary::withCapacity(1);
+        OSNumber *zero=OSNumber::withNumber(0ULL,32);
+        if(all && zero && all->setObject(kDelay,zero))entry->setProperty(kProperties,all);
+        OSSafeReleaseNULL(zero);OSSafeReleaseNULL(all);
+    }
+    OSSafeReleaseNULL(have);
+}
+// Every HID event service as it is published, before iOS can open it: ours is below the device with DigitizerCollectionDispatch.
+static bool eventServicePublished(void *,void *,IOService *service,IONotifier *) {
+    OSObject *ours=service->copyProperty("DigitizerCollectionDispatch",gIOServicePlane);
+    if(ours)amethyst_hid_no_lock_delay(service);
+    OSSafeReleaseNULL(ours);return true;
+}
 void native_hid_live_checkpoint(IOService *device) {
     static IORegistryEntry *publishedFor;
     if(!device || !device->getProperty("Built-In"))return;      // set by NativeHidInput only with touch on
     IORegistryEntry *driver=findEventDriver(device,4);
     if(!driver)return;
+    amethyst_hid_no_lock_delay(driver);
     // iOS 27 (sheng HidInputProbe.cpp): the event service is the kernel side of a DriverKit driver that publishes its own usage pair
     // (1,6) after it starts, later than the first publish here, so backboardd ignored every touch ("unsupported service"; b22: 43
     // contacts reached the driver, none acted). Publish again whenever the pair reads back as anything but (0x0d,4); otherwise once,
@@ -139,6 +163,12 @@ void amethyst_buttons_hid_start(void) {
     IOService *resource=match?IOService::waitForMatchingService(match,5000000000ULL):nullptr;
     if(match)match->release();
     if(!resource){snapshotLog("AmethystButtons: no HID resource\n");return;}
+    if(OSDictionary *services=IOService::serviceMatching("IOHIDEventService")) {
+        // Kept until reboot, like the device.
+        if(!IOService::addMatchingNotification(gIOPublishNotification,services,eventServicePublished,nullptr))
+            snapshotLog("AmethystButtons: no event service notification\n");
+        services->release();
+    }
     IOService *device=native_hid_input_allocate();
     bool initialized=device && device->init();
     bool attached=initialized && device->attach(resource);

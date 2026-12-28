@@ -17,7 +17,7 @@ int main(void) {
     for (unsigned len = 22; len <= 600; len += 11) {      // one press of any length: press, then release, never under the minimum
         reset(); run(0, 100, 1); run(8, len, 1); run(0, 500, 1);
         assert(n == 2 && rep[0] == 8 && rep[1] == 0 && at[1] - at[0] >= AMETHYST_BUTTONS_HOLD_MS);
-        if (len > 150) assert(at[1] - at[0] <= len + 22 && !h.stretched);
+        if (len > 210) assert(at[1] - at[0] <= len + 22 && !h.stretched);
         assert(h.last_ms + 22 >= len && h.last_ms <= len + 22);
     }
     for (unsigned gap = 22; gap <= 200; gap += 11) {      // a quick double press stays two presses

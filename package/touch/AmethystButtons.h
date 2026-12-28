@@ -21,10 +21,10 @@ static inline int amethyst_buttons_step(struct AmethystButtonsFilter *f,
     if(changed)f->stable=sample;
     f->previous=sample;*report=f->stable;return changed;
 }
-// iOS ignored quick presses it was sent (kaud126: a press and its release delivered, the screen stayed on; the next, longer press worked).
-// So a press lasts at least this long for iOS: the release waits. A key pressed again while its release waits is released at once and
+// iOS drops power presses under 150 ms from a keyboard (AmethystButtonsHid.cpp amethyst_hid_no_lock_delay turns that off). In case the
+// setting comes too late, a press lasts at least this long for iOS: the release waits. A key pressed again while its release waits is released at once and
 // pressed on the next step, so a double press stays two presses.
-#define AMETHYST_BUTTONS_HOLD_MS 120u
+#define AMETHYST_BUTTONS_HOLD_MS 180u
 struct AmethystButtonsHold { uint8_t in,out,owed; uint64_t since[4]; uint32_t last_ms,least_ms,stretched; };
 // in: the filter's keys, ok: the last read worked (when not, keys go up at once). Returns 1 when *report changed.
 static inline int amethyst_buttons_hold(struct AmethystButtonsHold *h,int ok,uint8_t in,uint64_t now,uint8_t *report) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add the two dictation entries UIKit's keyboard needs, and two QuartzCore switches, to the .GlobalPreferences.plist of a packed RAM Data seed, without macOS.
+"""Add the two dictation entries UIKit's keyboard needs, two QuartzCore switches and one for sharingd to the .GlobalPreferences.plist of a packed RAM Data seed, without macOS.
 
 Why: with no network, -[AFDictationConnection forcedOfflineDictationIsAvailableForLanguage:synchronous:] builds its cached set of installed
 languages from the preference "Offline Dictation Status" (domain com.apple.assistant.support). When that is missing, the set stays nil, and
@@ -15,6 +15,10 @@ The fourth, CAEnableDeepFramebuffer = false, is QuartzCore's switch for wide col
 HasExtendedColorDisplay) CA::OGL::get_flatten_surface_format caches layer groups that have transparency as 'b3a8', two planes read through
 the private Metal format 550. The Adreno has no such format and NativeMetal returns no texture, so the group is not drawn. With the switch
 off the caches are BGRA. The panel is driven with 8 bits a channel in any case.
+The fifth, hasDoneGenuineDeviceCheck = true (domain com.apple.Sharing), marks sharingd's one-time pass over the paired Bluetooth devices as
+done. Without a working Bluetooth daemon that pass waits for an answer for ever, inside the set-up of an object sharingd's main thread also
+needs, so sharingd answers nobody; Settings then waits 70 s for it before it shows the Wi-Fi password box (gpu42-16kaud57-trace). Nothing is
+paired on this phone, so the pass would have nothing to look at.
 Only preferences change: no Apple code is touched. They are read with CFPreferences' app functions, which also search .GlobalPreferences.
 
 The file must be stored uncompressed in one 4 KiB block (the seed's own files are). The edit rewrites that block, the inode's data stream
@@ -33,6 +37,7 @@ KEY = 'DictationLanguagesEnabled'
 STATUS = 'Offline Dictation Status'
 INDICATOR = 'CAEnableMedina'
 DEEP = 'CAEnableDeepFramebuffer'
+SHARING = 'hasDoneGenuineDeviceCheck'
 NAME = b'.GlobalPreferences.plist\0'
 MOBILE = 501
 
@@ -122,10 +127,10 @@ def main():
     size, block = struct.unpack_from('<Q', inode, size_at)[0], spans[0][2]
     old = plistlib.loads(raw[block][:size])
     names = args.languages.split(',')
-    new = {**old, KEY: {name: False for name in names}, STATUS: {name: {'Installed': False} for name in names if '-' in name}, INDICATOR: False, DEEP: False}
+    new = {**old, KEY: {name: False for name in names}, STATUS: {name: {'Installed': False} for name in names if '-' in name}, INDICATOR: False, DEEP: False, SHARING: True}
     if new == old:
         args.out.write_bytes(source)
-        print('nothing to change: the seed already has all four entries')
+        print('nothing to change: the seed already has all five entries')
         return
     data = plistlib.dumps(new, fmt=plistlib.FMT_BINARY)
     if len(data) > PAGE:

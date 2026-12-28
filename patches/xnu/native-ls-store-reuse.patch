@@ -1,0 +1,101 @@
+amethyst: ls-store-reuse=1 keeps LaunchServices' database across a boot: the semaphore com.apple.lsd.firstboot is there before lsd starts, so
+lsd does not forget the apps in the view over /Applications (UniXNU-marble MarbleAppPublication.c). Off without the argument.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8663,6 +8663,47 @@
+ 	vnode_put(vp);
+ 	return error;
+ }
++/* amethyst: ls-store-reuse=1 keeps LaunchServices' database across a boot. lsd tells a reboot by the POSIX semaphore com.apple.lsd.firstboot, which it
++ * creates when its first-boot work is done. That work (_LSServerCleanEphemeralMobileContainersForFirstBoot) forgets every volume that is not /,
++ * /private/var, /private/preboot or /private/var/mobile, with all apps on it: for us the view over /Applications, so Safari, Camera and the
++ * other staged apps, and nothing registers them again. With the semaphore there already, lsd behaves as after a restart of its own within
++ * one boot: it keeps the database as it is. Found first by UniXNU-marble (package/MarbleAppPublication.c, 304e7e03).
++ * The marker says that the database in this Data store was built with the staged apps in view. Status: reused * 1000000 is added. */
++static const char native_ls_store_marker[] = "/private/var/ngpu/ls-store-reuse-1";
++extern volatile int native_staged_union_status;
++static int
++native_ls_store_first_boot_done(proc_t p, user_addr_t scratch)
++{
++	static const char name[] = "com.apple.lsd.firstboot";
++	struct sem_open_args request = {.name = scratch + 0xc00, .oflag = O_CREAT, .mode = 0444, .value = 0};
++	user_addr_t semaphore = 0;
++	int error = copyout(name, request.name, sizeof(name));
++	if (!error) {
++		error = sem_open(p, &request, &semaphore);
++	}
++	if (!error) {
++		/* The name stays until sem_unlink, which nobody calls. */
++		struct sem_close_args close_request = {.sem = semaphore};
++		int32_t result = 0;
++		(void)sem_close(p, &close_request, &result);
++	}
++	return error;
++}
++static int
++native_ls_store_may_reuse(void)
++{
++	/* 1: asked for and the staged apps are in view, so this boot's database will do for the next one; 2: the last one can be used now */
++	uint32_t enabled = 0;
++	if (!PE_parse_boot_argn("ls-store-reuse", &enabled, sizeof(enabled)) || enabled != 1 || native_staged_union_status != 0) {
++		return 0;
++	}
++	vnode_t vp = NULLVP;
++	if (vnode_lookup(native_ls_store_marker, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current())) {
++		return 1;
++	}
++	vnode_put(vp);
++	return 2;
++}
+ static void
+ native_ls_store_drop(proc_t p, user_addr_t scratch)
+ {
+@@ -8683,7 +8724,10 @@
+ 	char (*containers)[64] = kalloc_data(128 * 64, Z_WAITOK);
+ 	char (*files)[64] = kalloc_data(8 * 64, Z_WAITOK);
+ 	char *path = kalloc_data(256, Z_WAITOK);
+-	int removed = 0, looked = 0;
++	int removed = 0, looked = 0, reused = 0, failed = 0;
++	const int may_reuse = native_ls_store_may_reuse();
++	/* No semaphore, no reuse: lsd would then take the staged apps out of the database. */
++	const int reuse = may_reuse == 2 && native_ls_store_first_boot_done(p, scratch) == 0;
+ 	if (!containers || !files || !path) {
+ 		native_ls_store_status = -ENOMEM;
+ 		goto done;
+@@ -8700,17 +8744,34 @@
+ 				continue;
+ 			}
+ 			looked++;
++			if (reuse) {
++				reused += n;
++				continue;
++			}
+ 			for (unsigned j = 0; j < n; ++j) {
+ 				snprintf(path, 256, "%s/%s/Library/Caches/%s", parents[k], containers[i], files[j]);
+ 				struct unlink_args request = {.path = scratch + 0xc00};
+ 				int32_t result = 0;
+ 				if (!copyout(path, request.path, strlen(path) + 1) && !unlink(p, &request, &result)) {
+ 					removed++;
++				} else {
++					failed++;
+ 				}
+ 			}
+ 		}
+ 	}
+-	native_ls_store_status = removed * 1000 + looked;
++	if (!reuse) {
++		/* A marker only ever stands beside a database this kind of boot builds: gone with every removal, back when the next may be reused. */
++		struct unlink_args request = {.path = scratch + 0xc00};
++		int32_t result = 0;
++		if (!copyout(native_ls_store_marker, request.path, sizeof(native_ls_store_marker))) {
++			(void)unlink(p, &request, &result);
++		}
++		if (may_reuse && !failed) {
++			(void)native_gpu_addon_write(native_ls_store_marker, (const uint8_t *)"1\n", 2, 0644, ctx);
++		}
++	}
++	native_ls_store_status = reused * 1000000 + removed * 1000 + looked;
+ done:
+ 	if (containers) {
+ 		kfree_data(containers, 128 * 64);

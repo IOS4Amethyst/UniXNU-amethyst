@@ -134,6 +134,8 @@ extern uint8_t native_bluetooth_boot_tail[256] __attribute__((weak_import));
 extern volatile uint32_t native_bluetooth_boot_tail_length __attribute__((weak_import));
 extern volatile uint32_t native_bluetooth_boot_state[12] __attribute__((weak_import));
 extern volatile uint32_t native_bluetooth_processes[4] __attribute__((weak_import));
+extern volatile int32_t native_bluetooth_runtime_state[6] __attribute__((weak_import));
+extern volatile int32_t qbt_transport_status[4] __attribute__((weak_import));
 extern char *volatile native_bluetooth_boot_text __attribute__((weak_import));
 extern volatile uint32_t native_bluetooth_boot_text_length __attribute__((weak_import));
 extern volatile uint32_t qbt_transport_activity[4] __attribute__((weak_import));
@@ -1292,6 +1294,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     if(&native_bluetooth_processes) {
       snprintf(row,sizeof row,"[bluetooth proc] bluetoothd=%u/%u BlueTool=%u/%u",
           native_bluetooth_processes[0],native_bluetooth_processes[1],native_bluetooth_processes[2],native_bluetooth_processes[3]);
+      at=put(out,at,cap,row,sizeof row);
+    }
+    /* Mount stage/status (5/0 is good), the device made for bluetoothd (0 good, -1 not tried), then the transport: its result (-1 waiting,
+     * 0 up, else errno), a start in progress, client sockets closed, the last channel request's error. */
+    if(&native_bluetooth_runtime_state && &qbt_transport_status) {
+      volatile int32_t *m=native_bluetooth_runtime_state,*t=qbt_transport_status;
+      snprintf(row,sizeof row,"[bluetooth runtime] files=%x library=%d/%d executables=%d/%d device=%d transport=%d starting=%d closed=%d channel=%d",
+          (uint32_t)m[0],m[1],m[2],m[3],m[4],m[5],t[0],t[1],t[2],t[3]);
       at=put(out,at,cap,row,sizeof row);
     }
     if(&native_bluetooth_boot_state && native_bluetooth_boot_state[0]) {

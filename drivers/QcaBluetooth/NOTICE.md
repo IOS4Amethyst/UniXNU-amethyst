@@ -24,4 +24,6 @@ The sheng board references are
 
 Taken from `rootstockos/UniXNU-asteroids` a3683b0 `drivers/QcaBluetooth`. Local changes: `qbt_identify`, `qbt_address_usable`, and
 `qbt_boot` keeping the controller's own address when it has one (`include/qbt.h`, `src/qbt_internal.h`, `src/qbt_linux.c`).
+`src/qbt_transport.c`: a stop and a start that overlap no longer answer each other (`starting`, `qbt_transport_release`), a second reader of
+`kern.qbt_power_on` waits for the running start, and a client that connected during a start is woken when it ends.
 Builds for this board define `QBT_SOC_TYPE=QCA_WCN6750`.

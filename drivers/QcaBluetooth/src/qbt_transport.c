@@ -51,6 +51,7 @@ static struct {
     uint8_t *rx,*tx;
     int boot;           /* -1 pending, 0 ready, else errno */
     bool power_pending;
+    bool starting;      /* amethyst: a start is queued with the owner; boot stays -1 (pending) until its result */
     int power_result;
     char firmware[64];
     uint64_t rx_dropped;
@@ -58,6 +59,9 @@ static struct {
 
 /* Native stack activity: power requests, boot-state reads, control connects, channel requests. */
 volatile uint32_t qbt_transport_activity[4];
+/* amethyst: for the boot log. bt_sk_note runs with the lock held. */
+volatile int32_t qbt_transport_status[4]={-1,0,0,0};
+static inline void bt_sk_note(void) {qbt_transport_status[0]=bt_sk.boot;qbt_transport_status[1]=bt_sk.starting;}
 static inline void bt_sk_count(unsigned index)
 {
     (void)__atomic_add_fetch(&qbt_transport_activity[index],1u,__ATOMIC_RELAXED);
@@ -134,6 +138,29 @@ bool qbt_transport_active(void)
     lck_mtx_lock(&bt_sk_lock);
     bool active=bt_sk.connected && !bt_sk.closing && bt_sk.rxring && bt_sk.txring && !bt_sk.boot;
     lck_mtx_unlock(&bt_sk_lock);return active;
+}
+
+/* amethyst: may the owner switch the controller off? Not while a client has it, with or without its channel. From a true answer on a new client finds
+ * it off and asks for a start, instead of one that is about to go away. */
+bool qbt_transport_release(void)
+{
+    lck_mtx_lock(&bt_sk_lock);
+    bool free=!bt_sk.starting && (!bt_sk.connected || bt_sk.closing);
+    if(free && !bt_sk.boot)bt_sk.boot=ENETDOWN;
+    bt_sk_note();
+    lck_mtx_unlock(&bt_sk_lock);return free;
+}
+/* amethyst: ask the owner for a start, with the lock held. Its I/O status is "pending" from here on. The owner only
+ * queues the request (qbt_transport_ops.power never calls back). */
+static int bt_sk_start_locked(void)
+{
+    if(bt_sk.starting)return 0;
+    int before=bt_sk.boot;
+    bt_sk.starting=true;if(before>0)bt_sk.boot=-1;
+    int error=bt_ops.power?bt_ops.power(bt_ops.context,true):ENXIO;
+    if(error){bt_sk.starting=false;bt_sk.boot=before;}
+    bt_sk_note();
+    return error;
 }
 
 /* Kernel pipe provider. */
@@ -292,11 +319,11 @@ static errno_t bt_sk_connect(kern_ctl_ref ref __unused,struct sockaddr_ctl *sac,
     if(bt_sk.connected) {lck_mtx_unlock(&bt_sk_lock);return EBUSY;}
     bt_sk.connected=true;bt_sk.closing=false;bt_sk.unit=sac->sc_unit;*unitinfo=&bt_sk;
     bt_sk_termios_default();
+    /* A client on a stopped controller restarts it; failures reach the client through I/O status. */
+    if(bt_sk.boot>0)(void)bt_sk_start_locked();
     lck_mtx_unlock(&bt_sk_lock);
     bt_sk_count(2);
     printf("[bluetooth sk] connect unit=%u pid=%d\n",sac->sc_unit,proc_pid(current_proc()));
-    /* A client on a stopped controller restarts it; failures reach the client through I/O status. */
-    if(bt_sk.boot>0 && bt_ops.power)(void)bt_ops.power(bt_ops.context,true);
     return 0;
 }
 static errno_t bt_sk_disconnect(kern_ctl_ref ref __unused,u_int32_t unit,void *unitinfo __unused)
@@ -314,6 +341,7 @@ static errno_t bt_sk_disconnect(kern_ctl_ref ref __unused,u_int32_t unit,void *u
     lck_mtx_lock(&bt_sk_lock);
     printf("[bluetooth sk] disconnect unit=%u rx_dropped=%llu\n",unit,bt_sk.rx_dropped);
     bt_sk.connected=bt_sk.closing=false;bt_sk.nexus=NULL;
+    qbt_transport_status[2]=qbt_transport_status[2]+1;
     /* A channel that outlives this session gets no more notifications; its ring_fini finds nothing to clear. */
     bt_sk.rxring=bt_sk.txring=NULL;
     bt_sk.rx_head=bt_sk.rx_len=bt_sk.tx_head=bt_sk.tx_len=0;
@@ -345,7 +373,7 @@ static errno_t bt_sk_setopt(kern_ctl_ref ref __unused,u_int32_t unit __unused,vo
         pid_t pid=proc_pid(current_proc());
         errno_t e=bt_sk_create(spec,pid,&ncd,provider,instance,&pool);
         lck_mtx_lock(&bt_sk_lock);
-        bt_sk.creating=false;
+        bt_sk.creating=false;qbt_transport_status[3]=e;
         if(!e) {bt_sk.ncd=ncd;bt_sk.pool=pool;uuid_copy(bt_sk.provider,provider);uuid_copy(bt_sk.instance,instance);}
         wakeup(&bt_sk.creating);
         lck_mtx_unlock(&bt_sk_lock);
@@ -409,12 +437,13 @@ static int bt_sk_power_on_sysctl SYSCTL_HANDLER_ARGS
     if(!req->oldptr)return SYSCTL_OUT(req,&result,sizeof(result));
     bt_sk_count(0);
     lck_mtx_lock(&bt_sk_lock);
-    if(bt_sk.power_pending || !bt_ops.power){lck_mtx_unlock(&bt_sk_lock);return EBUSY;}
-    bt_sk.power_pending=true;bt_sk.power_result=EINPROGRESS;
-    lck_mtx_unlock(&bt_sk_lock);
-    error=bt_ops.power(bt_ops.context,true);
-    lck_mtx_lock(&bt_sk_lock);
-    if(error){bt_sk.power_pending=false;bt_sk.power_result=error;}
+    if(!bt_ops.power){lck_mtx_unlock(&bt_sk_lock);return EBUSY;}
+    /* amethyst: a second reader waits for the same start. */
+    if(!bt_sk.power_pending) {
+        bt_sk.power_pending=true;bt_sk.power_result=EINPROGRESS;
+        error=bt_sk_start_locked();
+        if(error){bt_sk.power_pending=false;bt_sk.power_result=error;}
+    }
     struct timespec timeout={30,0};
     while(bt_sk.power_pending && !error)error=msleep(&bt_sk.power_pending,&bt_sk_lock,PZERO|PCATCH,"btpower",&timeout);
     result=bt_sk.power_result;lck_mtx_unlock(&bt_sk_lock);
@@ -451,18 +480,22 @@ void qbt_transport_power_result(bool enabled,int error,const char *firmware,uint
     lck_mtx_lock(&bt_sk_lock);
     if(firmware) strlcpy(bt_sk.firmware,firmware,sizeof(bt_sk.firmware));
     if(enabled && !error){bt_sk_speed=speed;bt_sk_termios_default();}
-    bt_sk.boot=error?error:enabled?0:ENETDOWN;
+    /* amethyst: a stop that finished while a start is queued does not answer that start. */
+    if(enabled)bt_sk.starting=false;
+    bt_sk.boot=!enabled && bt_sk.starting?-1:error?error:enabled?0:ENETDOWN;
+    bt_sk_note();
     if(!enabled || error)bt_sk.rx_head=bt_sk.rx_len=bt_sk.tx_head=bt_sk.tx_len=0;
-    bt_sk.power_pending=false;bt_sk.power_result=error;
+    if(enabled){bt_sk.power_pending=false;bt_sk.power_result=error;}
     kern_channel_ring_t rx=NULL,tx=NULL;
-    if(bt_sk.boot && bt_sk.connected && !bt_sk.closing) {
+    /* amethyst: also after a good start, for a client that was told to wait for it. */
+    if(bt_sk.connected && !bt_sk.closing) {
         rx=bt_sk.rxring;tx=bt_sk.txring;
         if(rx || tx) ++bt_sk.busy;
     }
     lck_mtx_unlock(&bt_sk_lock);
     wakeup(&bt_sk.boot);
     wakeup(&bt_sk.power_pending);
-    /* Wake blocked channel users so their next sync observes the error. The
+    /* Wake blocked channel users so their next sync observes the result. The
      * busy reference keeps both rings alive until notifications finish. */
     if(rx) (void)kern_channel_notify(rx,0);
     if(tx && tx!=rx) (void)kern_channel_notify(tx,0);

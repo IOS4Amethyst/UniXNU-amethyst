@@ -37,10 +37,14 @@ extern "C" volatile int32_t native_wpss_stats[16] __attribute__((weak_import));
 extern "C" volatile int32_t native_wlan_stats[16] __attribute__((weak_import));
 extern "C" volatile int32_t amethyst_audio_ioa2[16] __attribute__((weak_import));
 extern "C" volatile int32_t native_audio_stats[16] __attribute__((weak_import));
-extern "C" const QcomSmem *amethyst_shared_smem(void) __attribute__((weak_import));   // the modem work's shared owner (ModemShared.h)
-namespace asteroids_remote {const QcomSmem &smem();}                                  // the same window, in a tree without it
 extern "C" {
 volatile uint64_t native_bluetooth_stats[32];   // BootLog.c [bluetooth] and [bluetooth uart]
+volatile uint32_t native_bluetooth_processes[4];   // BootLog.c [bluetooth proc]: bluetoothd's pid and starts, BlueTool's pid and starts
+// Filled before launchd by patches/xnu/native-bluetooth-runtime-mounts.patch: files, library stage and status, executables stage and status, device.
+volatile int32_t native_bluetooth_runtime_state[6] = {0, 0, 0, 0, 0, -1};
+void proc_iterate(unsigned, int (*)(struct proc *, void *), void *, int (*)(struct proc *, void *), void *);
+int proc_pid(struct proc *);
+const char *proc_best_name(struct proc *);
 }
 
 namespace {
@@ -54,7 +58,7 @@ struct Bluetooth {
     uint64_t dmaAddress;
     struct qbt_geni geni;
     struct qbt *core;
-    uint32_t pending, powerRequest, started;
+    uint32_t pending, powerRequest, started, publishing, dead;
     unsigned stage, baud, source;
     uint8_t address[6];
     bool powered, clocked, irq, service, loopback, transport;
@@ -174,29 +178,37 @@ void firmwarePut(void *, const uint8_t *data, size_t size) {sheng_bt_firmware_re
 void logLine(void *, int, const char *line) {printf("[bluetooth] %s\n", line);}
 
 // A number that belongs to this phone: the chip serial the boot loader leaves in SMEM (read only), or the image's --unique-chip-id, which is
-// the owner's choice at build time. Neither is logged.
-unsigned chooseAddress() {
-    const QcomSmem *smem = amethyst_shared_smem ? amethyst_shared_smem() : nullptr;
-    if (!smem) smem = &asteroids_remote::smem();   // the shared owner answers only when another driver asked for it
-    QcomSmemPartition global;
-    uint32_t at = 0, size = 0;
-    if (smem && smem->base && !qcom_smem_partition(smem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &global) &&
-        !qcom_smem_find(smem, &global, AMETHYST_SOCINFO_ITEM, &at, &size) && !(at & 3) && size >= 4 &&
-        amethyst_bt_socinfo_ok(qcom_smem_read32(smem, at), size)) {
-        const uint32_t serial = qcom_smem_read32(smem, at + AMETHYST_SOCINFO_SERIAL);
-        if (amethyst_bt_address(reinterpret_cast<const uint8_t *>(&serial), sizeof serial, bt.address)) return SourceSerial;
-    }
+// the owner's choice at build time. Neither is logged. Its own read-only window: the drivers that also map SMEM start later than launchd may.
+unsigned chooseAddress(uint8_t out[6]) {
     unsigned source = SourceNone;
+    IODeviceMemory *memory = IODeviceMemory::withRange(0x81d00000, 0x200000);
+    IOMemoryMap *window = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
+    if (window) {
+        const QcomSmem smem = {reinterpret_cast<volatile uint8_t *>(window->getVirtualAddress()), 0x200000};
+        QcomSmemPartition global;
+        uint32_t at = 0, size = 0;
+        if (smem.base && !qcom_smem_partition(&smem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &global) &&
+            !qcom_smem_find(&smem, &global, AMETHYST_SOCINFO_ITEM, &at, &size) && !(at & 3) && size >= 4 &&
+            amethyst_bt_socinfo_ok(qcom_smem_read32(&smem, at), size)) {
+            const uint32_t serial = qcom_smem_read32(&smem, at + AMETHYST_SOCINFO_SERIAL);
+            if (amethyst_bt_address(reinterpret_cast<const uint8_t *>(&serial), sizeof serial, out)) source = SourceSerial;
+        }
+        window->release();
+    }
+    if (memory) memory->release();
+    if (source) return source;
     if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
         OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
-        if (id && amethyst_bt_address(static_cast<const uint8_t *>(id->getBytesNoCopy()), id->getLength(), bt.address)) source = SourceChosen;
+        if (id && amethyst_bt_address(static_cast<const uint8_t *>(id->getBytesNoCopy()), id->getLength(), out)) source = SourceChosen;
         chosen->release();
     }
     return source;
 }
 // What bluetoothd and MobileGestalt read: /chosen mac-address-bluetooth0, /arm-io/bluetooth, and a service of that name. Made at run time and only
-// at stage 5, so the device tree of every other boot is unchanged.
+// at stage 5, so the device tree of every other boot is unchanged. First before launchd, since bluetoothd looks once, at its start; again with
+// the address the controller really uses.
 bool publish(const uint8_t address[6]) {
+    while (__atomic_exchange_n(&bt.publishing, 1u, __ATOMIC_ACQUIRE)) IOSleep(1);
     static const uint32_t encoding = 1, speed = 3200000;
     static const char type[] = "bluetooth";
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
@@ -224,9 +236,10 @@ bool publish(const uint8_t address[6]) {
         if (ok) {radio->setName(type); ok = describe(radio) && radio->attach(provider);}
         if (ok) {bt.radio = radio; radio->registerService();}
         else OSSafeReleaseNULL(radio);
-    }
+    } else if (ok) ok = describe(bt.radio);
     OSSafeReleaseNULL(chosen);
     OSSafeReleaseNULL(node);
+    __atomic_store_n(&bt.publishing, 0u, __ATOMIC_RELEASE);
     return ok;
 }
 
@@ -281,7 +294,7 @@ int survey() {
             ++(i == 2 ? nvms : patches);
         }
     }
-    bt.source = chooseAddress();
+    bt.source = chooseAddress(bt.address);
     // The plan for a stand-in buffer at the bottom of memory; only the stream table matters here.
     const struct smmu_plan plan = smmu_plan_bypass(&kSmmuIo, AMETHYST_BT_SID, 0x80000000ull, kDmaBytes);
     const int g = gate(false);
@@ -443,8 +456,11 @@ int powerOff() {
 }
 
 int requestPower(void *, bool on) {
+    if (__atomic_load_n(&bt.dead, __ATOMIC_ACQUIRE)) return ENXIO;
+    const uint32_t want = on ? 1u : 2u;
     uint32_t expected = 0;
-    if (!__atomic_compare_exchange_n(&bt.powerRequest, &expected, on ? 1u : 2u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return EBUSY;
+    // The same request twice is one request.
+    if (!__atomic_compare_exchange_n(&bt.powerRequest, &expected, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && expected != want) return EBUSY;
     wake(nullptr);
     return 0;
 }
@@ -495,7 +511,10 @@ void serve() {
             qbt_step(bt.core);
             struct qbt_info info;
             qbt_get_info(bt.core, &info);
-            if (info.state == 3 || bt.geni.state == QBT_GENI_FAILED || (closeAt && t >= closeAt)) {
+            const bool broken = info.state == 3 || bt.geni.state == QBT_GENI_FAILED;
+            // A client that came back in the meantime keeps the controller; later ones find it off and start it.
+            if (closeAt && t >= closeAt && !broken && !qbt_transport_release()) closeAt = t + kSecond / 2;
+            if (broken || (closeAt && t >= closeAt)) {
                 const int error = info.state == 3 ? info.error : bt.geni.error;
                 (void)powerOff();
                 result(false, error);
@@ -515,33 +534,67 @@ void serve() {
         waitUntil(nullptr, next);
     }
 }
+// Ends a start that will not be tried again, and wakes whoever waits for it.
+void giveUp(int e) {
+    native_bluetooth_stats[0] = 3;
+    native_bluetooth_stats[1] = (uint64_t)(int64_t)e;
+    __atomic_store_n(&bt.dead, 1u, __ATOMIC_RELEASE);
+    if (bt.transport) qbt_transport_power_result(true, e < 0 ? -e : e, "", 0);
+    printf("[bluetooth] stage=%u gave up, result=%d\n", bt.stage, e);
+}
+bool openTransport() {
+    const struct qbt_transport_ops transport = {nullptr, wake, requestPower};
+    const int e = qbt_transport_init(&transport);
+    return !e || e == EALREADY;
+}
+int processSeen(struct proc *process, void *found) {
+    static const char *const names[] = {"bluetoothd", "BlueTool"};
+    const char *name = proc_best_name(process);
+    for (unsigned i = 0; name && i < 2; ++i) if (!strcmp(name, names[i])) static_cast<uint32_t *>(found)[i] = (uint32_t)proc_pid(process);
+    return 0;
+}
+// For the boot log only: are the two programs there, and how often did they start (as seen every two seconds)?
+void processWatch(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "bluetooth-procs");
+    for (;;) {
+        uint32_t found[2] = {0, 0};
+        proc_iterate(1u | 4u, processSeen, found, nullptr, nullptr);   // PROC_ALLPROCLIST | PROC_NOWAITTRANS
+        for (unsigned i = 0; i < 2; ++i) {
+            if (found[i] && found[i] != native_bluetooth_processes[i * 2]) native_bluetooth_processes[i * 2 + 1] = native_bluetooth_processes[i * 2 + 1] + 1;
+            native_bluetooth_processes[i * 2] = found[i];
+        }
+        IOSleep(2000);
+    }
+}
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "bluetooth");
+    // Before the wait for Wi-Fi: BlueTool may ask for the controller long before it is there, and then waits for this driver's answer.
+    if (bt.stage >= AmethystBtStack) {
+        if (!openTransport()) {giveUp(-ENOMEM); return;}
+        bt.transport = true;
+        thread_t watch = nullptr;
+        if (kernel_thread_start(processWatch, nullptr, &watch) == KERN_SUCCESS) thread_deallocate(watch);
+    }
     // The survey waits for Wi-Fi as well (its answers include what Wi-Fi leaves), but logs whatever the outcome.
-    if (!map(bt.tlmm, 0xf100000, 0x60000)) {native_bluetooth_stats[0] = 3; native_bluetooth_stats[1] = (uint64_t)-ENOMEM; return;}
+    if (!map(bt.tlmm, 0xf100000, 0x60000)) {giveUp(-ENOMEM); return;}
     const int ready = gate(true);
     native_bluetooth_stats[14] = 1;
     int e = survey();
     native_bluetooth_stats[20] = bt.stage << 4;
     native_bluetooth_stats[21] = bt.source;
     if (!e) e = ready;
-    if (e || bt.stage == AmethystBtSurvey) {
-        native_bluetooth_stats[0] = e ? 3 : 1;
-        native_bluetooth_stats[1] = (uint64_t)(int64_t)e;
-        printf("[bluetooth] stage=%u survey done, result=%d\n", bt.stage, e);
+    if (e) {giveUp(e); return;}
+    if (bt.stage == AmethystBtSurvey) {
+        native_bluetooth_stats[0] = 1;
+        native_bluetooth_stats[1] = 0;
+        printf("[bluetooth] stage=1 survey done\n");
         return;
     }
     const struct qbt_platform ops = {nullptr, allocate, release, nowNs, uartWrite, uartDrained, setRate, uartFlow, uartClock, pump, waitUntil,
                                      stackRx, firmwareGet, firmwarePut, logLine};
     bt.core = qbt_create(&ops);
-    if (!bt.core) {native_bluetooth_stats[0] = 3; native_bluetooth_stats[1] = (uint64_t)-ENOMEM; return;}
-    if (bt.stage >= AmethystBtFirmware && !bt.source) {result(true, -EADDRNOTAVAIL); return;}
-    if (bt.stage >= AmethystBtStack) {
-        const struct qbt_transport_ops transport = {nullptr, wake, requestPower};
-        e = qbt_transport_init(&transport);
-        if (e) {result(true, e > 0 ? -e : e); return;}
-        bt.transport = true;
-    }
+    if (!bt.core) {giveUp(-ENOMEM); return;}
+    if (bt.stage >= AmethystBtFirmware && !bt.source) {giveUp(-EADDRNOTAVAIL); return;}
     e = powerOn();
     if (e || bt.stage < AmethystBtFirmware) {
         const int off = powerOff();
@@ -550,13 +603,8 @@ void worker(void *, wait_result_t) {
     result(true, e);
     if (bt.stage >= AmethystBtFirmware && (!e || bt.transport)) serve();
 }
-}  // namespace
-
-// AmethystTouchSnapshot.cpp calls this every log round.
-extern "C" void amethyst_bluetooth_probe(void) {
-    if (bt.started) return;
+unsigned readStage() {
     unsigned stage = 0;
-    bt.started = 1;
     if (!PE_parse_boot_argn("bt", &stage, sizeof stage)) {
         if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
             OSData *value = OSDynamicCast(OSData, chosen->getProperty("amethyst-bt"));
@@ -564,10 +612,27 @@ extern "C" void amethyst_bluetooth_probe(void) {
             chosen->release();
         }
     }
-    if (!stage || stage > AmethystBtStack) return;
+    return stage > AmethystBtStack ? 0 : stage;
+}
+}  // namespace
+
+// patches/xnu/native-bluetooth-runtime-mounts.patch, before launchd starts: does this boot want bluetoothd's side, and then make what it looks for.
+extern "C" int amethyst_bluetooth_wants_stack(void) {return readStage() == AmethystBtStack;}
+extern "C" int amethyst_bluetooth_prepare(void) {
+    uint8_t address[6];
+    if (!chooseAddress(address)) return EADDRNOTAVAIL;
+    if (!openTransport()) return ENOMEM;
+    return publish(address) ? 0 : ENODEV;
+}
+// AmethystTouchSnapshot.cpp calls this every log round.
+extern "C" void amethyst_bluetooth_probe(void) {
+    if (bt.started) return;
+    bt.started = 1;
+    const unsigned stage = readStage();
+    if (!stage) return;
     bt.stage = stage;
     native_bluetooth_stats[0] = 1;
     thread_t thread = nullptr;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
-    else native_bluetooth_stats[0] = 3;
+    else giveUp(-ENOMEM);
 }

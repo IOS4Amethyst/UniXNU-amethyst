@@ -602,6 +602,9 @@ unsigned decoderDevice() {
 unsigned encoderDevice() {
     static unsigned device = ~0u;
     if (device != ~0u) return device;
+    int allowed = 1;   // vt-encoder=0: no encoder is offered
+    PE_parse_boot_argn("vt-encoder", &allowed, sizeof allowed);
+    if (!allowed) return ~0u;
     for (unsigned d = 0; d < iris_media_devices(); ++d) {
         if (!iris_media_is_up(d) || !strnstr(iris_media_card(d), "encoder", 33)) continue;
         iris_media_set_sink(d, mediaSink, reinterpret_cast<void *>(uintptr_t(d)));

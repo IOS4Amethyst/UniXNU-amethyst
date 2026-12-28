@@ -632,7 +632,7 @@ for stem in ('GeniI2c', 'SoftI2c', 'ShengGpr', 'ShengAudioReach', 'AmethystAmps'
 print('Audio: NativeIOA2Audio bound to the D94 IOAudio2Family, speaker path and haptics built')
 # Video (package/video, drivers/QcomIris): left out of the kernel unless AMETHYST_VIDEO=1 is set for the build, and even then nothing runs
 # without /chosen amethyst-video (or avid=N). It uses the ArmSmmu4K objects of the GPU archive, so it needs the GPU link. The driver is
-# GPL-2.0-only (drivers/QcomIris/ORIGIN.md). No encoder.
+# GPL-2.0-only (drivers/QcomIris/ORIGIN.md). The H.264/HEVC encoder is built in; vt-encoder=0 hides it.
 if os.environ.get('AMETHYST_VIDEO') == '1':
     VIDEO_KIT = ROOT / 'kits' / KIT / 'video'
     IRIS = (ROOT / 'kits' / KIT).resolve().parent / 'drivers/QcomIris'
@@ -645,7 +645,7 @@ if os.environ.get('AMETHYST_VIDEO') == '1':
     require((SMMU4K / 'ArmSmmu4KLive.h').is_file(), f'{SMMU4K}: set ARM_SMMU_4K_DIR to the ArmSmmu4K sources of the GPU archive')
     require(run(['git', '-C', SMMU4K, 'rev-parse', 'HEAD'], text=True).strip() == '83969cd874503e65997ff7639f7dcf3d0a92cd17' and
             not run(['git', '-C', SMMU4K, 'status', '--porcelain', '-uno'], text=True).strip(), f'{SMMU4K}: not the GPU archive\'s ArmSmmu4K 83969cd')
-    video_flags = ('-DQCOM_IRIS_HEAP_TABLES=1', '-DQCOM_IRIS_MAX_4K=1', '-DVT_BOARD_REGISTER=1', '-mgeneral-regs-only')
+    video_flags = ('-DQCOM_IRIS_HEAP_TABLES=1', '-DQCOM_IRIS_ENABLE_ENCODER=1', '-DQCOM_IRIS_MAX_4K=1', '-DVT_BOARD_REGISTER=1', '-mgeneral-regs-only')
     for directory in (VIDEO_KIT, WIFI_KIT, ROOT / 'kits' / KIT, IRIS / 'include', IRIS / 'src', IRIS / 'kernel', IRIS / 'amethyst', IRIS / 'shim',
                       iris_linux, SMMU4K):
         video_flags += ('-I', str(directory))

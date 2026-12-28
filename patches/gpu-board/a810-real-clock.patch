@@ -1,0 +1,56 @@
+--- a/GpuPowerProbe.cpp
++++ b/GpuPowerProbe.cpp
+@@ -1732,6 +1732,16 @@
+     return (uint64_t)hi2 << 32 | lo;
+ }
+ uint64_t gpuMHz(unsigned level) {return gStartup.gpu[level].hz / 1000000;}
++// amethyst: the clock the GPU really runs at. CP counter 0 counts every GPU cycle (hw_init: CP_PERFCTR_CP_SEL(0) = 1); it is read only while
++// the GPU works, in two windows in a row at one level. [level] the highest MHz seen there, [16 + level] the newest.
++extern "C" {volatile uint32_t native_gpu_real_mhz[32];}
++uint64_t gpuCycles() {
++    uint32_t hi = 0, lo = 0, hi2 = 0;
++    const uint32_t at = GPB_GPU_REG(A810_RBBM_PERFCTR_CP(0)), above = GPB_GPU_REG(A810_RBBM_PERFCTR_CP(0) + 1);
++    if (gxRead(nullptr, GPB_WIN_GPU, above, &hi) || gxRead(nullptr, GPB_WIN_GPU, at, &lo) || gxRead(nullptr, GPB_WIN_GPU, above, &hi2)) return 0;
++    if (hi2 != hi && gxRead(nullptr, GPB_WIN_GPU, at, &lo)) return 0;
++    return (uint64_t)hi2 << 32 | lo;
++}
+ bool gpuVote(unsigned level) {
+     unsigned bw = 0;
+     const unsigned perf = ShengGmuPerfVote(level, &bw);
+@@ -1799,6 +1809,7 @@
+     uint64_t restAbs = 0;
+     nanoseconds_to_absolutetime((uint64_t)restMs * 1000000, &restAbs);
+     unsigned before = 0;   // the level a pause began at
++    uint64_t cycles = 0, cyclesAt = 0;   // the last reading of the cycle counter, 0 after a window without much work or a level change
+     for (;;) {
+         IOSleep(16);
+         gpuTimeFences();
+@@ -1811,6 +1822,19 @@
+         const unsigned ceiling = gpuThermalCeiling(mhz, most), floor = lowest < ceiling ? lowest : ceiling;
+         if (!ns) continue;
+         winBusy += busyNs; winNs += ns; atLevel[cur] += ns;
++        if (busyNs * 100 > ns * 90 && cur < 16) {
++            const uint64_t c = gpuCycles(), now = mach_absolute_time();
++            uint64_t span = 0;
++            absolutetime_to_nanoseconds(now - cyclesAt, &span);
++            if (cycles && c > cycles && span) {
++                const uint32_t real = uint32_t((c - cycles) * 1000 / span);
++                native_gpu_real_mhz[16 + cur] = real;
++                if (real > native_gpu_real_mhz[cur]) native_gpu_real_mhz[cur] = real;
++            }
++            cycles = c; cyclesAt = now;
++        } else {
++            cycles = 0;
++        }
+         // T40e2: activity is new submissions or a busy share over 2 % of the window. busyNs > 0 || rptr != wptr never settled on the 3a:
+         // 4 submissions in two minutes at 0 % busy and the idle drop never fired (T40e2 log, 63-194 s).
+         const uint32_t submits = &native_adreno_submit_ibs ? native_adreno_submit_ibs[0] : 0;
+@@ -1869,7 +1893,7 @@
+         if (want < low) want = low;
+         if (want > ceiling) want = ceiling;
+         if (want != cur) {
+-            if (gpuVote(want)) {hold = want > cur; cur = want; native_gpu_dcvs[1] = cur; native_gpu_dcvs[2] = native_gpu_dcvs[2] + 1;}
++            if (gpuVote(want)) {hold = want > cur; cur = want; cycles = 0; native_gpu_dcvs[1] = cur; native_gpu_dcvs[2] = native_gpu_dcvs[2] + 1;}
+             else native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
+             down = 0;
+         }

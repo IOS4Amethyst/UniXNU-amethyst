@@ -429,6 +429,7 @@ findings = [
   "A submission pins only its IBs: freeing a texture a queued job still read left the GPU on a translation fault and the CP stuck (V56, spamming Spotlight). NativeAdreno 26c1da7 keeps a freed BO mapped until the client's pending jobs pass it.",
   "NativeAdreno detects hangs but nothing installs its restart hook, so a hang is counted and never recovered.",
   "The GPU service needs two classes, AGXAccelerator and its child AGXAcceleratorGAdreno: the shared app sandbox rule asks for the prefix AGXAcceleratorG, SpringBoard's protobox profile for AGXAccelerator itself. With the child alone SpringBoard had no GPU and Safari's tab view lost its background (kaud48 to kaud63, right again in kaud64).",
+  "patches/gpu-board/a810-real-clock.patch reads the cycle counter in windows more than 90 per cent busy, to compare the real clock with the requested one. Not in the archive recipe and not run on the phone yet.",
 ]
 completion = [
   "GPU submissions complete, mapping/fence handling is correct, a known image renders, and the selected Metal client presents it.",
@@ -743,6 +744,7 @@ findings = [
   "Test kernels use the unchanged original pe_init.o object; hand-assembled pe_init flags caused an earlier regression.",
   "pack-log.py --aks adds sheng-aks=1; --fb-gpu adds sheng-fb-gpu=1 sheng-vsync=120 and requires --gpu-addon.",
   "The GPU archive pinned in scripts/prepare-d94-gpu-link.py is older than patches/native-adreno: a810-map-here and a810-accelerator-class-family need it built and qualified again.",
+  "patches/gpu-board/a810-real-clock.patch applies after the thermal and rest-level patches; add it to scripts/d94-gpu-compile.py once it has run on the phone.",
 ]
 completion = [
   "Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit.",
@@ -832,6 +834,7 @@ findings = [
   "Row 48 shows the swap rejection reason (why=, surface format and planes) once a swap is refused.",
   "scripts/log/check-goodix-diff.c held its swipe 600 frames, which reached the iOS 27 header's 600-frame stuck limit; it now holds short of either header's limit and passes against package/touch (scripts/test-touch-typing.py).",
   "boot-ui-trace=2 follows sharingd and WebKit's processes, and [cpu top] adds the user stack of one of the four busiest threads per pass.",
+  "[gpu real MHz] shows the measured GPU clock per level (CP cycle counter), and [gpu dcvs] names the A810's own speeds; the older labels were another phone's. Not run on the phone yet.",
 ]
 completion = [
   "Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result.",

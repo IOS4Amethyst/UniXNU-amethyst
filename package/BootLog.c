@@ -502,6 +502,8 @@ extern uint32_t sheng_prof_cpu[8] __attribute__((weak_import));
 extern uint32_t sheng_prof_idle __attribute__((weak_import));
 extern int amethyst_aes_state __attribute__((weak_import));
 extern volatile uint32_t native_aes_completed __attribute__((weak_import)), native_aes_refused_queries __attribute__((weak_import));
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import)), amethyst_screen_offs __attribute__((weak_import));
+extern volatile uint64_t amethyst_screen_off_total __attribute__((weak_import)), amethyst_screen_off_since __attribute__((weak_import));
 extern unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 extern void proc_name(int pid, char *buf, int size);
 extern size_t amethyst_exit_rows(char *out, size_t cap) __attribute__((weak_import));
@@ -989,6 +991,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     char row[80];
     snprintf(row, sizeof row, "[aes] st=%d done=%llu refused=%llu", amethyst_aes_state,
              &native_aes_completed ? (unsigned long long)native_aes_completed : 0, &native_aes_refused_queries ? (unsigned long long)native_aes_refused_queries : 0);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // [screen]: 1 while the panel sleeps, how often it went to sleep, and the whole time asleep (AmethystPanel.cpp).
+  if (&amethyst_screen_offs && &native_legacy_panel_off && &amethyst_screen_off_total && &amethyst_screen_off_since) {
+    char row[80];
+    const uint64_t since = amethyst_screen_off_since, now = mach_absolute_time();
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(amethyst_screen_off_total + (since && now > since ? now - since : 0), &ns);
+    snprintf(row, sizeof row, "[screen] off=%u n=%u ms=%llu", native_legacy_panel_off, amethyst_screen_offs, (unsigned long long)(ns / 1000000));
     at = put(out, at, cap, row, sizeof row);
   }
   // [cpu wake], [cpu psci], and with diag=1 [cpuN] and [cpuN timer]: what wakes the cores (ArmCpu.cpp, armcpu_stats_row).

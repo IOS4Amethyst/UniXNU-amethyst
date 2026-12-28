@@ -33,6 +33,10 @@ extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __a
 // timed out, [10] last command's time (us), [11] last level written, [12] panel state (1 on, 0 off), [13] brightness requests from iOS,
 // [14] last error, [15] the scheduled line
 extern "C" {volatile int32_t native_panel_stats[16];}
+// The kernel's screen-off flag (native-armcpu-platform-hooks.patch): ArmCpu's idle power-down reads it. The [screen] row: times the
+// screen went off, whole time off so far, and since when it is off (mach time, 0 while on).
+extern "C" volatile uint32_t native_legacy_panel_off;
+extern "C" {volatile uint32_t amethyst_screen_offs; volatile uint64_t amethyst_screen_off_total, amethyst_screen_off_since;}
 
 namespace {
 constexpr uint64_t kDsi0 = 0x0ae94000, kDsiBytes = 0x1000;
@@ -125,10 +129,24 @@ extern "C" int amethyst_panel_level(uint32_t level) {
 extern "C" int amethyst_panel_power(bool on) {
     if (!gDsi) return -1;
     IOLockLock(gLock);
+    // On: cleared before the panel wakes, so no core starts a power-down while the first picture is drawn.
+    if (on) {
+        __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
+        const uint64_t since = __atomic_exchange_n(&amethyst_screen_off_since, 0ull, __ATOMIC_ACQ_REL);
+        if (since) __atomic_fetch_add(&amethyst_screen_off_total, mach_absolute_time() - since, __ATOMIC_RELAXED);
+    }
     int rc = dcsShort(on ? 0x11 : 0x28);
     if (on) IOSleep(120);
     rc |= dcsShort(on ? 0x29 : 0x10);
     IOSleep(on ? 10 : 120);
+    // Off: only when the panel took both commands.
+    if (!on && !rc) {
+        if (!amethyst_screen_off_since) {
+            __atomic_store_n(&amethyst_screen_off_since, mach_absolute_time(), __ATOMIC_RELEASE);
+            __atomic_fetch_add(&amethyst_screen_offs, 1u, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&native_legacy_panel_off, 1u, __ATOMIC_RELEASE);
+    }
     IOLockUnlock(gLock);
     if (!rc) native_panel_stats[12] = on ? 1 : 0;
     return rc;

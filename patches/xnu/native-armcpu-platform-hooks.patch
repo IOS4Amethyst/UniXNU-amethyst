@@ -1,21 +1,31 @@
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
-@@ -76,6 +76,28 @@
+@@ -38,6 +38,7 @@
+ #include <kern/percpu.h>
+ #include <kern/thread.h>
+ #include <kern/timer_queue.h>
++#include <kern/timer_call.h>
+ #include <kern/cpc.h>
+ #include <kern/monotonic.h>
+ #include <arm/cpu_data.h>
+@@ -76,6 +77,68 @@
  extern boolean_t        idle_enable;
  extern uint64_t         wake_abstime;
  
 +/*
-+ * amethyst: UniXNU v2 ArmCpu links against the platform sleep and PSCI idle hooks of sheng's board patches
-+ * (sheng-platform-sleep, sheng-psci-idle). This board defines them and never calls them: ArmCpu installs them only
-+ * with platform-sleep=1 or armcpu-psci-idle, which the amethyst command line does not pass.
++ * amethyst: the platform sleep and CPU idle power-down hooks UniXNU v2 ArmCpu installs (UniXNU-sheng, sheng-platform-sleep and
++ * sheng-psci-idle). The idle hooks are called from cpu_idle and cpu_idle_exit below and do something only with
++ * armcpu-psci-idle != 0. enter returns TRUE if it did the idle wait itself and FALSE to use WFI. A core that lost power comes
++ * back through LowResetVectorBase, resume_idle_cpu, arm_init_idle_cpu and cpu_idle_exit(TRUE), where resume sets up its interrupt
++ * controller again. The sleep hook is only defined, never called: this board has no system sleep yet.
 + */
 +void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
 +boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
 +    boolean_t (*migrate_local_timers)(void)) = NULL;
 +void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = NULL;
 +/*
-+ * amethyst: the board state ArmCpu's PSCI idle path reads (sheng's GopFramebuffer, power and scheduler patches). Idle
-+ * power-down is never enabled here, so these only satisfy the link: panel on, not sleeping, no GPU render pending.
++ * amethyst: the board state ArmCpu's idle policy reads. The panel driver (package/touch/AmethystPanel.cpp) sets
++ * native_legacy_panel_off while the panel sleeps. Not sleeping and no GPU render pending are fixed.
 + */
 +volatile uint32_t native_legacy_panel_off = 0;
 +volatile uint32_t sheng_system_sleeping = 0;
@@ -26,6 +36,90 @@
 +	return false;
 +}
 +
++/* What a core reads after a reset, before its caches are on, has to be in memory: clean to the point of coherency. */
++static void
++sheng_clean_poc(const void *start, size_t length)
++{
++	uint64_t ctr;
++	__asm__ volatile ("mrs %0, ctr_el0" : "=r" (ctr));
++	uintptr_t line = (uintptr_t)4 << ((ctr >> 16) & 15);
++	uintptr_t addr = (uintptr_t)start & ~(line - 1);
++	uintptr_t end = (uintptr_t)start + length;
++	for (; addr < end; addr += line) {
++		__asm__ volatile ("dc cvac, %0" :: "r" (addr) : "memory");
++	}
++	__builtin_arm_dsb(DSB_SY);
++}
++
++/* A powered-down core has no timer: hand its queued timers to the boot core, which never powers down. FALSE: stay in WFI. */
++static boolean_t
++sheng_idle_migrate_timers(void)
++{
++	cpu_data_t *cdp = getCpuDatap();
++	processor_t processor = current_processor();
++	if (cdp == &BootCpuData ||
++	    cdp->idle_timer_deadline != 0ULL ||
++	    running_timers_deadline(processor) != EndOfAllTime) {
++		return FALSE;
++	}
++	if (cdp->rtclock_timer.deadline == EndOfAllTime) {
++		return TRUE;
++	}
++	int moved = timer_queue_migrate(&cdp->rtclock_timer.queue, &BootCpuData.rtclock_timer.queue);
++	if (moved > 0) {
++		cdp->rtclock_timer.deadline = EndOfAllTime;
++		setPop(EndOfAllTime);
++		return TRUE;
++	}
++	return FALSE;
++}
++
  #if WITH_CLASSIC_S2R
  void sleep_token_buffer_init(void);
  #endif
+@@ -608,11 +671,22 @@
+ 		typhoon_prepare_for_wfi();
+ #endif
+ 		__builtin_arm_dsb(DSB_SY);
++		boolean_t idle_handled = FALSE;
++		if (arm64_platform_idle_enter_hook != NULL) {
++			boolean_t no_local_timer = (cpu_data_ptr != &BootCpuData &&
++			    cpu_data_ptr->idle_timer_deadline == 0ULL &&
++			    cpu_data_ptr->rtclock_timer.deadline == EndOfAllTime &&
++			    running_timers_deadline(processor) == EndOfAllTime);
++			idle_handled = arm64_platform_idle_enter_hook(cpu_data_ptr->cpu_id,
++			    no_local_timer, sheng_idle_migrate_timers);
++		}
++		if (!idle_handled) {
+ #if HAS_RETENTION_STATE
+-		arm64_retention_wfi();
++			arm64_retention_wfi();
+ #else
+-		__builtin_arm_wfi();
++			__builtin_arm_wfi();
+ #endif
++		}
+ 
+ #if defined(APPLETYPHOON)
+ 		// <rdar://problem/15827409> CPU1 Stuck in WFIWT Because of MMU Prefetch
+@@ -664,6 +738,10 @@
+ 	/* Back from WFI, unlock OSLAR and EDLAR. */
+ 	if (from_reset) {
+ 		configure_coresight_registers(cpu_data_ptr);
++		ClearIdlePop(FALSE);
++		if (arm64_platform_idle_resume_hook != NULL) {
++			arm64_platform_idle_resume_hook(cpu_data_ptr->cpu_id);
++		}
+ 	}
+ 
+ #if CONFIG_CPU_COUNTERS
+@@ -1273,6 +1351,9 @@
+ 	cpu_data_ptr->cpu_reset_handler = resume_idle_cpu_paddr;
+ #endif
+ 	clean_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
++	sheng_clean_poc(cpu_data_ptr, sizeof(cpu_data_t));
++	sheng_clean_poc(CpuDataEntries, sizeof(CpuDataEntries));
++	sheng_clean_poc(&cpu_ttep, sizeof(cpu_ttep));
+ }
+ 
+ _Atomic uint32_t cpu_idle_count = 0;

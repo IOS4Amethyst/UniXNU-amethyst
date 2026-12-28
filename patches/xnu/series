@@ -25,3 +25,5 @@ native-ls-store-persist.patch
 native-pf-empty-starters.patch
 # amethyst: interrupt sampling profile for the boot log's [prof] rows, off unless prof=N
 native-cpu-sampler.patch
+# amethyst: ls-store-keep=1 keeps a complete LaunchServices database, so lsd does not register every app again at each boot
+native-ls-store-keep.patch

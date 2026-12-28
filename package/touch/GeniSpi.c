@@ -254,6 +254,11 @@ static int transfer_dma(struct geni_spi *s, const uint8_t *tx, uint8_t *rx, size
         wr(s, SE_DMA_TX_ATTR, GENI_DMA_TX_ATTR_EOT_BUF);
         wr(s, SE_DMA_TX_LEN, (uint32_t)len);
     }
+    if (s->sleep_us) {
+        // cur_speed_hz is the ceiling the divider was chosen for, so the wire time is at least this long.
+        const uint64_t wire = (uint64_t)len * 8 * 1000000 / s->cur_speed_hz;
+        if (wire >= GENI_SLEEP_MIN_US) s->sleep_us(s->se.ctx, (unsigned)(wire - GENI_SLEEP_MARGIN_US));
+    }
     int tx_done = !tx, rx_done = !rx, status = GENI_ERR_TIMEOUT;
     for (unsigned n = 0; n < s->poll_limit; n++) {
         uint32_t ts = tx ? rd(s, SE_DMA_TX_IRQ_STAT) : 0, rs = rx ? rd(s, SE_DMA_RX_IRQ_STAT) : 0;

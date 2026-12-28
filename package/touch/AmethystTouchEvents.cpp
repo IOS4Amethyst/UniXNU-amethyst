@@ -269,7 +269,17 @@ void hidPublish() {
     amethyst_touch_hid_shorts=diff.shorts;
     amethyst_touch_hid_published=amethyst_touch_hid_published+1;
 }
+// A frame is about 2.9 ms on the wire and one comes every 6 ms, finger or not: polling for it kept 46 % of a CPU busy for the whole
+// boot (kaud86-kaud101, thread "-" t283). No leeway: the timer's usual slack for kernel threads would add up to 0.4 ms per frame.
+int sleepEvent;
+void wireSleep(void *,unsigned us) {
+    assert_wait_timeout_with_leeway(&sleepEvent,THREAD_UNINT,TIMEOUT_URGENCY_SYS_CRITICAL,us,0,NSEC_PER_USEC);
+    thread_block(THREAD_CONTINUE_NULL);
+}
 void frameWorker(void *,wait_result_t) {
+    thread_set_thread_name(current_thread(),"amethyst-touch");
+    unsigned spin=0;
+    if(!PE_parse_boot_argn("amethyst-touch-spin",&spin,sizeof spin) || spin!=1)engine->sleep_us=wireSleep;
     framePublish();
     for(;;) {
         ++fstats.polls;

@@ -245,7 +245,7 @@ int gate(bool wait) {
     for (;;) {
         const int wpss = &native_wpss_stats ? native_wpss_stats[0] : 0, wlan = &native_wlan_stats ? native_wlan_stats[0] : 0;
         const int rails = &native_wlan_stats ? native_wlan_stats[1] : 0;
-        const bool busy = audio && audio <= 7 && &amethyst_audio_ioa2 && !amethyst_audio_ioa2[0] && !(&native_audio_stats && native_audio_stats[0] < 0 && native_audio_stats[0] > -5);
+        const bool busy = (audio & 7) && &amethyst_audio_ioa2 && !amethyst_audio_ioa2[0] && !(&native_audio_stats && native_audio_stats[0] < 0 && native_audio_stats[0] > -5);
         const int g = amethyst_bt_gate(wifi, wpss, wlan, rails, pinIn(kWlEnable), busy);
         if (g == AmethystBtGo) return 0;
         if (g == AmethystBtNoWifi) return -ENETDOWN;

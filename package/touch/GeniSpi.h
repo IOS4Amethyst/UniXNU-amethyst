@@ -162,6 +162,8 @@
 #define GENI_ERR_TIMEOUT (-110)
 #define GENI_ERR_IO (-5)
 #define GENI_ERR_NOTSUP (-95)
+#define GENI_SLEEP_MIN_US 300u      // shorter transfers are polled from the start
+#define GENI_SLEEP_MARGIN_US 100u   // wake this long before the wire time ends
 
 struct geni_io {
     void *ctx;
@@ -191,6 +193,9 @@ struct geni_spi {
     uint32_t snap_irq, snap_status, snap_txfs, snap_rxfs;  // registers read just before a timed-out transfer is cancelled
     uint32_t snap_dma_tx, snap_dma_rx, snap_dma_txin, snap_dma_rxin;
     int snap_valid;
+    // Optional: a sleep for the known wire time of a long DMA transfer, so that only its end is polled. Thread context without
+    // locks only; NULL keeps the busy wait. It may return late, never early by design (early only costs polling).
+    void (*sleep_us)(void *ctx, unsigned us);
     uint32_t last_tx_in, last_rx_in;                  // SE_DMA_{TX,RX}_LEN_IN after the latest DMA transfer: bytes the engine moved
     // SE DMA mode (for engines whose FIFO interface is disabled and that cannot be re-enabled from the host): transfers go
     // through two caller-provided buffers that the serial engine's DMA master can reach at tx_phys/rx_phys. The caller owns

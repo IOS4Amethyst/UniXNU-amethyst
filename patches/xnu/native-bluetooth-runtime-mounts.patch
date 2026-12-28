@@ -36,8 +36,8 @@ UniXNU-asteroids' zzzzzzzzze-board-bluetooth-runtime-mount.patch. Applies after 
 + * and /usr/lib by the same read-only unions as the rest of the add-on; the library first, since the daemon does not start without it. Only with bt=5
 + * and only when this boot's add-on carries all four files; otherwise the OS's own programs run as before. The driver then publishes the device
 + * bluetoothd looks for once, at its start, and accepts start requests. Result: BootLog.c's row [bluetooth runtime]. */
-+extern int amethyst_bluetooth_wants_stack(void) __attribute__((weak_import));
-+extern int amethyst_bluetooth_prepare(void) __attribute__((weak_import));
++extern int native_bluetooth_wants_stack(void) __attribute__((weak_import));
++extern int native_bluetooth_prepare(void) __attribute__((weak_import));
 +extern volatile int native_bluetooth_runtime_state[6] __attribute__((weak_import));
 +static void
 +native_bluetooth_runtime_mounts(proc_t p, user_addr_t scratch)
@@ -45,7 +45,7 @@ UniXNU-asteroids' zzzzzzzzze-board-bluetooth-runtime-mount.patch. Applies after 
 +	static const char lib_source[] = "/private/var/ngpu/bluetooth-lib", lib_point[] = "/usr/lib";
 +	static const char bin_source[] = "/private/var/ngpu/bluetooth-bin", bin_point[] = "/usr/sbin";
 +	volatile int *state = native_bluetooth_runtime_state;
-+	if (!&native_bluetooth_runtime_state || !amethyst_bluetooth_wants_stack || !amethyst_bluetooth_prepare || !amethyst_bluetooth_wants_stack()) {
++	if (!&native_bluetooth_runtime_state || !native_bluetooth_wants_stack || !native_bluetooth_prepare || !native_bluetooth_wants_stack()) {
 +		return;
 +	}
 +	state[0] = (int)native_bluetooth_runtime_files;
@@ -57,7 +57,7 @@ UniXNU-asteroids' zzzzzzzzze-board-bluetooth-runtime-mount.patch. Applies after 
 +			    "/usr/sbin/QcaBluetooth.runtime", &state[3], &state[4]);
 +		}
 +		if (state[3] == 5) {
-+			state[5] = amethyst_bluetooth_prepare();
++			state[5] = native_bluetooth_prepare();
 +		}
 +	}
 +}

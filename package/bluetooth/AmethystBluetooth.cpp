@@ -617,8 +617,8 @@ unsigned readStage() {
 }  // namespace
 
 // patches/xnu/native-bluetooth-runtime-mounts.patch, before launchd starts: does this boot want bluetoothd's side, and then make what it looks for.
-extern "C" int amethyst_bluetooth_wants_stack(void) {return readStage() == AmethystBtStack;}
-extern "C" int amethyst_bluetooth_prepare(void) {
+extern "C" int native_bluetooth_wants_stack(void) {return readStage() == AmethystBtStack;}
+extern "C" int native_bluetooth_prepare(void) {
     uint8_t address[6];
     if (!chooseAddress(address)) return EADDRNOTAVAIL;
     if (!openTransport()) return ENOMEM;

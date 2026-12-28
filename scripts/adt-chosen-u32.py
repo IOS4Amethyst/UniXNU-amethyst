@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Set u32 properties of /chosen in an Apple device tree: the switches that no longer fit on the boot command line.
+"""Set u32 properties of /chosen, or of another top-level node (node/name), in an Apple device tree: the switches that no longer fit
+on the boot command line, and the kernel's /defaults.
 
 Usage: adt-chosen-u32.py <in.adt> <out.adt> name=value [name=value ...]     (value: a number, or "off" to remove the property)
-Modem: amethyst-modem=N amethyst-wifi-window=1 [amethyst-modem-loadstate=1] (package/modem/AmethystModem.cpp)."""
+Modem: amethyst-modem=N amethyst-wifi-window=1 [amethyst-modem-loadstate=1] (package/modem/AmethystModem.cpp).
+Sleep: defaults/sleep-disabled=1. Without it iOS puts the unplugged phone to system sleep when the screen is off, which this board can
+neither finish nor leave (kaud126: black screen, IOPMrootDomain spinning). UniXNU-sheng's make-sheng-adt.py sets it too."""
 import importlib.util
 import struct
 import sys
@@ -17,11 +20,13 @@ def apply(blob, settings):
     tree, end = adt.parse(blob)
     if adt.serialize(tree) != blob[:end]:
         raise SystemExit('the device tree does not survive a round trip')
-    node = next((child for child in tree[1] if adt.node_name(child) == 'chosen'), None)
-    if node is None:
-        raise SystemExit('no /chosen')
-    props = node[0]
     for name, value in settings:
+        where, _, name = name.rpartition('/')
+        where = where or 'chosen'
+        node = next((child for child in tree[1] if adt.node_name(child) == where), None)
+        if node is None:
+            raise SystemExit(f'no /{where}')
+        props = node[0]
         if not 0 < len(name) < 32:
             raise SystemExit(f'{name!r}: a property name has 1 to 31 characters')
         at = next((i for i, p in enumerate(props) if p[0] == name), None)

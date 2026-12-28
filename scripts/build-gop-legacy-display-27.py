@@ -88,6 +88,7 @@ def discriminator(name):
 # Prototypes of the original slots the owned backend overrides or calls; every other slot is an opaque dispatch target.
 PROTOTYPES = {
     'isMainDisplay': 'bool isMainDisplay()', 'getDotPitch': 'IOReturn getDotPitch(uint32_t *)',
+    'getColorRemapMode': 'IOReturn getColorRemapMode(uint32_t *)',
     'supportedFrameInfo': 'IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)=0',
     'getDisplayDimensions': 'void getDisplayDimensions(uint32_t *,uint32_t *)', 'startHardware': 'bool startHardware()',
     'kickSwapQueue': 'void kickSwapQueue()', 'completeCurrentSwap': 'void completeCurrentSwap()',

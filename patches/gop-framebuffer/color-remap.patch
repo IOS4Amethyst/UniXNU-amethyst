@@ -1,0 +1,15 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -531,6 +531,12 @@
+         IOService::registerService(options);native_legacy_registration_observed(this);
+     }
+     bool isMainDisplay() override {return primary;}
++    // amethyst: the original answer is 6. Any mode but 0 makes the render server refuse to copy the screen with the GPU and ask for
++    // Apple's scaler, which does not exist here, so a screen recording gets no pictures. The panel's colors are never remapped.
++    IOReturn getColorRemapMode(uint32_t *mode) override {
++        if(!mode)return kIOReturnBadArgument;
++        *mode=0;return kIOReturnSuccess;
++    }
+     // The render server paces its display timer by the minimum refresh interval in IOMFBDisplayRefresh (int-209: no vsync client ever
+     // registered, frames came every 16.7 ms), and the generic slot 301 fixes it at 1/60 s. With sheng-vsync=<Hz> it reports the panel's
+     // own rate instead; the maximum interval and the step keep the original values. Words in 32.32 seconds, then their mach times.

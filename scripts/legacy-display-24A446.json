@@ -1524,6 +1524,7 @@
  "methods": {
   "isMainDisplay": 186,
   "getDotPitch": 190,
+  "getColorRemapMode": 209,
   "supportedFrameInfo": 216,
   "getDisplayDimensions": 261,
   "startHardware": 305,
@@ -1787,9 +1788,9 @@
    "opaque208_155571",
    "Ev"
   ],
-  "opaque209": [
-   "opaque209_129156",
-   "Ev"
+  "getColorRemapMode": [
+   "getColorRemapMode_152046",
+   "EPj"
   ],
   "opaque210": [
    "opaque210_132058",

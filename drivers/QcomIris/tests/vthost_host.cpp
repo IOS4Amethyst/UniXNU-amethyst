@@ -1246,6 +1246,11 @@ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h
         const uint64_t req = g.sendSimple(cc("esup"), uuid);
         GuestMsg rep = g.waitReply(cc("esup"), req);
         int32_t err = -1; CHECK(paramS32(rep.raw.data(), uint32_t(rep.raw.size()), cc(",err"), err) && err == 0);
+        /* What AVAssetWriterInput asks for must be listed: it throws for a setting that is not. */
+        for (const char *want : {"AverageBitRate", "MaxKeyFrameInterval", "MaxKeyFrameIntervalDuration", "ExpectedFrameRate", "ProfileLevel",
+                                 "AllowFrameReordering", "RealTime", "HDRMetadataInsertionMode", "UsingHardwareAcceleratedVideoEncoder", "ReadWrite"})
+            CHECK(containsBytes(rep.raw, reinterpret_cast<const uint8_t *>(want), uint32_t(strlen(want))));
+        CHECK(containsBytes(rep.raw, reinterpret_cast<const uint8_t *>("H264EntropyMode"), 15) == (codec != cc("hvc1")));
 
         Plist p;
         const int key = p.string("UsingHardwareAcceleratedVideoEncoder");
@@ -1314,6 +1319,7 @@ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h
     sendEsetInt("AverageBitRate", isHevc ? 12000000 : 8000000);
     sendEsetInt("MaxKeyFrameInterval", 60);
     sendEsetInt("ExpectedFrameRate", 60);
+    sendEsetInt("MaxKeyFrameIntervalDuration", 2);   /* 120 frames: the interval of 60 stays */
     /* Request AllowFrameReordering=true (and integer 1): must still force B-frames=0 to preserve invalid-DTS contract. */
     sendEsetBool("AllowFrameReordering", true);
     sendEsetInt("AllowFrameReordering", 1);

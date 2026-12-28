@@ -517,7 +517,7 @@ struct Session {
     bool describedToGuest = false;
 #ifdef QCOM_IRIS_ENABLE_ENCODER
     uint32_t encStride = 0, encScanline = 0;
-    uint32_t encBitrate = 0, encGopSize = 0, encFrameRate = 0;
+    uint32_t encBitrate = 0, encGopSize = 0, encGopSeconds = 0, encFrameRate = 0;
     uint32_t encFinishType = cc("ecfr");
     int32_t encProfile = -1, encLevel = -1, encAllowBFrames = 0, encFullRange = -1;
 #endif
@@ -1771,6 +1771,13 @@ void setEncoderCtrl(Session *s, uint32_t cid, uint32_t val) {
     (void)ioctl(s, IocSCtrl, control, sizeof control, sizeof control);
 }
 
+// The key-frame distance in frames: the smaller of MaxKeyFrameInterval and MaxKeyFrameIntervalDuration (seconds); 0 when neither is set.
+uint32_t encoderGop(const Session *s) {
+    const uint64_t frames = uint64_t(s->encGopSeconds) * (s->encFrameRate ? s->encFrameRate : 60u);
+    if (!frames || (s->encGopSize && s->encGopSize <= frames)) return s->encGopSize;
+    return frames > 0x7fffffffu ? 0x7fffffffu : uint32_t(frames);
+}
+
 void applyEncoderControls(Session *s) {
     if (s->encFrameRate) {
         uint32_t parm[51] = {};
@@ -1783,7 +1790,18 @@ void applyEncoderControls(Session *s) {
     if (s->encLevel >= 0) setEncoderCtrl(s, hevcSession(s) ? CidHevcLevel : CidH264Level, uint32_t(s->encLevel));
     setEncoderCtrl(s, CidBFrames, 0);   // emitEncoded() emits invalid DTS (no frame reordering)
     if (s->encBitrate) setEncoderCtrl(s, CidBitrate, s->encBitrate);
-    if (s->encGopSize) setEncoderCtrl(s, CidGopSize, s->encGopSize);
+    if (encoderGop(s)) setEncoderCtrl(s, CidGopSize, encoderGop(s));
+}
+
+// The value of a number the session set (ecop); false for anything else.
+bool encoderProperty(const Session *s, const char *name, int64_t &out) {
+    if (!s->encoder) return false;
+    if (!strcmp(name, "AverageBitRate")) out = s->encBitrate;
+    else if (!strcmp(name, "MaxKeyFrameInterval")) out = s->encGopSize;
+    else if (!strcmp(name, "MaxKeyFrameIntervalDuration")) out = s->encGopSeconds;
+    else if (!strcmp(name, "ExpectedFrameRate")) out = s->encFrameRate;
+    else return false;
+    return true;
 }
 
 void setEncoderProperty(Session *s, const uint8_t *m, uint32_t n) {
@@ -1798,7 +1816,10 @@ void setEncoderProperty(Session *s, const uint8_t *m, uint32_t n) {
         if (s->open) setEncoderCtrl(s, CidBitrate, s->encBitrate);
     } else if (!strcmp(name, "MaxKeyFrameInterval") && plistInt(val.value, val.size, iv) && iv > 0) {
         s->encGopSize = iv > 0x7fffffff ? 0x7fffffffu : uint32_t(iv);
-        if (s->open) setEncoderCtrl(s, CidGopSize, s->encGopSize);
+        if (s->open) setEncoderCtrl(s, CidGopSize, encoderGop(s));
+    } else if (!strcmp(name, "MaxKeyFrameIntervalDuration") && plistInt(val.value, val.size, iv) && iv >= 0) {
+        s->encGopSeconds = iv > 3600 ? 3600u : uint32_t(iv);   // 0: no limit (and less than a second is taken as none)
+        if (s->open && encoderGop(s)) setEncoderCtrl(s, CidGopSize, encoderGop(s));
     } else if (!strcmp(name, "ExpectedFrameRate") && plistInt(val.value, val.size, iv) && iv > 0) {
         s->encFrameRate = iv > 240 ? 240u : uint32_t(iv);
     } else if (!strcmp(name, "AllowFrameReordering") && plistInt(val.value, val.size, iv)) {
@@ -2745,11 +2766,38 @@ void teardown(Session *s) {
 
 // dsup/esup: the properties the codec has, by name, each {PropertyType, ReadWriteStatus} (as macOS's host lists its
 // hardware codecs'). VideoToolbox answers a property missing here itself (kVTPropertyNotSupportedErr) and sends no dcop/ecop
-// or dset/eset for it: only that the codec runs on hardware, which dcop/ecop answer, is listed.
-void supportedProperties(Client *c, const Header &h) {
+// or dset/eset for it. The encoder lists what setEncoderProperty takes too: AVAssetWriterInput throws for a compression setting
+// that is not listed ("Compression property MaxKeyFrameInterval is not supported for video codec type hvc1": replayd died of it at
+// every screen recording). RealTime, H264EntropyMode and HDRMetadataInsertionMode are taken and change nothing: the hardware always
+// runs in real time, picks the entropy coder with the profile, and no HDR metadata is ever inserted.
+void supportedProperties(Client *c, const Header &h, const Session *s) {
     Plist *p = new Plist();
-    uint8_t buffer[384];
+    uint8_t buffer[1536];
     if (!p) return;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+    if (h.type == cc("esup")) {
+        const int keys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+        const int readWrite = p->string("ReadWrite"), boolean = p->string("Boolean");
+        const int flag[2] = {boolean, readWrite}, number[2] = {p->string("Number"), readWrite}, choice[2] = {p->string("Enumeration"), readWrite};
+        const int fixed[2] = {boolean, p->string("ReadOnly")};
+        const int asFlag = p->dict(keys, flag, 2), asNumber = p->dict(keys, number, 2), asChoice = p->dict(keys, choice, 2);
+        const bool hevc = s && hevcSession(s);   // the entropy coder is H.264's
+        const int names[10] = {p->string("UsingHardwareAcceleratedVideoEncoder"), p->string("AverageBitRate"), p->string("MaxKeyFrameInterval"),
+                               p->string("MaxKeyFrameIntervalDuration"), p->string("ExpectedFrameRate"), p->string("AllowFrameReordering"),
+                               p->string("RealTime"), p->string("ProfileLevel"), p->string("HDRMetadataInsertionMode"), hevc ? -1 : p->string("H264EntropyMode")};
+        const int values[10] = {p->dict(keys, fixed, 2), asNumber, asNumber, asNumber, asNumber, asFlag, asFlag, asChoice, asChoice, asChoice};
+        const int supported = p->dict(names, values, hevc ? 9 : 10);
+        Writer w(buffer, sizeof buffer);
+        w.header(h.type, FlagReply, h.uuid, h.request);
+        w.s32(cc(",err"), 0);
+        w.plist(cc(",sup"), *p, supported);
+        sendToGuest(c, w, buffer);
+        delete p;
+        return;
+    }
+#else
+    (void)s;
+#endif
     const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
     const int typeValues[2] = {p->string("Boolean"), p->string("ReadOnly")};
     const int names[1] = {p->string(h.type == cc("dsup") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder")};
@@ -3680,10 +3728,10 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
         break;
     }
     case cc("dsup"): case cc("esup"):
-        supportedProperties(c, h);
+        supportedProperties(c, h, s);
         break;
     case cc("dcop"): case cc("ecop"): {
-        // Properties the session asks of the codec. The one it has is that it runs on hardware; anything else (an HEVC encoder
+        // Properties the session asks of the codec: that it runs on hardware, and the encoder's numbers; anything else (an HEVC encoder
         // session asks MVHEVCVideoLayerIDs, the layers of a multiview stream) is kVTPropertyNotSupportedErr, as a codec without it
         // answers.
         Param key;
@@ -3701,6 +3749,20 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
                 sendToGuest(c, w, buffer);
             }
             delete p;
+#ifdef QCOM_IRIS_ENABLE_ENCODER
+        } else if (int64_t set = 0; h.type == cc("ecop") && s && encoderProperty(s, name, set)) {
+            Plist *p = new Plist();
+            uint8_t buffer[192];
+            if (p) {
+                const int value = p->integer(set);
+                Writer w(buffer, sizeof buffer);
+                w.header(h.type, FlagReply, h.uuid, h.request);
+                w.s32(cc(",err"), 0);
+                w.plist(cc(",val"), *p, value);
+                sendToGuest(c, w, buffer);
+            }
+            delete p;
+#endif
         } else {
             replyStatus(c, h, -12900);
         }

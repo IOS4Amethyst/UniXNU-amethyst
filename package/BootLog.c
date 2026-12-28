@@ -313,6 +313,7 @@ extern volatile uint32_t native_gpu_dcvs[15] __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_gov[9] __attribute__((weak_import));
 unsigned amethyst_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));   // AmethystThermal.cpp
 extern volatile uint32_t native_gpu_thermal[3] __attribute__((weak_import));
+extern volatile uint32_t amethyst_clock_stats[7] __attribute__((weak_import));   // AmethystClock.cpp
 extern volatile uint32_t native_cpufreq_boosts __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_frame[2] __attribute__((weak_import));
 extern volatile uint32_t native_cpufreq_throttle[9] __attribute__((weak_import));
@@ -1221,6 +1222,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       snprintf(row, sizeof row, "[thermal gpu] ceiling=%u lowest=%u limited=%uw", native_gpu_thermal[0], native_gpu_thermal[2], native_gpu_thermal[1]);
       at = put(out, at, cap, row, sizeof row);
     }
+  }
+  // The time at boot: src 1 the image's date, 2 the PMIC clock; offset is what clock-offset= of the next image should be.
+  if (&amethyst_clock_stats && (amethyst_clock_stats[0] || amethyst_clock_stats[5])) {
+    char row[160];
+    snprintf(row, sizeof row, "[clock] src=%u start=%u rtc=%u err=%u offset=%u sets=%u at=%us", amethyst_clock_stats[0], amethyst_clock_stats[1],
+             amethyst_clock_stats[2], amethyst_clock_stats[3], amethyst_clock_stats[4], amethyst_clock_stats[5], amethyst_clock_stats[6]);
+    at = put(out, at, cap, row, sizeof row);
   }
   // CPU clusters and L3 as voted (CpuFreqProbe, refreshed every round) and the GPU's initial HFI perf/bandwidth vote.
   if (&native_cpufreq_row && native_cpufreq_row[0]) {

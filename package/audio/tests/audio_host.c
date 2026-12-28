@@ -6,6 +6,7 @@
 #include <string.h>
 #include "AmethystAmps.h"
 #include "ShengAudioReach.h"
+#include "ShengGpr.h"
 
 static int failures;
 #define CHECK(c) do {if (!(c)) {fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++;}} while (0)
@@ -183,6 +184,19 @@ static void test_audioreach(void)
     CHECK(p && le32(p) == AR_LPAIF_WSA && le32(p + 4) == 0 && le16(p + 8) == AR_I2S_SD0 && le16(p + 10) == 1);
 }
 
+/* A returned capture buffer as the phone answered in kaud91: the word after the size is a rising count, not an offset into the buffer. */
+static void test_read_done(void)
+{
+    const uint32_t words[] = {0, 0xe6209a40u, 1, 0xb0a68198u, 960, 0x3b93d96u, 0};
+    uint8_t packet[GPR_MAX_PACKET];
+    GprPacket q = {0};
+    q.dst_domain = GPR_DOMAIN_APPS; q.src_domain = GPR_DOMAIN_ADSP; q.token = 0x01000007; q.opcode = AR_OP_READ_DONE;
+    const uint32_t n = gpr_encode(packet, sizeof packet, &q, words, sizeof words);
+    ArAnswer a;
+    CHECK(n && ar_parse(packet, n, &a) == ArReadDone);
+    CHECK(a.status == 0 && a.address == 0x1e6209a40ull && a.handle == 0xb0a68198u && a.token == 0x01000007);
+    CHECK(a.data_bytes == 960 && a.offset == 0 && a.stamp == 0x3b93d96u);
+}
 int main(int argc, char **argv)
 {
     if (argc != 2) {fprintf(stderr, "usage: %s fs19xx.fsm\n", argv[0]); return 2;}
@@ -194,6 +208,7 @@ int main(int argc, char **argv)
     test_aw();
     test_fs(preset, size);
     test_audioreach();
+    test_read_done();
     if (failures) {fprintf(stderr, "%d checks failed\n", failures); return 1;}
     printf("PASS: AW882xx (6 variants), FS19xx preset and power, AudioReach TDM and WSA I2S packets\n");
     return 0;

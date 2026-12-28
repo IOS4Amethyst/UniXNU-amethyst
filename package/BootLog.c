@@ -1973,7 +1973,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       n = snprintf(row, sizeof row, "[mic sweep]");
       for (unsigned i = 0; i < 13 && n < (int)sizeof row; ++i) n += snprintf(row + n, sizeof row - n, " %d", amethyst_mic_sweep[i]);
       at = put(out, at, cap, row, sizeof row);
-      snprintf(row, sizeof row, "[mic done] %x:%x offset %x bytes %x handle %x", amethyst_mic_done[0], amethyst_mic_done[1], amethyst_mic_done[2], amethyst_mic_done[3], amethyst_mic_done[4]);
+      snprintf(row, sizeof row, "[mic done] %x:%x stamp %x bytes %x handle %x", amethyst_mic_done[0], amethyst_mic_done[1], amethyst_mic_done[2], amethyst_mic_done[3], amethyst_mic_done[4]);
       at = put(out, at, cap, row, sizeof row);
     }
     if (&native_mic_regs) {

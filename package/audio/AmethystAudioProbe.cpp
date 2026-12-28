@@ -113,7 +113,7 @@ extern "C" {volatile int32_t amethyst_audio_safe[16];}
 extern "C" {volatile int32_t native_mic_stats[16]; volatile int32_t native_mic_capture[8];}
 // [mic runs]: per recording, the result, the peak, the non-zero samples and the chosen test. [mic codec]: mic_snapshot. [mic tests] (bit 32):
 // per kMicTests entry result/DSP status/peak/non-zero/samples the DSP never wrote; then the setting kept. [mic sweep]: the peak per input 1..12.
-// [mic done]: the last read's address, offset, bytes and handle as the DSP answered.
+// [mic done]: the last read's address, stamp, bytes and handle as the DSP answered.
 struct MicTest {uint8_t dec, input, mask;};
 constexpr MicTest kMicTests[] = {{3, 1, 8}, {1, 1, 2}, {3, 1, 1}, {0, 1, 1}, {1, 1, 1}};
 constexpr unsigned kMicTestCount = sizeof kMicTests / sizeof *kMicTests;
@@ -945,7 +945,7 @@ void micTest(const MicTest &c, volatile int32_t *out, uint32_t ms, bool sweep) {
             if (!nextAnswer(a, 20) || a.opcode != AR_OP_READ_DONE || (a.token >> 24) != gAudio.capRun) continue;
             out[1] = (int32_t)a.status;
             amethyst_mic_done[0] = (uint32_t)(a.address >> 32); amethyst_mic_done[1] = (uint32_t)a.address;
-            amethyst_mic_done[2] = a.offset; amethyst_mic_done[3] = a.data_bytes; amethyst_mic_done[4] = a.handle;
+            amethyst_mic_done[2] = a.stamp; amethyst_mic_done[3] = a.data_bytes; amethyst_mic_done[4] = a.handle;
             const int16_t *p = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + (a.token & 0xffffff) % kCapSlots * kCapBytes);
             int32_t most = 0;
             for (uint32_t i = 0; i < kPeriodFrames; ++i) {

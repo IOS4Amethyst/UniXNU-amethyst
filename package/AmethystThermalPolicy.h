@@ -97,4 +97,17 @@ static inline unsigned amt_gpu_ceiling(const uint32_t *mhz, unsigned ceiling, ui
     if (word & AMT_BLIND) while (limit > 1 && mhz[limit] > 763) --limit;
     return limit;
 }
+/* How warm the phone feels, from the battery's temperature (hundredths of a degree): the silicon trips above only protect the chip, and
+ * kaud52 (2026-12-27) went from 39.5 to 44.2 degrees in 17 minutes with none of them reached. The values are this port's choice: a level up
+ * at 41, 43 and 45 degrees, down again one degree lower. No plausible reading (0 to 80 degrees) keeps the level. */
+static const int32_t amt_comfort_up[3] = {4100, 4300, 4500};
+static inline unsigned amt_comfort_level(unsigned level, int32_t centi)
+{
+    if (centi <= 0 || centi > 8000) return level;
+    while (level < 3 && centi >= amt_comfort_up[level]) ++level;
+    while (level > 0 && centi < amt_comfort_up[level - 1] - 100) --level;
+    return level;
+}
+/* Steps for the CPU (5 % each) and the GPU (one level each); the larger of these and the silicon's steps applies. */
+static const uint8_t amt_comfort_cpu[4] = {0, 2, 5, 8}, amt_comfort_gpu[4] = {0, 1, 3, 5};
 #endif

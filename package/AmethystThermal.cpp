@@ -20,12 +20,14 @@ extern "C" {
 volatile uint32_t amethyst_thermal_limits[8] = {AMT_UNSET, AMT_BLIND, AMT_BLIND, AMT_BLIND, 0, 0, 0, 0};
 void amethyst_thermal_probe(void);
 unsigned amethyst_thermal_row(unsigned index, char *row, unsigned size);
+extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));   // [0] 4 = running, [4] hundredths of a degree
 }
 
 namespace {
 volatile const uint32_t *gTm[AMT_CONTROLLERS];
 volatile int32_t gMc[AMT_CONTROLLERS][AMT_SENSORS], gNow[AMT_GROUPS], gPeak[AMT_GROUPS];
-volatile uint32_t gHits[3], gBlindMs[3];
+volatile uint32_t gHits[3], gBlindMs[3], gComfort;
+bool gComfortOn = true;   // /chosen amethyst-comfort = 0 leaves only the silicon limits
 uint32_t gVersion[AMT_CONTROLLERS], gCtrl[AMT_CONTROLLERS];
 
 uint32_t nowMs() {
@@ -86,11 +88,14 @@ void thermalThread(void *, wait_result_t) {
         const uint32_t t = nowMs(), dt = t - last;
         last = t;
         int32_t hottest = AMT_NONE;
+        if (gComfortOn && &native_battery_stats && native_battery_stats[0] == 4)
+            gComfort = amt_comfort_level(gComfort, native_battery_stats[4]);
         for (unsigned g = 0; g < 3; ++g) {
             const int32_t mc = gNow[g];
             amt_throttle_update(&state[g], g == AMT_GPU ? &amt_trip_gpu : &amt_trip_cpu, mc, dt);
             const bool blind = state[g].blind || gLost[g];
-            amethyst_thermal_limits[1 + g] = state[g].steps | (blind ? AMT_BLIND : 0);
+            const uint32_t warm = g == AMT_GPU ? amt_comfort_gpu[gComfort] : amt_comfort_cpu[gComfort];
+            amethyst_thermal_limits[1 + g] = (state[g].steps > warm ? state[g].steps : warm) | (blind ? AMT_BLIND : 0);
             gHits[g] = state[g].hits;
             if (blind) gBlindMs[g] = gBlindMs[g] + dt;
             if (mc > hottest) hottest = mc;
@@ -110,6 +115,9 @@ extern "C" void amethyst_thermal_probe(void) {
     // The command line is full, so /chosen amethyst-thermal can turn this off too; thermal= wins.
     if (!PE_parse_boot_argn("thermal", &mode, sizeof mode)) amethyst_chosen_u32("amethyst-thermal", &mode);
     if (mode > AMT_ON) mode = AMT_ON;
+    uint32_t comfort = 1;
+    amethyst_chosen_u32("amethyst-comfort", &comfort);
+    gComfortOn = comfort != 0;
     for (unsigned g = 0; g < AMT_GROUPS; ++g) {gNow[g] = AMT_NONE; gPeak[g] = AMT_NONE;}
     amethyst_thermal_limits[4] = nowMs();
     amethyst_thermal_limits[0] = mode;
@@ -134,8 +142,8 @@ extern "C" unsigned amethyst_thermal_row(unsigned index, char *row, unsigned siz
     auto degrees = [](int32_t mc) {return mc == AMT_NONE ? -99 : mc / 1000;};
     const volatile uint32_t *l = amethyst_thermal_limits;
     if (index == 0)
-        return (unsigned)snprintf(row, size, "[thermal] mode=%u n=%u e=%d/%d p=%d/%d gpu=%d/%d ddr=%d/%d soc=%d/%d | limit e=%x p=%x gpu=%x hits=%u/%u/%u "
-                                  "blind=%u/%u/%ums bad=%u map=%x age=%ums", mode, l[5], degrees(gNow[AMT_E]), degrees(gPeak[AMT_E]), degrees(gNow[AMT_P]),
+        return (unsigned)snprintf(row, size, "[thermal] mode=%u n=%u warm=%u e=%d/%d p=%d/%d gpu=%d/%d ddr=%d/%d soc=%d/%d | limit e=%x p=%x gpu=%x hits=%u/%u/%u "
+                                  "blind=%u/%u/%ums bad=%u map=%x age=%ums", mode, l[5], gComfort, degrees(gNow[AMT_E]), degrees(gPeak[AMT_E]), degrees(gNow[AMT_P]),
                                   degrees(gPeak[AMT_P]), degrees(gNow[AMT_GPU]), degrees(gPeak[AMT_GPU]), degrees(gNow[AMT_DDR]), degrees(gPeak[AMT_DDR]),
                                   degrees(gNow[AMT_OTHER]), degrees(gPeak[AMT_OTHER]), l[1], l[2], l[3], gHits[0], gHits[1], gHits[2], gBlindMs[0],
                                   gBlindMs[1], gBlindMs[2], l[6], l[7], nowMs() - l[4]);

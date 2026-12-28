@@ -66,6 +66,7 @@ uint64_t sheng_cpu_idle_mach(int); extern volatile uint32_t native_gpu_dcvs[15];
 void gpuTest(void *, wait_result_t); extern unsigned gpuPerf; extern uint64_t gpuBusy;
 static uint64_t now = 5000000000ull; static int faults; static std::map<std::string, unsigned> argsMap; static unsigned failMap;
 static std::map<std::string, unsigned> chosen; static bool gpuIdle;
+extern "C" {volatile int32_t native_battery_stats[16];}
 extern "C" bool amethyst_chosen_u32(const char *n, uint32_t *v) {auto i = chosen.find(n); if (i == chosen.end()) return false; *v = i->second; return true;}
 static uint8_t *pages[4], *writable[4]; static uint32_t epss[3][0x400];
 static const uint64_t bases[4] = {0x0c228000, 0x0c229000, 0x0c222000, 0x0c223000};
@@ -121,6 +122,7 @@ int main(int argc, char **argv) {
     if (test == "log-only") argsMap["thermal"] = 1;
     if (test == "off") argsMap["thermal"] = 0;
     if (test == "off-chosen") chosen["amethyst-thermal"] = 0;
+    if (test == "warm-off") chosen["amethyst-comfort"] = 0;
     if (test == "rest") chosen["amethyst-gpu-rest"] = 1000;
     if (test == "nomap") failMap = 2;                        // tsens1, which has the GPU's sensors
     if (test == "version") {reg(2, 0, 0x10000000); reg(3, 0, 0x10000000);}
@@ -181,6 +183,23 @@ int main(int argc, char **argv) {
         expect("hot: neither the rest nor the wake passes the limit", high == 1);
         temp(1, 4, 45000); temp(1, 5, 45000); busyFor(6000); expect("full again", gpuPerf == 9);
         idleFor(60000); expect("a long pause ends at 264 MHz", gpuPerf == 1);
+    } else if (test == "warm" || test == "warm-off") {
+        const bool on = test == "warm"; auto battery = [](int c) {native_battery_stats[4] = c;}; const uint32_t p = 125 * 19200;
+        battery(4500); each(3000); expect("battery driver not running: no limit", full());
+        native_battery_stats[0] = 4; battery(4090); each(2000); expect("40.9 degrees: full speed", full());
+        if (!on) {battery(4700); each(3000); expect("switched off: full speed at 47", full());}
+        else {
+            battery(4100); each(2000); expect("41: GPU one level down, CPU 90 %", gpuPerf == 8 && khz(1) <= p * 9 / 10 && khz(1) > p * 8 / 10);
+            battery(4010); each(2000); expect("40.1: held", gpuPerf == 8);
+            battery(4300); each(2000); expect("43: three levels down, CPU 75 %", gpuPerf == 6 && khz(1) <= p * 3 / 4 && khz(1) > p * 65 / 100);
+            battery(4500); each(2000); expect("45: five levels down, CPU 60 %", gpuPerf == 4 && khz(1) <= p * 6 / 10 && khz(1) > p / 2);
+            for (unsigned i = 0; i < 5; ++i) {native_hid_input_events[6] = native_hid_input_events[6] + 1; each(20);}
+            expect("a touch does not pass it", gpuPerf == 4);
+            battery(0); each(2000); expect("no reading: held", gpuPerf == 4);
+            battery(4390); temp(1, 4, 105000); each(500); expect("the chip's own limit still goes lower", gpuPerf == 1);
+            temp(1, 4, 45000); each(8000); expect("43.9: back to three levels down", gpuPerf == 6);
+            battery(3990); each(8000); expect("39.9: full speed", full());
+        }
     } else if (test == "nothread") expect("no sampler thread: GPU safe", gpuPerf == 6);
     else {all(120000); each(3000); expect(what, full()); if (test == "off" || test == "off-chosen") {char r[400]; expect("off: no row", !amethyst_thermal_row(0, r, sizeof r));}}
     for (unsigned i = 0; i < 2; ++i) for (unsigned size : {400u, 40u}) {
@@ -228,6 +247,6 @@ with tempfile.TemporaryDirectory() as work:
     assert old.returncode == 1 and 'FAULT GPU sensor 5' in old.stdout, 'the unpatched GPU governor must fail the hot test: ' + old.stdout + old.stderr
     print('unpatched GPU governor: stays at 1050 MHz when hot, as expected')
     failed = 0
-    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off', 'off-chosen', 'rest', 'no-rest'):
+    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off', 'off-chosen', 'warm', 'warm-off', 'rest', 'no-rest'):
         print(test, flush=True); failed += subprocess.run([w / 'after', test]).returncode != 0
     raise SystemExit(f'{failed} test(s) failed' if failed else print('PASS'))

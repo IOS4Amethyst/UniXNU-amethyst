@@ -1,0 +1,183 @@
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -231,6 +231,15 @@
+ };
+ OSDefineMetaClassAndStructors(NativeAdrenoGpuPublished,IOService)
+ 
++/* BoCpuMapHere: maps a BO the caller holds a CPU-map lease on into the calling task and answers where. Apple's profiles for WebKit's GPU
++ * process, iconservicesagent and others filter io_connect_map_memory_into_task (MIG 2863), because Apple's GPU driver maps its buffers
++ * inside an external method; this is the same for ours. The sandbox still decides who may open the connection and call its selectors. */
++enum {NativeAdrenoMethodBoCpuMapHere=0x4d41};
++struct NativeAdrenoAbiBoCpuMapHere {uint32_t token,reserved;};
++struct NativeAdrenoAbiBoCpuMapHereReply {uint64_t address,bytes;};
++/* [0] made, [1] served again, [2] refused, [3] the last refusal's status. */
++extern "C" {volatile uint32_t native_adreno_map_here[4];}
++
+ class AGXDeviceUserClient : public IOUserClient {
+     OSDeclareDefaultStructors(AGXDeviceUserClient)
+     bool live_=false;
+@@ -244,7 +253,7 @@
+      * the descriptor again and unmaps only a mapping that belongs to THAT descriptor (kIOMapReference); a fresh descriptor per call made the
+      * unmap a silent no-op, the user PTEs outlived BoCpuUnmap, and BoFree handed pages with a live user mapping to the VM:
+      * pmap_assert_free panicked the freeing core and the panic screen parked it (the "BoFree hang", dead touch). */
+-    struct View {uint32_t token;IOMemoryDescriptor *descriptor;};
++    struct View {uint32_t token;IOMemoryDescriptor *descriptor;IOMemoryMap *map;};   /* map: BoCpuMapHere's mapping, else null */
+     /* One view per live BO token. The cache holds every BO the client has (it grows with the tokens): a BO whose view is not cached makes
+      * IOConnectUnmapMemory64 (which asks clientMemoryForType again) a no-op, the user mapping outlives BoFree and the freed pages panic
+      * pmap_assert_free. A cache of 64 held until the render server's hundreds of mapped BOs (int-087). */
+@@ -256,6 +265,7 @@
+     void dropViews(uint32_t token);
+     static IOReturn action(OSObject *target,void *reference,IOExternalMethodArguments *arguments);
+     IOReturn run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size);
++    IOReturn mapHere(uint32_t token,NativeAdrenoAbiBoCpuMapHereReply *reply);
+ public:
+     void setHandoffOnly() {handoffOnly_=true;}
+     bool mount(bool kernel);
+@@ -388,13 +398,18 @@
+ {
+     for(;;) {
+         IOMemoryDescriptor *view=nullptr;
++        IOMemoryMap *here=nullptr;
+         IOLockLock(g.lock);
+-        if(token) {View *v=viewSlot(token);if(v && v->descriptor && v->token==token) {view=v->descriptor;v->descriptor=nullptr;v->token=0;}}
+-        else if(views_)for(size_t i=0;i<view_capacity_;++i) {View &v=views_[i];if(v.descriptor) {view=v.descriptor;v.descriptor=nullptr;v.token=0;break;}}
++        if(token) {View *v=viewSlot(token);if(v && v->descriptor && v->token==token) {view=v->descriptor;here=v->map;v->map=nullptr;v->descriptor=nullptr;v->token=0;}}
++        else if(views_)for(size_t i=0;i<view_capacity_;++i) {View &v=views_[i];if(v.descriptor) {view=v.descriptor;here=v.map;v.map=nullptr;v.descriptor=nullptr;v.token=0;break;}}
+         IOLockUnlock(g.lock);
+         if(!view)return;
+-        /* The returned reference is the last one outside the descriptor's own list: dropping it frees the map, which unmaps the user range. */
+-        while(removeMappingForDescriptor(view))native_adreno_metal_diag.forced_unmaps=native_adreno_metal_diag.forced_unmaps+1;
++        if(here)here->release();
++        /* removeMappingForDescriptor returns a reference the caller must release (IOUserClient.h): the last one, so releasing it frees the
++         * map, which unmaps the user range. Kept, it held the map, the descriptor and the BO's pages of every process that exited. */
++        while(IOMemoryMap *map=removeMappingForDescriptor(view)) {
++            map->release();native_adreno_metal_diag.forced_unmaps=native_adreno_metal_diag.forced_unmaps+1;
++        }
+         view->release();
+     }
+ }
+@@ -637,6 +652,39 @@
+     native_adreno_metal_diag.last_status=uint32_t(status);
+     return status;
+ }
++IOReturn AGXDeviceUserClient::mapHere(uint32_t token,NativeAdrenoAbiBoCpuMapHereReply *reply)
++{
++    IOLockLock(g.lock);
++    const bool leased=live_ && !kernel_ && core_->mappingLeases(token);   /* a BO of this connection only, never the mailbox or the scanout */
++    View *v=leased?viewSlot(token):nullptr;
++    if(v && v->token==token && v->map) {
++        reply->address=v->map->getAddress();reply->bytes=v->map->getSize();
++        native_adreno_map_here[1]=native_adreno_map_here[1]+1;
++        IOLockUnlock(g.lock);
++        return kIOReturnSuccess;
++    }
++    IOLockUnlock(g.lock);
++    if(!leased)return kIOReturnBadArgument;
++    IOOptionBits options=0;
++    IOMemoryDescriptor *memory=nullptr;
++    const IOReturn status=clientMemoryForType(token,&options,&memory);
++    if(status || !memory)return status?status:kIOReturnNoMemory;
++    /* As is_io_connect_map_memory_into_task: the caller's flags replace the view's cache mode, so the pages keep their own (write-combined).
++     * With the view's kIOMapInhibitCache they became device memory and the first unaligned copy was a bus error (iconservicesagent, kaud50). */
++    IOMemoryMap *map=memory->createMappingInTask(current_task(),0,(options&~kIOMapUserOptionsMask)|kIOMapAnywhere);
++    if(!map) {memory->release();return kIOReturnVMError;}
++    /* The view keeps the map, so whatever drops the view (the last lease's unmap, the close) unmaps the task before the pages go. */
++    IOLockLock(g.lock);
++    v=live_ && core_->mappingLeases(token)?viewSlot(token):nullptr;
++    const bool kept=v && v->token==token && v->descriptor==memory && !v->map;
++    if(kept)v->map=map;
++    reply->address=map->getAddress();reply->bytes=map->getSize();
++    IOLockUnlock(g.lock);
++    memory->release();
++    if(!kept) {map->release();return kIOReturnBusy;}
++    native_adreno_map_here[0]=native_adreno_map_here[0]+1;
++    return kIOReturnSuccess;
++}
+ IOReturn AGXDeviceUserClient::run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)
+ {
+     if(method>=NativeAdrenoHandoffBase && method<=NativeAdrenoHandoffLast)
+@@ -675,6 +723,18 @@
+         native_adreno_import_stats[2]=native_adreno_import_stats[2]+output_size;
+         return kIOReturnSuccess;
+     }
++    if(method==NativeAdrenoMethodBoCpuMapHere) {
++        NativeAdrenoAbiBoCpuMapHere request{};
++        NativeAdrenoAbiBoCpuMapHereReply reply{};
++        IOReturn status=kIOReturnBadArgument;
++        if(input && input_size==sizeof(request) && output && output_size==sizeof(reply)) {
++            memcpy(&request,input,sizeof(request));
++            if(!request.reserved)status=mapHere(request.token,&reply);
++        }
++        if(!status)memcpy(output,&reply,sizeof(reply));
++        else {native_adreno_map_here[2]=native_adreno_map_here[2]+1;native_adreno_map_here[3]=uint32_t(status);}
++        return status;
++    }
+     if(method==NativeAdrenoMethodBoCpuUnmap && input && input_size==sizeof(NativeAdrenoAbiBoCpuUnmap)) {
+         /* The view is shared by every CPU mapping of the BO, and dropViews removes all of them. A BO mapped twice (the view cache served 207
+          * second requests in int-177) lost both mappings at the first unmap, and the other holder's next store hit an unmapped page: the
+@@ -766,6 +826,38 @@
+     native_adreno_metal_diag.ext_status=uint32_t(result);
+     return result;
+ }
++/* Apple's AGXDeviceUserClient derives from IOGPUFamily's IOGPUDeviceUserClient, and the sandbox tests a client's class and then each of its
++ * superclasses (getClassName, getSuperClass) against the profile. The profile of ordinary apps ("container") names only the parent, the one of
++ * WebKit's GPU process only the child. The parent's metaclass exists once the IOGPUFamily kext has loaded, long after this file's static
++ * initializer and after the board probe's own opens from the kernel, so every open tries again until the parent is there (kaud52 tried once,
++ * during the probe, and never linked). Only the metaclass chain changes: the object is an IOUserClient, and IOGPUFamily casts
++ * no foreign object to that class (24A446: its metaclass is used by its own constructors and allocators alone).
++ * [0] 1 linked, 2 no parent class, 3 unexpected layout; [1] live instances when it was made. */
++extern "C" {volatile uint32_t native_adreno_client_parent[2];}
++static void linkClientParent()
++{
++    struct Layout {const void *vtable;void *reserved;const OSMetaClass *super;};
++    static_assert(sizeof(Layout)==24,"OSMetaClass begins with its vtable, reserved and superClassLink");
++    IOLockLock(g.lock);
++    if(native_adreno_client_parent[0]!=1 && native_adreno_client_parent[0]!=3) {
++        const OSSymbol *name=OSSymbol::withCString("IOGPUDeviceUserClient");
++        const OSMetaClass *parent=name?OSMetaClass::getMetaClassWithName(name):nullptr;
++        if(name)name->release();
++        const OSMetaClass *own=AGXDeviceUserClient::metaClass,*base=IOUserClient::metaClass;
++        Layout *layout=reinterpret_cast<Layout *>(const_cast<OSMetaClass *>(own));
++        if(!parent)native_adreno_client_parent[0]=2;
++        else if(parent->getSuperClass()!=base || own->getSuperClass()!=base || layout->super!=base)native_adreno_client_parent[0]=3;
++        else {
++            /* The first instance of a class counts in its parent and the last one leaves it: hand over the count a live one holds. */
++            const uint32_t live=own->getInstanceCount();
++            if(live)parent->instanceConstructed();
++            layout->super=parent;
++            if(live)base->instanceDestructed();
++            native_adreno_client_parent[1]=live;native_adreno_client_parent[0]=1;
++        }
++    }
++    IOLockUnlock(g.lock);
++}
+ /* limit > 0 caps the connections ever granted: a plugin that crashes its host process on every launch (the process respawns and
+  * loads it again) must not be able to keep a system process in a crash loop, so after the cap further opens are refused. */
+ extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t owningTask,void *securityID,UInt32 type,
+@@ -824,6 +916,7 @@
+         return kIOReturnUnsupported;
+     }
+     shiftName(native_adreno_metal_diag.opener);
++    if(native_adreno_client_parent[0]!=1 && native_adreno_client_parent[0]!=3)linkClientParent();
+     AGXDeviceUserClient *connection=new AGXDeviceUserClient;
+     if(!connection)return kIOReturnNoMemory;
+     if(!connection->initWithTask(owningTask,securityID,type,properties)) {
+@@ -861,6 +954,18 @@
+         record.type=type;record.macf=macf;record.res=resolver;record.attach=attach_state;record.foreign=type!=NativeAdrenoPluginOpenType;
+         native_adreno_open_log_count=native_adreno_open_log_count+1;
+     }
++    /* The last table row of the boot log: is the client class linked, and whom did the original profiles refuse last. */
++    {
++        static uint32_t refusals;
++        char who[20]={};
++        proc_selfname(who,sizeof(who));
++        if(macf)refusals=refusals+1;
++        if(macf || !native_adreno_metal_rows[47][0]) {
++            snprintf(native_adreno_metal_rows[47],sizeof(native_adreno_metal_rows[47]),"gpu class parent %u live %u; refused %u last %s macf %x res %x type %x",
++                native_adreno_client_parent[0],native_adreno_client_parent[1],refusals,who,macf,resolver,unsigned(type));
++            native_adreno_metal_rows_seq=native_adreno_metal_rows_seq+1;
++        }
++    }
+     if(type==NativeAdrenoHandoffOpenType) {
+         connection->setHandoffOnly();
+         *handler=connection;

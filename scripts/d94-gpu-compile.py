@@ -94,8 +94,10 @@ def stage(archive, output, cpu_page_bytes=4096):
     # A 16 KiB kernel (a *_16k_defconfig on a v2 core) needs the driver's whole-CPU-page memory code (NativeAdreno#1).
     # The 4 KiB archive stays byte-for-byte what it was, so the patch is only applied for 16 KiB.
     if cpu_page_bytes == 16384:
-        run(['git', '-C', output / 'NativeAdreno', 'apply', '--whitespace=error',
-             patches / 'native-adreno' / 'a810-16k-cpu-pages.patch'])
+        # a810-map-here: map GPU buffers through the driver for processes whose sandbox filters the map call.
+        # a810-accelerator-class-family: Apple's two service classes, so both the app rule and SpringBoard's profile match.
+        for name in ('a810-16k-cpu-pages.patch', 'a810-map-here.patch', 'a810-accelerator-class-family.patch'):
+            run(['git', '-C', output / 'NativeAdreno', 'apply', '--whitespace=error', patches / 'native-adreno' / name])
     (output / 'NativeAdreno' / '.amethyst-cpu-page-bytes').write_text(str(cpu_page_bytes) + '\n')
 
 

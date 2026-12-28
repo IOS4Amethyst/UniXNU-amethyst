@@ -1,6 +1,6 @@
 amethyst: show the add-on's Bluetooth programs (bluetoothd, BlueTool, their library) over /usr/sbin and /usr/lib, only with bt=5 and only when
 this boot's add-on carries all of them. Mount points, order and probes are those of UniXNU-sheng's sheng-bluetooth-runtime.patch and
-UniXNU-asteroids' zzzzzzzzze-board-bluetooth-runtime-mount.patch. Applies after native-ls-store-keep.patch. Not yet run on hardware.
+UniXNU-asteroids' zzzzzzzzze-board-bluetooth-runtime-mount.patch. Not yet run on hardware.
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -8427,6 +8427,11 @@

@@ -664,7 +664,7 @@ if os.environ.get('AMETHYST_VIDEO') == '1':
 else:
     compile_c(ROOT / 'kits' / KIT / 'video/AmethystVideoOff.c', OUT / 'AmethystVideoOff.o', touch_c_kept)
     touch_objects.append(OUT / 'AmethystVideoOff.o')
-# USB (amethyst-usb; package/usb/AmethystUsb.cpp): the port as a serial device with the kernel log, no Apple classes.
+# USB (amethyst-usb; package/usb/AmethystUsb.cpp): the port as a serial device with the kernel log, or Apple's device stack (usb=5).
 USB_KIT = ROOT / 'kits' / KIT / 'usb'
 usb_flags = ('-I', str(USB_KIT), '-I', str(WIFI_KIT), '-I', str(ROOT / 'kits' / KIT))
 compile_cpp(USB_KIT / 'AmethystUsb.cpp', OUT / 'AmethystUsb.o', usb_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
@@ -672,6 +672,84 @@ touch_objects.append(OUT / 'AmethystUsb.o')
 for stem in ('UsbHw', 'UsbGadget'):
     compile_c(USB_KIT / (stem + '.c'), OUT / (stem + '.o'), usb_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
+# The subclass of this fileset's AppleUSBXDCI (scripts/usb-xdci-24A446-d94ap.json, gen-usb27-abi-d94.py), checked like NativeHidInput above:
+# from UniXNU-sheng's build script (BSD-2-Clause-Patent).
+usb_abi = json.loads(Path(__file__).resolve().with_name('usb-xdci-24A446-d94ap.json').read_text())
+require(usb_abi['kernelcache_sha256'] == hid_abi['kernelcache_sha256'], 'USB ABI for this kernelcache')
+usb_slots = [(int(t_, 16), int(d_, 16)) for t_, d_ in usb_abi['slots']]
+usb_methods = {int(k): v for k, v in usb_abi['methods'].items()}
+usb_pure = {i for i, (t_, _) in enumerate(usb_slots) if t_ == slots[214][0]}
+require(usb_pure == {179, 267, 268, 269, 270, 277, 278}, 'AppleUSBXDCI abstract slots')
+USB_OUT = OUT / 'usb'
+USB_OUT.mkdir(parents=True, exist_ok=True)
+usb_names = {179: 'KEEP_CONFIGURATIONS', 227: 'DESIRED_POWER', 267: 'TRANSPORT_ACTIVE', 268: 'POWER_ON', 269: 'POWER_OFF', 270: 'PARAMETERS',
+             275: 'CONTROLLER_RESET', 277: 'PERIODIC_USAGE', 278: 'PERIODIC_SET'}
+usb_header = '// Generated from usb-xdci-24A446-d94ap.json; opaque private storage only.\n#pragma once\n#include <IOKit/IOService.h>\n'
+usb_header += ''.join(f'#define XDCI_{macro} {usb_methods[slot]["name"]}\n' for slot, macro in usb_names.items())
+usb_header += f"""class AppleUSBXDCI : public IOService {{
+ OSDeclareAbstractStructors(AppleUSBXDCI)
+ unsigned char originalPrivate[{usb_abi['instance_size']}-sizeof(IOService)];
+public:
+ void free() override;
+ bool init(OSDictionary *properties=nullptr) override;
+ IOReturn setProperties(OSObject *) override;
+ bool start(IOService *) override;
+ void stop(IOService *) override;
+ bool terminate(IOOptionBits options=0) override;
+ IOWorkLoop *getWorkLoop() const override;
+ IOReturn callPlatformFunction(const OSSymbol *,bool,void *,void *,void *,void *) override;
+ IOReturn setPowerState(unsigned long,IOService *) override;
+ unsigned long maxCapabilityForDomainState(IOPMPowerFlags) override;
+ unsigned long initialPowerStateForDomainState(IOPMPowerFlags) override;
+ IOReturn powerStateWillChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
+ IOReturn powerStateDidChangeTo(IOPMPowerFlags,unsigned long,IOService *) override;
+"""
+for i in range(168, len(usb_slots)):
+    m_ = usb_methods[i]
+    usb_header += f' virtual {m_["returns"]} {m_["name"]}({m_["parameters"]}){"=0" if i in usb_pure else ""};\n'
+usb_header += f'}};\nstatic_assert(sizeof(AppleUSBXDCI)=={usb_abi["instance_size"]},"Original controller instance size");\n'
+(USB_OUT / 'OriginalUsbXdciABI.h').write_text(usb_header)
+usb_obj = USB_OUT / 'AmethystUsbApple.o'
+compile_cpp(USB_KIT / 'AmethystUsbApple.cpp', usb_obj, ('-I', str(USB_OUT)) + usb_flags + ('-mgeneral-regs-only',) + touch_cpp_kept)
+usb_raw = usb_obj.read_bytes()
+usb_found = object_symbols(usb_raw)
+usb_bindings = {n: int(v, 16) + slide for n, v in usb_abi['bindings'].items()}
+usb_vt = '__ZTV17AmethystUsbDevice'
+usb_entries = object_vtable(usb_raw, usb_found, usb_vt, len(usb_slots))
+require(all(usb_entries), f'{usb_vt}: the {len(usb_slots)} AppleUSBXDCI entries')
+for i, (name, word) in enumerate(usb_entries):
+    require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == usb_slots[i][1],
+            f'{usb_vt} slot {i} ({name}) signed with the original diversity {usb_slots[i][1]:#x}')
+    if '12AppleUSBXDCI' in name:
+        require(i not in usb_pure, f'{usb_vt} slot {i} ({name}) implements an abstract original slot')
+        require(usb_bindings.setdefault(name, usb_slots[i][0] + slide) == usb_slots[i][0] + slide, f'{name}: one original address')
+    else:
+        require(i < 168 or 'AmethystUsbDevice' in name, f'{usb_vt} slot {i} ({name}) is an original or an owned method')
+usb_by_diversity = {}
+for i, (_, d_) in enumerate(usb_slots):
+    usb_by_diversity.setdefault(d_, []).append(i)
+for name in sorted({n for n, _, k in usb_found if k == 1 and '12AppleUSBXDCI' in n} - set(usb_bindings)):
+    matches = usb_by_diversity.get(discriminator(name[1:]), [])
+    require(len(matches) == 1 and matches[0] not in usb_pure, f'{name}: one concrete original AppleUSBXDCI slot')
+    usb_bindings[name] = usb_slots[matches[0]][0] + slide
+usb_text, usb_addresses = '.text\n.p2align 2\n', ''
+for name, va in sorted(usb_bindings.items()):
+    if name in ('__ZN12AppleUSBXDCI10gMetaClassE', '__ZTV12AppleUSBXDCI'):
+        usb_addresses += f'.globl {name}\n.set {name}, {va:#x}\n'
+    else:
+        usb_addresses += f'.globl {name}.original\n.set {name}.original, {va:#x}\n'
+        usb_text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
+(USB_OUT / 'usb-bindings.S').write_text(usb_text)
+(USB_OUT / 'usb-addresses.S').write_text(usb_addresses)
+for stem in ('usb-bindings', 'usb-addresses'):
+    run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', USB_OUT / (stem + '.S'), '-o', USB_OUT / (stem + '.o')])
+usb_late = USB_OUT / 'AmethystUsbApple.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystUsbApple.cpp', usb_obj, usb_late])
+touch_objects += [usb_late, USB_OUT / 'usb-bindings.o', USB_OUT / 'usb-addresses.o']
+if os.environ.get('AMETHYST_VIDEO') != '1':   # the choice of a free SMMU bank, shared with the video driver
+    compile_c(ROOT / 'kits' / KIT / 'video/AmethystVideoSmmu.c', USB_OUT / 'AmethystVideoSmmu.o', touch_c_kept)
+    touch_objects.append(USB_OUT / 'AmethystVideoSmmu.o')
+print(f'USB: {len(usb_bindings)} original AppleUSBXDCI bindings, {usb_vt} matches the original diversities')
 # ModemShared.h's rail votes (package/modem/ModemCore.c), which AmethystWpssRemote.cpp keeps for the video hardware too. The modem driver
 # itself is not in this build.
 compile_c(ROOT / 'kits' / KIT / 'modem/ModemCore.c', OUT / 'ModemCore.o', ('-I', str(ROOT / 'kits' / KIT / 'modem')) + wifi_flags + touch_c_kept)

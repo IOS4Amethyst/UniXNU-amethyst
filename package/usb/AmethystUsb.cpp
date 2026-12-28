@@ -3,9 +3,10 @@
 // Switch: u32 "amethyst-usb" in /chosen, or the boot argument usb=N, which wins. Bits 3:0 the stage, each including the ones before it:
 //   1 read and log the port's hardware, no writes            2 power domain, reset, clocks, controller identity
 //   3 repeater, PHY and the SMMU stream, not connected       4 connect: a serial port appears on the computer
+//   5 instead of the serial port, Apple's own USB device stack (AmethystUsbApple.cpp): the computer sees an iPhone
 // Bit 4 (0x10): any port type counts as a computer's. Bit 5 (0x20): take the SMMU stream over from the boot loader's mapping.
-// Stages 2 to 4 wait until the battery manager reports a computer's port (SDP or CDP) for 3 s, so charger detection keeps D+ and D-;
-// unplugging releases them at once. Nothing here changes a rail, a charge setting or VBUS, and no interrupt is used.
+// Stages 2 to 5 wait until the battery manager reports a computer's port (SDP or CDP) for 3 s, so charger detection keeps D+ and D-;
+// unplugging releases them at once. Nothing here changes a rail, a charge setting or VBUS, and only stage 5 uses an interrupt.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -17,6 +18,7 @@
 #include <pexpert/pexpert.h>
 #include "BootResetCore.h"
 #include "../SmmuTableLock.h"
+#include "AmethystUsbApple.h"
 #include "UsbGadget.h"
 #include "UsbHw.h"
 #include "UsbRole.h"
@@ -25,7 +27,7 @@ extern "C" volatile int32_t native_charger_stats[16] __attribute__((weak_import)
 struct boot_log_msgbuf {int msg_magic, msg_size, msg_bufx, msg_bufr; char *msg_bufc;};
 extern "C" struct boot_log_msgbuf *msgbufp;
 extern "C" {
-char amethyst_usb_rows[3][256];                    // BootLog.c prints those that are set
+char amethyst_usb_rows[4][256];                    // BootLog.c prints those that are set
 void amethyst_usb_probe(void);
 void amethyst_usb_log_slot(const char *text);      // BootLog.c: the newest log slot's text
 }
@@ -142,6 +144,11 @@ void statusRow() {
         online ? native_charger_stats[0] : -9, online ? native_charger_stats[1] : -9, online ? native_charger_stats[2] : -9, gStatus.attempts,
         gStatus.slot, gStatus.old, gStatus.smmu, g.speed, g.resets, g.connects, g.setups, g.stalls, g.configured, g.dtr, g.sent, g.events,
         g.bad_events, g.cmd_errors, g.cmd_timeouts, g.last_bad_cmd);
+    if ((gConfig & 15) == 5) {
+        char text[200];
+        amethyst_usb_apple_text(text, sizeof text, gStatus.state >= 2);
+        row(3, "[usb-apple]%s", text);
+    }
 }
 void survey() {
     usb_survey s;
@@ -173,10 +180,26 @@ int attach(unsigned stage, uint64_t pa) {
     gStatus.state = 4;
     return 0;
 }
+// Stage 5: the controller is reset once; Apple's driver keeps it from then on and only the PHY goes away with the cable.
+int attachApple() {
+    static bool ready;
+    int rc = ready ? 0 : usb_hw_core_on(&kIo, &gStatus.id);
+    if (rc) return rc;
+    gStatus.state = 2;
+    if ((gStatus.smmu = amethyst_usb_apple_map()) != nullptr) return -40;
+    gStatus.smmu = "apple";
+    if ((rc = usb_hw_phy_on(&kIo)) != 0) return rc;
+    gStatus.state = 3;
+    if ((rc = amethyst_usb_apple_start(&kIo)) != 0) return rc;
+    ready = true;
+    gStatus.state = 5;
+    return amethyst_usb_apple_cable(true);
+}
 // True when the hardware is quiet; false: the controller may still use the memory, so it is left alone until reboot.
 bool detach(unsigned stage) {
     bool quiet = true;
-    if (stage >= 4 && gGadget.io) {
+    if (stage == 5) quiet = amethyst_usb_apple_cable(false) == 0;
+    else if (stage >= 4 && gGadget.io) {
         quiet = ug_stop(&gGadget) == 0;
         usb_hw_session(&kIo, 0);
     }
@@ -194,8 +217,8 @@ void worker(void *, wait_result_t) {
     statusRow();
     if (stage < 2) return;
     uint64_t pa = 0;
-    if (stage >= 3 && !allocateDma(&pa)) {gStatus.error = -12; statusRow(); return;}
-    if (stage >= 4) {
+    if (stage >= 3 && stage < 5 && !allocateDma(&pa)) {gStatus.error = -12; statusRow(); return;}
+    if (stage == 4) {
         gRing.data = static_cast<uint8_t *>(IOMallocData(kRingBytes));
         __atomic_store_n(&gRing.size, gRing.data ? kRingBytes : 0, __ATOMIC_RELEASE);
     }
@@ -215,7 +238,7 @@ void worker(void *, wait_result_t) {
         if (gStatus.role.role == RoleDevice) {
             if (gStatus.attempts >= kAttempts && gStatus.error) continue;
             ++gStatus.attempts;
-            gStatus.error = attach(stage, pa);
+            gStatus.error = stage == 5 ? attachApple() : attach(stage, pa);
             attached = gStatus.error == 0;
             if (!surveyed) {surveyed = true; survey();}
             if (!attached && !detach(gStatus.state >= 2 ? stage : 0)) {gStatus.error -= 1000; statusRow(); return;}
@@ -243,7 +266,7 @@ extern "C" void amethyst_usb_probe(void) {
         if (value && value->getLength() == sizeof gConfig) memcpy(&gConfig, value->getBytesNoCopy(), sizeof gConfig);
         OSSafeReleaseNULL(chosen);
     }
-    if (!(gConfig & 15) || (gConfig & 15) > 4) {gConfig = 0; return;}
+    if (!(gConfig & 15) || (gConfig & 15) > 5) {gConfig = 0; return;}
     thread_t thread;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

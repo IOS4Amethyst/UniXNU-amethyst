@@ -236,7 +236,7 @@ extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
-extern char amethyst_usb_rows[3][256] __attribute__((weak_import));   // usb/AmethystUsb.cpp
+extern char amethyst_usb_rows[4][256] __attribute__((weak_import));   // usb/AmethystUsb.cpp
 extern void amethyst_usb_log_slot(const char *text) __attribute__((weak_import));
 extern char native_qrtr_text[96] __attribute__((weak_import));
 extern volatile uint32_t native_swipe_stats[16] __attribute__((weak_import));
@@ -1797,7 +1797,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // USB log device (usb/AmethystUsb.cpp, amethyst-usb or usb=N): state, then the port's clocks and controller as first read.
   if (&amethyst_usb_rows)
-    for (unsigned i = 0; i < 3; ++i) if (amethyst_usb_rows[i][0]) at = put(out, at, cap, amethyst_usb_rows[i], sizeof amethyst_usb_rows[i]);
+    for (unsigned i = 0; i < 4; ++i) if (amethyst_usb_rows[i][0]) at = put(out, at, cap, amethyst_usb_rows[i], sizeof amethyst_usb_rows[i]);
   // Vibration motor (audio/AmethystHapticsProbe.cpp, amethyst-haptics=1 with amethyst-audio publishing): stage (70 ready; negative: the
   // failing step), part (1 AW8697, 2 AW86927, 3 SIH6887) and its id, library bytes in the part's RAM (-10 no aw8697_haptic.bin in the
   // add-on, -11 bad checksum, -3/-4 upload or read-back failed), loops started, envelope samples, last gain, bus failures << 16 |

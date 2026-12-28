@@ -107,8 +107,9 @@ extern "C" {volatile int32_t amethyst_audio_diag[8];}
 extern "C" {volatile int32_t amethyst_audio_safe[16];}
 // [audio-gaps] row, playback only: [0] gaps in what iOS wrote (frames not written when their period was sent, between written ones), [1] their
 // frames, [2] uptime of the last one in ms, [3] the least and [4] the present lead of iOS's writes over the period read (frames), [5..7] returned
-// periods more than 12, 20 and 30 ms after the one before (30: the DSP had nothing left to play), [8] the longest such wait in ms.
-extern "C" {volatile int32_t amethyst_audio_gaps[9];}
+// periods more than 12, 20 and 30 ms after the one before (30: the DSP had nothing left to play), [8] the longest such wait in ms, [9] base of
+// the last start in ms.
+extern "C" {volatile int32_t amethyst_audio_gaps[10];}
 // [mic] and [mic capture] rows (BootLog.c, laid out for sheng's and the 3a's probes): stats [0] stage (10 rails, 20 PRM, 30 codec, 40 graphs,
 // 80 ready; negative: failed), [1] PRM macro | dcodec << 8 | VA clock << 16 | TX clock << 24, [2] rails (2 on), [3] master version, [4] link, [5]
 // slaves, [6]/[7] codec id, [8] part id, [9] SmartMIC0 power state after the last start, [14] codec reads without an answer, [15] ms of the
@@ -230,7 +231,8 @@ struct Audio {
     bool published, speakerPath, running, tone;
     uint32_t epoch;
     uint64_t next, done, first;        // periods: next to send, returned so far, the first of the endpoint's current start
-    uint64_t runFirst;                 // the first period of this run of the graphs (the reported position counts from it)
+    uint64_t base;                     // the endpoint's position at period first (frames since iOS started it)
+    uint64_t runFirst;                 // the first period of this run of the graphs
     uint64_t stopAsked, retryAt;       // retryAt: no new start before this time (the last one failed)
     uint32_t inFlight, toneAt;
     bool wrote;                        // iOS has written frames in this start
@@ -596,6 +598,7 @@ void powerAmps(bool on) {
         if (!(native_audio_stats[6] & (1 << i))) continue;
         if (amp_power(&kAmpBus, &a, on ? 1 : 0, gAudio.bclk, gAudio.rate, (uint8_t)gAudio.fsVolume)) native_audio_stats[8] = native_audio_stats[8] | (1 << i);
         if (a.powered) powered |= 1 << i;
+        if (on) native_ioa2_audio_tick();   // iOS waits for its clock meanwhile
     }
     native_audio_stats[7] = powered;
 }
@@ -759,7 +762,7 @@ bool openGraphs() {
 }
 
 // ---- serving the Speaker endpoint ----
-// Period n of this run carries the endpoint's frames (n - first) * 480 - lag on: the endpoint's time is the DSP's returned periods
+// Period n of this run carries the endpoint's frames base + (n - first) * 480 - lag on: the endpoint's time is the DSP's returned periods
 // (native_ioa2_on_output_dma), and iOS writes its ring a little ahead of that time, so the reader stays lag frames behind it. Frames before
 // the run's start are silence. The volume control and amethyst-audio-atten scale the samples.
 void fill(int16_t *dst, uint64_t n) {
@@ -789,7 +792,7 @@ void fill(int16_t *dst, uint64_t n) {
     static const uint16_t kFine[6] = {32768, 29205, 26029, 23198, 20675, 18427};   // 0..5 dB
     q15 = (q15 * kFine[gAudio.atten % 6]) >> 15;
     q15 = guard_gain(q15, gAudio.guard.cut);
-    const int64_t start = (int64_t)((n - gAudio.first) * kPeriodFrames) - (int64_t)gAudio.lag;
+    const int64_t start = (int64_t)(gAudio.base + (n - gAudio.first) * kPeriodFrames) - (int64_t)gAudio.lag;
     int16_t *ring = s->speaker_ring;
     int32_t peak = 0;
     if (n == gAudio.first) {gAudio.wrote = false; gAudio.unwritten = 0;}
@@ -855,6 +858,21 @@ bool graphs(uint32_t opcode) {
     return a && c;
 }
 
+// iOS started the endpoint: the next period is its first. iOS counts from the moment it asked, but the graphs and amplifiers take a while, and a
+// path that is still up has older periods on the way. So the position goes on from the time already passed, for the reports to iOS and for the
+// reader alike. Before, a start from cold moved iOS's clock back while it wrote, and a restart within kKeepMs left the reader at a random distance.
+void beginRun() {
+    gAudio.first = gAudio.next;
+    gAudio.base = 0;
+    if (!gAudio.ioa2) return;
+    gAudio.epoch = __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE);
+    const uint64_t anchor = __atomic_load_n(&gAudio.ioa2->speaker_anchor_host, __ATOMIC_ACQUIRE), now = mach_absolute_time();
+    uint64_t ns = 0;
+    if (anchor && now > anchor) absolutetime_to_nanoseconds(now - anchor, &ns);
+    gAudio.base = ns / 1000 * 48 / 1000 + gAudio.inFlight * kPeriodFrames;
+    amethyst_audio_gaps[9] = (int32_t)(gAudio.base / 48);
+}
+
 void startOutput() {
     if (gAudio.running || nowMs() < gAudio.retryAt) return;
     lpiPins();
@@ -868,11 +886,18 @@ void startOutput() {
     gAudio.next = gAudio.done = gAudio.first = gAudio.runFirst = 0;
     gAudio.inFlight = 0;
     gAudio.doneAt = 0;
-    gAudio.running = true;
-    gAudio.epoch = gAudio.ioa2 ? __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE) : 0;
-    while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
+    gAudio.base = 0;
+    while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;   // silence: they lie before the endpoint's start (lag)
+    if (gAudio.ioa2) native_ioa2_audio_tick();
     // The bit clock runs now: the amplifiers' PLLs lock on it.
     ampsUp();
+    // The silent periods came back meanwhile. Take their answers, then start the endpoint with what is really on the way.
+    ArAnswer a;
+    while (nextAnswer(a, 0)) handle(a);
+    beginRun();
+    gAudio.running = true;
+    gAudio.doneAt = 0;
+    while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
     native_audio_stats[14] = native_audio_stats[14] + 1;
 }
 
@@ -1115,8 +1140,10 @@ void handle(const ArAnswer &a) {
         gAudio.doneAt = at;
         for (unsigned i = 0; i < 3; ++i) if (wait > (i ? 10 + 10 * i : 12)) amethyst_audio_gaps[5 + i] = amethyst_audio_gaps[5 + i] + 1;
         if ((int32_t)wait > amethyst_audio_gaps[8]) amethyst_audio_gaps[8] = (int32_t)wait;
-        if (gAudio.ioa2 && !gAudio.tone && __atomic_load_n(&gAudio.ioa2->speaker_running, __ATOMIC_ACQUIRE))
-            native_ioa2_on_output_dma(NATIVE_IOA2_ROUTE_SPEAKER, (gAudio.done - gAudio.runFirst) * kPeriodFrames, mach_absolute_time());
+        // Only for the start the periods belong to: after a new one, not before its first period is back.
+        if (gAudio.running && gAudio.ioa2 && !gAudio.tone && gAudio.done > gAudio.first && __atomic_load_n(&gAudio.ioa2->speaker_running, __ATOMIC_ACQUIRE) &&
+            gAudio.epoch == __atomic_load_n(&gAudio.ioa2->output_epoch, __ATOMIC_ACQUIRE))
+            native_ioa2_on_output_dma(NATIVE_IOA2_ROUTE_SPEAKER, gAudio.base + (gAudio.done - gAudio.first) * kPeriodFrames, mach_absolute_time());
         if (gAudio.running) while (gAudio.inFlight < kInFlight && submit(gAudio.next)) gAudio.next++;
         const uint64_t ran = gAudio.done - gAudio.runFirst;
         if (gAudio.running && ran % 500 == 10) readAmpStatus();   // 100 ms after a start, then every 5 s
@@ -1150,10 +1177,7 @@ void serve(uint32_t ms) {
                 gAudio.stopAsked = 0;
                 if (!gAudio.running) {startOutput(); if (gAudio.running) amethyst_audio_ioa2[2] = amethyst_audio_ioa2[2] + 1;}
                 else if (epoch != gAudio.epoch) {
-                    // iOS restarted the endpoint: its time starts again at 0 from the next reported position (the driver takes the
-                    // first report after a start as its base), so the ring is read from there.
-                    gAudio.epoch = epoch;
-                    gAudio.first = gAudio.next;
+                    beginRun();   // iOS restarted the endpoint while the path was still up
                     amethyst_audio_ioa2[2] = amethyst_audio_ioa2[2] + 1;
                 }
             } else if (gAudio.running && !gAudio.stopAsked) gAudio.stopAsked = nowMs();

@@ -78,9 +78,16 @@ struct GoodixDiffTuning {
     unsigned release;       // weak frames that end a moving press (GoodixDiffReleaseFrames)
     unsigned tapRelease;    // weak frames that end a press still inside its slop (GoodixDiffTapReleaseFrames)
     unsigned rollover;      // 1: a second finger on a tap ends the tap and starts its own press (typing with two thumbs)
+                            // 2: a second finger is a second contact, down and moving at the same time as the first (pinch)
 };
 
 struct GoodixDiffPress { uint16_t index; int16_t value; uint16_t row16, col16; };
+// The second contact (tune.rollover = 2). serial is its number among all presses; the first contact's is GoodixDiffState.serial.
+struct GoodixDiffSecond {
+    int down, moving;
+    unsigned serial, weak, held;
+    struct GoodixDiffPress current, live, report;
+};
 struct GoodixDiffState {
     unsigned nodes, rows, cols, learned, frames, active, presses, candidate, held, stuck, isolated, weak, shorts;
     unsigned noisy, toodeep, relearn, noisyRun;    // iOS 27 b31: frames refused as noise / too deep, baseline retakes
@@ -100,6 +107,9 @@ struct GoodixDiffState {
     struct GoodixDiffPress report;              // the position iOS gets: live past the slop, held while the finger fades
     int moving;                                 // the press has left its slop
     struct GoodixDiffPress ring[GoodixDiffRing];// last presses, newest at (presses-1) % ring
+    unsigned serial;                            // the current press's number (== presses until a second contact joins)
+    struct GoodixDiffSecond two;
+    unsigned pairs, promotions;                 // second contacts begun; first contact lifted while the second stayed
 };
 
 static inline void goodix_diff_reset(struct GoodixDiffState *s, unsigned rows, unsigned cols) {
@@ -231,19 +241,94 @@ static inline void goodix_diff_ghost_track(struct GoodixDiffState *s) {
 // lifted (a short second tap was lost). While a press is still a tap, a second finger-deep, supported dip at least
 // GoodixDiffRollApart nodes from it, with a shallower node half-way between (two blobs, not one wide thumb), is tracked; after
 // tune.hold frames it ends the tap and becomes a press of its own. Returns its node, or s->nodes when there is none.
+// With tune.rollover = 2 the pinch's fingers may be GoodixDiffPairApart nodes apart, and the node half-way must be clearly
+// shallower than both (5/8), since between two close fingertips it is deeper than a press alone would be.
+enum { GoodixDiffPairApart = 3 };
 static inline unsigned goodix_diff_second(const struct GoodixDiffState *s, const uint8_t *grid) {
     const unsigned own = s->live.index;
+    const int two = s->tune.rollover == 2;
     int32_t best = 0; unsigned bestAt = s->nodes;
     for (unsigned i = 0; i < s->nodes; ++i) {
         const int32_t d = s->d[i];
         if (d > -GoodixDiffPress || d >= best || d < -GoodixDiffMaxDepth) continue;
-        if (goodix_diff_apart(s, i, own) < GoodixDiffRollApart || goodix_diff_ghosted(s, i)) continue;
+        if (goodix_diff_apart(s, i, own) < (two ? GoodixDiffPairApart : GoodixDiffRollApart) || goodix_diff_ghosted(s, i)) continue;
         if (!goodix_diff_supported(s, grid, i)) continue;
         const unsigned mr = (i / s->cols + own / s->cols) / 2, mc = (i % s->cols + own % s->cols) / 2;
-        if (s->d[mr * s->cols + mc] <= -GoodixDiffPress) continue;   // one blob from here to there
+        const int32_t mid = s->d[mr * s->cols + mc], shallow = d > s->d[own] ? d : s->d[own];
+        if (two ? mid * 8 <= shallow * 5 : mid <= -GoodixDiffPress) continue;   // one blob from here to there
         best = d; bestAt = i;
     }
     return bestAt;
+}
+
+static inline int goodix_diff_dist2(const struct GoodixDiffState *s, unsigned a, unsigned b) {
+    const int dr = (int)(a / s->cols) - (int)(b / s->cols), dc = (int)(a % s->cols) - (int)(b % s->cols);
+    return dr * dr + dc * dc;
+}
+// Two contacts down: this frame's separate peaks (a supported node at or below -release, deepest within 2 nodes) are given to the
+// two contacts so that the total movement is least. A contact takes no peak out of its reach (the single-finger limits) and gets
+// depth 0, a weak frame, when none is left: a lifted finger, or two that slid together into one blob.
+enum { GoodixDiffPeaks = 8, GoodixDiffNoPeak = 1000 };
+static inline void goodix_diff_pair(const struct GoodixDiffState *s, const uint8_t *grid, unsigned at[2], int32_t low[2]) {
+    unsigned peak[GoodixDiffPeaks], n = 0;
+    const unsigned own[2] = {s->live.index, s->two.live.index};
+    for (unsigned i = 0; i < s->nodes; ++i) {
+        const int32_t d = s->d[i];
+        if (d > -GoodixDiffRelease || !goodix_diff_supported(s, grid, i)) continue;
+        if (goodix_diff_apart(s, i, own[0]) > GoodixDiffFollow && goodix_diff_apart(s, i, own[1]) > GoodixDiffFollow) continue;
+        const int r0 = (int)(i / s->cols), c0 = (int)(i % s->cols);
+        int top = 1;
+        for (int r = r0 - 2; r <= r0 + 2 && top; ++r)
+            for (int c = c0 - 2; c <= c0 + 2 && top; ++c) {
+                if (r < 0 || r >= (int)s->rows || c < 0 || c >= (int)s->cols) continue;
+                const unsigned j = (unsigned)r * s->cols + (unsigned)c;
+                if (s->d[j] < d || (s->d[j] == d && j < i)) top = 0;
+            }
+        if (!top) continue;
+        if (n < GoodixDiffPeaks) { peak[n++] = i; continue; }
+        unsigned weakest = 0;
+        for (unsigned k = 1; k < n; ++k) if (s->d[peak[k]] > s->d[peak[weakest]]) weakest = k;
+        if (d < s->d[peak[weakest]]) peak[weakest] = i;
+    }
+    int cost[2][GoodixDiffPeaks + 1];
+    for (unsigned k = 0; k < 2; ++k) {
+        for (unsigned j = 0; j < n; ++j) {
+            const int apart = goodix_diff_apart(s, peak[j], own[k]);
+            const int reach = apart <= GoodixDiffStep || (apart <= GoodixDiffFollow && s->d[peak[j]] <= -GoodixDiffPress);
+            cost[k][j] = reach ? goodix_diff_dist2(s, peak[j], own[k]) : 4 * GoodixDiffNoPeak;
+        }
+        cost[k][n] = GoodixDiffNoPeak;
+    }
+    unsigned pick[2] = {n, n}; int best = 2 * GoodixDiffNoPeak;
+    for (unsigned a = 0; a <= n; ++a)
+        for (unsigned b = 0; b <= n; ++b)
+            if ((a != b || a == n) && cost[0][a] + cost[1][b] < best) { best = cost[0][a] + cost[1][b]; pick[0] = a; pick[1] = b; }
+    for (unsigned k = 0; k < 2; ++k) {
+        at[k] = pick[k] < n ? peak[pick[k]] : own[k];
+        low[k] = pick[k] < n ? (s->d[at[k]] < INT16_MIN ? INT16_MIN : s->d[at[k]]) : 0;
+    }
+}
+// The second contact's frame: the first one's rules (weak frames, tap slop, fade) on its own peak.
+static inline void goodix_diff_second_frame(struct GoodixDiffState *s, const uint8_t *grid, unsigned at, int32_t low) {
+    struct GoodixDiffSecond *t = &s->two;
+    ++t->held;
+    if (low > -GoodixDiffRelease) {
+        if (++t->weak >= (t->moving ? s->tune.release : s->tune.tapRelease)) {
+            if (t->held < GoodixDiffShort) ++s->shorts;
+            t->down = 0;
+        }
+        return;
+    }
+    t->weak = 0;
+    t->live.index = (uint16_t)at; t->live.value = (int16_t)low;
+    goodix_diff_centroid(s, grid, at, &t->live);
+    if (low < t->current.value) t->current = t->live;
+    if (!t->moving && (int32_t)t->live.value * 16 <= (int32_t)t->current.value * GoodixDiffFade16) {
+        const int dr = (int)t->live.row16 - (int)t->report.row16, dc = (int)t->live.col16 - (int)t->report.col16;
+        if (dr >= GoodixDiffSlop || -dr >= GoodixDiffSlop || dc >= GoodixDiffSlop || -dc >= GoodixDiffSlop) t->moving = 1;
+    }
+    if (t->moving) t->report = t->live;
+    s->ring[(t->serial - 1) % GoodixDiffRing] = t->current;
 }
 
 // Returns 1 when this frame started a new press.
@@ -287,7 +372,8 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
     // While pressed, only the finger's own neighbourhood counts: the deepest supported node within
     // GoodixDiffFollow of the live position. A far dip neither moves the press nor keeps it alive.
     // A second finger on a tap (rollover): tracked here, and kept out of the tap's own search below so it cannot pull the tap.
-    if (s->pressed && s->tune.rollover && !s->moving && !noisy) {
+    // With tune.rollover = 2 also while the first finger moves, until the second contact is down.
+    if (s->pressed && s->tune.rollover && (s->tune.rollover == 2 ? !s->two.down : !s->moving) && !noisy) {
         const unsigned second = goodix_diff_second(s, grid);
         if (second == s->nodes) s->rollFrames = 0;
         else {
@@ -295,7 +381,12 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
             s->rollAt = second;
         }
     } else s->rollFrames = 0;
-    if (s->pressed) {
+    if (s->pressed && s->two.down) {
+        unsigned peaks[2]; int32_t depths[2];
+        goodix_diff_pair(s, grid, peaks, depths);
+        at = peaks[0]; low = depths[0];
+        goodix_diff_second_frame(s, grid, peaks[1], depths[1]);
+    } else if (s->pressed) {
         const int lr = (int)(s->live.index / s->cols), lc = (int)(s->live.index % s->cols);
         int32_t near = 0; unsigned nearAt = s->live.index;
         for (unsigned i = 0; i < s->nodes; ++i) {
@@ -313,21 +404,32 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
         }
         low = near < INT16_MIN ? INT16_MIN : near; at = nearAt;
     }
-    int started = 0;
-    if (s->pressed && s->rollFrames >= s->tune.hold) {
+    int started = 0, joined = 0;
+    if (s->pressed && s->tune.rollover == 2 && s->rollFrames >= s->tune.hold) {
+        // A second contact joins; the first goes on below with its own peak.
+        struct GoodixDiffSecond *t = &s->two;
+        memset(t, 0, sizeof *t);
+        t->down = 1; t->serial = ++s->presses; ++s->pairs; joined = 1;
+        t->live.index = (uint16_t)s->rollAt; t->live.value = (int16_t)(s->d[s->rollAt] < INT16_MIN ? INT16_MIN : s->d[s->rollAt]);
+        goodix_diff_centroid(s, grid, s->rollAt, &t->live);
+        t->current = t->report = t->live;
+        s->ring[(t->serial - 1) % GoodixDiffRing] = t->current;
+        s->rollFrames = 0;
+    }
+    if (s->pressed && s->tune.rollover != 2 && s->rollFrames >= s->tune.hold) {
         // Rollover: the tap ends here (its key commits) and the second finger is the new press, in the same frame, so iOS gets
         // one report with the new contact down and the old one up. A finger still on the old spot becomes the ghost.
         if (low <= -GoodixDiffRelease) { s->ghost = at; s->ghostActive = 1; }
         if (s->held < GoodixDiffShort) ++s->shorts;
         at = s->rollAt; low = s->d[at] < INT16_MIN ? INT16_MIN : s->d[at];
-        s->pressed = 1; started = 1; ++s->presses; ++s->rollovers;
+        s->pressed = 1; started = 1; s->serial = ++s->presses; ++s->rollovers;
         s->candidate = 0; s->weak = 0; s->held = 0; s->rollFrames = 0;
         s->current.index = (uint16_t)at; s->current.value = (int16_t)low;
         goodix_diff_centroid(s, grid, at, &s->current);
     } else if (!s->pressed) {
         s->candidate = !noisy && low <= -GoodixDiffPress ? s->candidate + 1 : 0;
         if (s->candidate >= s->tune.hold) {
-            s->pressed = 1; started = 1; ++s->presses; s->candidate = 0;
+            s->pressed = 1; started = 1; s->serial = ++s->presses; s->candidate = 0;
             s->current.index = (uint16_t)at; s->current.value = (int16_t)low;
             goodix_diff_centroid(s, grid, at, &s->current);
         }
@@ -338,14 +440,21 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
             s->pressed = 0; s->weak = 0;
             // A second finger already down when the tap lifted keeps the frames it has been seen for.
             if (s->rollFrames) { s->candidate = s->rollFrames; s->rollFrames = 0; }
+            // The first finger lifted and the second is still down: it carries on as the only contact, same serial.
+            if (s->two.down) {
+                s->pressed = 1; s->serial = s->two.serial; s->weak = s->two.weak; s->held = s->two.held; s->moving = s->two.moving;
+                s->current = s->two.current; s->live = s->two.live; s->report = s->two.report;
+                at = s->live.index; low = s->live.value;
+                s->two.down = 0; ++s->promotions;
+            }
         }
     } else if (s->weak = 0, low < s->current.value) {
         s->current.index = (uint16_t)at; s->current.value = (int16_t)low;
         goodix_diff_centroid(s, grid, at, &s->current);
     }
-    if (s->pressed && ++s->held >= GoodixDiffStuckFrames) {
+    if (s->pressed && (++s->held >= GoodixDiffStuckFrames || (s->two.down && s->two.held >= GoodixDiffStuckFrames))) {
         for (unsigned i = 0; i < s->nodes; ++i) s->base[i] = goodix_grid_value(grid, i);
-        s->pressed = 0; s->held = 0; ++s->stuck;
+        s->pressed = 0; s->held = 0; s->two.down = 0; ++s->stuck;
         return started;
     }
     if (!s->pressed) s->held = 0;
@@ -363,7 +472,7 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
     }
     if (s->pressed) {
         ++s->active;
-        s->ring[(s->presses - 1) % GoodixDiffRing] = s->current;
+        s->ring[(s->serial - 1) % GoodixDiffRing] = s->current;
     }
     // Slow drift keeps temperature/power-on settling out of the baseline; nodes under
     // the finger (within 2 of its live position, which follows a swipe) are frozen. V30
@@ -371,10 +480,19 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
     // tracked into the baseline within about a second and the touch faded out.
     const int pr = s->pressed ? (int)(s->live.index / s->cols) : -100;
     const int pc = s->pressed ? (int)(s->live.index % s->cols) : -100;
+    int fingerLine = 0;
     for (unsigned i = 0; i < s->nodes; ++i) {
         int32_t d = s->d[i];
         const int r = (int)(i / s->cols), c = (int)(i % s->cols);
+        // Two fingers close together on one line pull that line's running median down, so the nodes between them read high. Learned
+        // as "stale baseline" (d/4 per frame, below) they became a dip of -400 that kept a press open after both had lifted. With
+        // two contacts wanted, a line with a finger on it learns nothing upwards.
+        if (s->tune.rollover == 2) {
+            if (!c) { fingerLine = 0; for (unsigned k = 0; k < s->cols && !fingerLine; ++k) fingerLine = s->d[i + k] <= -GoodixDiffPress; }
+            if (fingerLine && d > 0) continue;
+        }
         if (r >= pr - 2 && r <= pr + 2 && c >= pc - 2 && c <= pc + 2) continue;
+        if (s->two.down && goodix_diff_apart(s, i, s->two.live.index) <= 2) continue;
         if (goodix_abs32(d) < GoodixDiffDrift && d) {
             int32_t step = d / 32;
             s->base[i] += step ? step : (d > 0 ? 1 : -1);   // integer division alone stalls below 32
@@ -386,7 +504,7 @@ static inline int goodix_diff_frame(struct GoodixDiffState *s, const uint8_t *gr
             s->base[i] += d / GoodixDiffTrack;              // slow settling (|d| >= 60, so step >= 1)
         }
     }
-    return started;
+    return started || joined;
 }
 
 // Screen position of a press in TouchState units (NativeHidInput: x 0..30480 across,

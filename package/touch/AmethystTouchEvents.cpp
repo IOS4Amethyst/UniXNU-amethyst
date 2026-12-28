@@ -207,8 +207,8 @@ void framePublish() {
         d.noisy,d.toodeep,d.relearn,exportStatus,exportGeneration,ringCount);
     // Presses in order: newest is (pr-1)%6. index = node of the strongest diff, value signed.
     amethyst_touch_row_set(47,
-        "AmethystTouch: press %d ro=%u %u,%u:%d %u,%u:%d %u,%u:%d %u,%u:%d %u,%u:%d %u,%u:%d\n",
-        d.pressed,d.rollovers,d.ring[0].row16,d.ring[0].col16,d.ring[0].value,d.ring[1].row16,d.ring[1].col16,d.ring[1].value,
+        "AmethystTouch: press %d ro=%u/%u/%u %u,%u:%d %u,%u:%d %u,%u:%d %u,%u:%d %u,%u:%d %u,%u:%d\n",
+        d.pressed+d.two.down,d.rollovers,d.pairs,d.promotions,d.ring[0].row16,d.ring[0].col16,d.ring[0].value,d.ring[1].row16,d.ring[1].col16,d.ring[1].value,
         d.ring[2].row16,d.ring[2].col16,d.ring[2].value,d.ring[3].row16,d.ring[3].col16,d.ring[3].value,
         d.ring[4].row16,d.ring[4].col16,d.ring[4].value,d.ring[5].row16,d.ring[5].col16,d.ring[5].value);
 }
@@ -226,7 +226,21 @@ bool hidEnabled,hidDown;
 unsigned hidIds=8;
 // One finger (or none) to TouchState. Each press gets the next identifier of 1..hidIds, so iOS sees a new touch. A rollover
 // (GoodixBerlinDiff.h) replaces the finger in one report: the new identifier goes down and NativeHidInput lifts the old one.
-unsigned hidPresses;
+// Two fingers (tune.rollover = 2) are two entries, each with its identifier from down to lift: hidIdOf keeps them by the press's
+// serial, and a new press skips the identifiers of the fingers down now and in the last report (reusing one there would hide its lift).
+struct HidFinger {unsigned serial;int id;} hidFingers[2];
+unsigned hidNext;
+int hidIdOf(unsigned serial,const HidFinger *last,unsigned count) {
+    for(unsigned i=0;i<count;++i)if(last[i].id && last[i].serial==serial)return last[i].id;
+    for(unsigned tries=0;tries<=hidIds;++tries) {
+        hidNext=hidNext%hidIds+1;
+        bool taken=false;
+        for(unsigned i=0;i<count;++i)taken|=last[i].id==(int)hidNext;
+        if(!taken)break;
+    }
+    amethyst_touch_hid_downs=amethyst_touch_hid_downs+1;
+    return (int)hidNext;
+}
 void hidPublish() {
     const bool down=diff.pressed!=0;
     if(!down && !hidDown)return;
@@ -235,12 +249,19 @@ void hidPublish() {
     __asm__ volatile("dmb ish" ::: "memory");
     if(down) {
         int x,y;goodix_diff_screen(&diff,&diff.report,&x,&y);   // live past the tap slop (GoodixDiffSlop)
-        native_touch_xs[0]=x;native_touch_ys[0]=y;native_touch_ids[0]=(int)(diff.presses%hidIds)+1;
+        const HidFinger last[3]={hidFingers[0],hidFingers[1],{}};
+        hidFingers[0]={diff.serial,hidIdOf(diff.serial,last,2)};
+        native_touch_xs[0]=x;native_touch_ys[0]=y;native_touch_ids[0]=hidFingers[0].id;
         amethyst_touch_hid_last[0]=x;amethyst_touch_hid_last[1]=y;
-        if(!hidDown || diff.presses!=hidPresses)amethyst_touch_hid_downs=amethyst_touch_hid_downs+1;
-        hidPresses=diff.presses;
-    }
-    native_touch_count=down?1:0;
+        hidFingers[1]={};
+        if(diff.two.down) {
+            const HidFinger known[3]={last[0],last[1],hidFingers[0]};
+            goodix_diff_screen(&diff,&diff.two.report,&x,&y);
+            hidFingers[1]={diff.two.serial,hidIdOf(diff.two.serial,known,3)};
+            native_touch_xs[1]=x;native_touch_ys[1]=y;native_touch_ids[1]=hidFingers[1].id;
+        }
+    } else hidFingers[0]=hidFingers[1]={};
+    native_touch_count=down?(diff.two.down?2:1):0;
     __asm__ volatile("dmb ish" ::: "memory");
     __atomic_store_n(&native_touch_seq,seq+2,__ATOMIC_RELEASE);
     native_touch_published();
@@ -345,13 +366,15 @@ extern "C" int amethyst_touch_events_start(struct geni_spi *spi,unsigned mode,co
     {unsigned ids=0;if(PE_parse_boot_argn("amethyst-touch-ids",&ids,sizeof ids) && ids>=1)hidIds=ids>200?200:ids;}
     goodix_diff_reset(&diff,mode==2?layout.drvNum:0,mode==2?layout.senNum:0);
     // Typing latency (GoodixBerlinDiff.h GoodixDiffTuning): frames to start a press (default 3), weak frames to end a moving
-    // press (3) or a tap (2), and the two-finger rollover (1 on, 0 off). Out-of-range values keep the default.
+    // press (3) or a tap (2), and a second finger: 2 a second contact (pinch; the default here), 1 the typing rollover, 0 ignored.
+    // Out-of-range values keep the default.
     {
         unsigned v=0;
+        diff.tune.rollover=2;
         if(PE_parse_boot_argn("amethyst-touch-hold",&v,sizeof v) && v>=1 && v<=8)diff.tune.hold=v;
         if(PE_parse_boot_argn("amethyst-touch-release",&v,sizeof v) && v>=1 && v<=8)diff.tune.release=v;
         if(PE_parse_boot_argn("amethyst-touch-tap-release",&v,sizeof v) && v>=1 && v<=8)diff.tune.tapRelease=v;
-        if(PE_parse_boot_argn("amethyst-touch-rollover",&v,sizeof v) && v<=1)diff.tune.rollover=v;
+        if(PE_parse_boot_argn("amethyst-touch-rollover",&v,sizeof v) && v<=2)diff.tune.rollover=v;
     }
     unsigned record=0;
     // V20: exporting from this thread while iOS read its root froze userspace at the

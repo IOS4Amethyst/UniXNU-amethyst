@@ -97,7 +97,7 @@ static const struct {const char *path; const char *body; int replace;} skip_setu
 volatile int amethyst_skip_setup_status=-1;   // -1 off, 0 written, else the first error; amethyst_skip_setup_written counts files
 volatile int amethyst_skip_setup_written;
 
-static int skip_setup_mkdir(proc_t p,uint64_t scratch,const char *path) {
+static int skip_setup_mkdir(proc_t p,uint64_t scratch,const char *path,int owner) {
  int32_t result=0;
  int error=copyout(path,scratch,strlen(path)+1);
  if(error)return error;
@@ -105,10 +105,10 @@ static int skip_setup_mkdir(proc_t p,uint64_t scratch,const char *path) {
  error=mkdir(p,&md,&result);
  if(error==EEXIST)return 0;
  if(error)return error;
- struct chown_args ch={.path=scratch,.uid=501,.gid=501};
+ struct chown_args ch={.path=scratch,.uid=owner,.gid=owner};
  return chown(p,&ch,&result);
 }
-static int skip_setup_write(proc_t p,uint64_t scratch,const char *path,const char *body,int replace) {
+static int skip_setup_write(proc_t p,uint64_t scratch,const char *path,const char *body,int replace,int owned) {
  int32_t result=0;int fd=-1;
  int error=copyout(path,scratch,strlen(path)+1);
  if(error)return error;
@@ -126,7 +126,7 @@ static int skip_setup_write(proc_t p,uint64_t scratch,const char *path,const cha
   if(written!=(user_ssize_t)piece){error=EIO;goto done;}
   sent+=piece;
  }
- {struct fchown_args owner={.fd=fd,.uid=501,.gid=501};if((error=fchown(p,&owner,&result)))goto done;}
+ {struct fchown_args owner={.fd=fd,.uid=owned,.gid=owned};if((error=fchown(p,&owner,&result)))goto done;}
  {struct fchmod_args mode={.fd=fd,.mode=0600};if((error=fchmod(p,&mode,&result)))goto done;}
  {struct fsync_args sync={.fd=fd};error=fsync(p,&sync,&result);}
  if(!error)amethyst_skip_setup_written=amethyst_skip_setup_written+1;
@@ -135,13 +135,45 @@ static int skip_setup_write(proc_t p,uint64_t scratch,const char *path,const cha
  return error;
 }
 static int amethyst_skip_setup(proc_t p,uint64_t scratch) {
- int error=skip_setup_mkdir(p,scratch,"/private/var/mobile/Library");
- if(!error)error=skip_setup_mkdir(p,scratch,"/private/var/mobile/Library/Preferences");
+ int error=skip_setup_mkdir(p,scratch,"/private/var/mobile/Library",501);
+ if(!error)error=skip_setup_mkdir(p,scratch,"/private/var/mobile/Library/Preferences",501);
  for(unsigned i=0;!error && i<sizeof(skip_setup_files)/sizeof(skip_setup_files[0]);++i)
-  error=skip_setup_write(p,scratch,skip_setup_files[i].path,skip_setup_files[i].body,skip_setup_files[i].replace);
+  error=skip_setup_write(p,scratch,skip_setup_files[i].path,skip_setup_files[i].body,skip_setup_files[i].replace,501);
  amethyst_skip_setup_status=error;
  printf("amethyst skip-setup: %d (%d files written)\n",error,amethyst_skip_setup_written);
  return error;
+}
+
+// Passcode mode only (/chosen amethyst-keybag=1): the user session usermanagerd keeps for user 501. It makes one itself only on a device with
+// /filesystems e-apfs, a property this board must not have: with it usermanagerd also binds, unmounts and deletes user volumes, and mount looks
+// for volumes that are not here. Without a session usermanagerd has no place for the public passcode data (keyboard type, code length), and the
+// lock screen shows the full keyboard for every code ("getUserSessionKeybagData: could not find the requested session", kaud154).
+// The file is usermanagerd's own format: NUMENT entries in BLOB, itself a plist array (scripts/test-user-session.py decodes it). The entry needs
+// the ID, group, libinfo home and short name: the daemon copies them without a check. Written once; the daemon rewrites it afterwards.
+#define USER_SESSION_DIR "/private/var/keybags"
+#define USER_SESSION_FILE USER_SESSION_DIR "/usersession.kb"
+#define USER_SESSION_UID 501
+static const char user_session_body[]=SKIP_PLIST_HEAD "<key>NUMENT</key><integer>1</integer><key>DEVICECONFIG</key><integer>0</integer>"
+ "<key>BOOTEDUSER</key><integer>501</integer><key>BLOB</key><data>"
+  "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPCFET0NUWVBFIHBsaXN0IFBVQkxJQyAiLS8vQXBwbGUvL0RURCBQTElTVCAxLjAvL0VO"
+  "IiAiaHR0cDovL3d3dy5hcHBsZS5jb20vRFREcy9Qcm9wZXJ0eUxpc3QtMS4wLmR0ZCI+CjxwbGlzdCB2ZXJzaW9uPSIxLjAiPjxhcnJheT48ZGljdD48a2V5"
+  "Pk1LQlVzZXJTZXNzaW9uSUQ8L2tleT48aW50ZWdlcj41MDE8L2ludGVnZXI+PGtleT5NS0JVc2VyU2Vzc2lvbkdyb3VwSUQ8L2tleT48aW50ZWdlcj41MDE8"
+  "L2ludGVnZXI+PGtleT5NS0JVc2VyU2Vzc2lvbk5hbWU8L2tleT48c3RyaW5nPm1vYmlsZTwvc3RyaW5nPjxrZXk+TUtCVXNlclNlc3Npb25TaG9ydE5hbWU8"
+  "L2tleT48c3RyaW5nPm1vYmlsZTwvc3RyaW5nPjxrZXk+TUtCVXNlclNlc3Npb25Ib21lRGlyPC9rZXk+PHN0cmluZz4vcHJpdmF0ZS92YXIvbW9iaWxlPC9z"
+  "dHJpbmc+PGtleT5NS0JVc2VyU2Vzc2lvbkxpYmluZm9Ib21lRGlyPC9rZXk+PHN0cmluZz4vdmFyL21vYmlsZTwvc3RyaW5nPjxrZXk+TUtCVXNlclNlc3Np"
+  "b25Gb3JlZ3JvdW5kPC9rZXk+PHRydWUvPjxrZXk+TUtCVXNlclNlc3Npb25pc1ByaW1hcnk8L2tleT48dHJ1ZS8+PC9kaWN0PjwvYXJyYXk+PC9wbGlzdD4K"
+ "</data>" SKIP_PLIST_TAIL;
+extern int native_aks_keybag_enabled(void);
+extern void commpage_update_multiuser_config(uint32_t);
+volatile int amethyst_user_session_status=-1;   // -1 off, 0 file there, else the first error
+static void amethyst_user_session(proc_t p,uint64_t scratch) {
+ if(native_aks_keybag_enabled()<=0)return;
+ // The user in front, without the multi-user bit: UserManagement takes an ID of 500 or less as "no user".
+ commpage_update_multiuser_config(USER_SESSION_UID);
+ int error=skip_setup_mkdir(p,scratch,USER_SESSION_DIR,0);
+ if(!error)error=skip_setup_write(p,scratch,USER_SESSION_FILE,user_session_body,0,0);
+ amethyst_user_session_status=error;
+ printf("amethyst user session: %d\n",error);
 }
 
 // One comma-separated label at *c into the policy as a disabled key; advances *c past it.
@@ -178,6 +210,7 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  // On by default (boot arguments are at the 1023-byte limit); amethyst-skip-setup=0 shows the Hello page.
  int skip=1;PE_parse_boot_argn("amethyst-skip-setup",&skip,sizeof(skip));
  if(skip==1 && setup!=1)(void)amethyst_skip_setup(p,scratch);
+ amethyst_user_session(p,scratch);   // not fatal either: without it every passcode gets the full keyboard
  if(!enabled && !jobs[0] && !lite)return 0;
  policy[0]=0;strlcat(policy,policy_head,sizeof(policy));
  if(enabled)strlcat(policy,policy_watchdogd,sizeof(policy));

@@ -8,9 +8,22 @@
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include "NativeKeyStoreKeybagFile.h"
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_keyevents_static_init(void) __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
 extern "C" IOService *native_keyevents_allocate(void);
+// The Data volume the kernel mounted itself: stage 4 and status 0 once it is there.
+extern "C" volatile dev_t native_owner_data_device __attribute__((weak_import));
+extern "C" volatile int native_owner_data_stage __attribute__((weak_import));
+extern "C" volatile int native_owner_data_status __attribute__((weak_import));
+extern "C" int32_t native_aks_keybag_load_slots(const uint8_t *slot0, const uint8_t *slot1) __attribute__((weak_import));
+extern "C" bool amethyst_chosen_u32(const char *name, uint32_t *value) __attribute__((weak_import));   // AmethystChosen.cpp
+// Bound by symbol: copyin() is a macro in libkern/copyio.h.
+extern "C" int amethyst_xnu_copyin(uint64_t from, void *to, size_t bytes) __asm__("_copyin");
 extern "C" {
 volatile uint32_t native_keyevents_stage, native_keyevents_refused_opens;
 volatile int native_keyevents_status = -1;
@@ -80,8 +93,92 @@ size_t native_aks_device_id(uint8_t *out, size_t capacity) {
     if (chosen) chosen->release();
     return n;
 }
+// The passcode mode, after UniXNU-sheng's KeyStoreProbe.cpp (693cd76a, 70e201ea, db7a3896; used there on macOS only). Off without /chosen u32
+// amethyst-keybag=1. It keeps the passcode's check values in /private/var/.unixnu-aks-keybag-v1, on the Data volume only. ONE WAY: keys saved
+// after a passcode is set are wrapped under it, so an image without this switch cannot read them again.
+// /chosen u32 amethyst-keybag-reset=1 empties the bag at the start: the way back in after a lost passcode, those keys are lost.
+static volatile int32_t aks_keybag_load = 1;       // 1 not tried, 0 loaded or new, else errno (the bag stays closed)
+static volatile uint32_t aks_keybag_writes, aks_keybag_write_failed;
+static bool aks_switch(const char *name) {
+    uint32_t value = 0;
+    return amethyst_chosen_u32 && amethyst_chosen_u32(name, &value) && value == 1;
+}
+int native_aks_keybag_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) cached = aks_switch("amethyst-keybag");
+    return cached;
+}
+int native_aks_passcode_reset(void) {return native_aks_keybag_enabled() > 0 && aks_switch("amethyst-keybag-reset");}
+static IOLock *volatile aks_keybag_lock_ptr;       // made at the service's start, before any client
+void native_aks_keybag_lock(void) {if (aks_keybag_lock_ptr) IOLockLock(aks_keybag_lock_ptr);}
+void native_aks_keybag_unlock(void) {if (aks_keybag_lock_ptr) IOLockUnlock(aks_keybag_lock_ptr);}
+int native_aks_keybag_copyin(uint64_t from, void *to, size_t bytes) {return to && bytes ? amethyst_xnu_copyin(from, to, bytes) : 0;}
+uint64_t native_aks_keybag_now_seconds(void) {
+    clock_sec_t seconds = 0;
+    clock_nsec_t rest = 0;
+    clock_get_system_nanotime(&seconds, &rest);
+    return seconds;
+}
+void *native_aks_keybag_alloc_scratch(size_t bytes) {return bytes && bytes <= (32u << 20) ? IOMallocData(bytes) : nullptr;}
+void native_aks_keybag_free_scratch(void *ptr, size_t bytes) {
+    if (!ptr) return;
+    volatile uint8_t *p = static_cast<volatile uint8_t *>(ptr);
+    for (size_t i = 0; i < bytes; ++i) p[i] = 0;
+    IOFreeData(ptr, bytes);
+}
+static bool aks_data_ready(void) {
+    return &native_owner_data_device && &native_owner_data_stage && &native_owner_data_status && native_owner_data_stage >= 4 &&
+           native_owner_data_status == 0 && native_owner_data_device != NODEV;
+}
+struct AksWrite {uint32_t slot; const uint8_t *data; int error; bool done;};
+static IOLock *aks_write_lock;
+static void aks_write_thread(void *arg, wait_result_t) {
+    AksWrite *w = static_cast<AksWrite *>(arg);
+    const int error = unixnu::aks_keybag_file::writeSlot(native_owner_data_device, w->slot, w->data);
+    IOLockLock(aks_write_lock);
+    w->error = error;
+    w->done = true;
+    IOLockWakeup(aks_write_lock, w, true);
+    IOLockUnlock(aks_write_lock);       // w is the waiter's: not touched after this
+    thread_terminate(current_thread());
+}
+bool native_aks_keybag_write_slot(uint32_t slot, const uint8_t data[4096]) {
+    // On its own thread: the callers are up to 11 of 16 KB deep in their stack, writeSlot takes 5 KB, and the file system comes on top.
+    AksWrite w = {slot, data, EIO, false};
+    thread_t thread = THREAD_NULL;
+    if (aks_data_ready() && data && slot <= 1 && aks_write_lock && kernel_thread_start(aks_write_thread, &w, &thread) == KERN_SUCCESS) {
+        thread_deallocate(thread);
+        IOLockLock(aks_write_lock);
+        while (!w.done) IOLockSleep(aks_write_lock, &w, THREAD_UNINT);
+        IOLockUnlock(aks_write_lock);
+    }
+    const bool ok = !w.error;
+    if (ok) aks_keybag_writes = aks_keybag_writes + 1; else aks_keybag_write_failed = aks_keybag_write_failed + 1;
+    return ok;
+}
+// Once, at the first client after the Data volume is mounted. Later clients wait for the read, so none sees an empty bag for a full one.
+static void aks_keybag_open(void) {
+    static volatile uint32_t state;                // 0 not yet, 1 reading, 2 done
+    if (native_aks_keybag_enabled() <= 0 || !aks_keybag_lock_ptr || !native_aks_keybag_load_slots || !aks_data_ready()) return;
+    uint32_t expected = 0;
+    if (!__atomic_compare_exchange_n(&state, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        for (unsigned i = 0; i < 500 && __atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2; ++i) IOSleep(10);
+        return;
+    }
+    constexpr size_t bytes = unixnu::aks_keybag::kDualSlotBytes;
+    int err = ENOMEM;
+    if (uint8_t *both = static_cast<uint8_t *>(IOMallocData(bytes))) {
+        memset(both, 0, bytes);
+        err = unixnu::aks_keybag_file::loadDualSlots(native_owner_data_device, both);
+        if (!err || err == ENOENT) err = native_aks_keybag_load_slots(both, both + unixnu::aks_keybag::kSlotSize);
+        native_aks_keybag_free_scratch(both, bytes);
+    }
+    aks_keybag_load = err;
+    __atomic_store_n(&state, 2u, __ATOMIC_RELEASE);
+}
 void native_aks_opened(void) {
     native_aks_opens = native_aks_opens + 1;
+    aks_keybag_open();
     aks_publish();
 }
 void native_aks_call(uint32_t selector, int32_t result) {
@@ -97,6 +194,8 @@ void native_aks_call(uint32_t selector, int32_t result) {
 int amethyst_keystore_row(char *row, size_t size) {
     if (!native_aks_calls) return 0;
     int n = snprintf(row, size, "[keystore] opens=%u calls=%u", native_aks_opens, native_aks_calls);
+    if (native_aks_keybag_enabled() > 0 && n > 0 && size_t(n) < size)
+        n += snprintf(row + n, size - n, " bag=%x writes=%u/%u", (uint32_t)aks_keybag_load, aks_keybag_writes, aks_keybag_write_failed);
     for (unsigned sel = 0; sel < kAksSelectors && n > 0 && size_t(n) + 40 < size; ++sel) {
         if (!aks_count[sel]) continue;
         n += snprintf(row + n, size - n, " %u:%u", sel, aks_count[sel]);
@@ -104,8 +203,8 @@ int amethyst_keystore_row(char *row, size_t size) {
     }
     return n;
 }
-// The component asks through these and falls back to the platform's default at -1 (iOS: no per-user bags, no soft lock). Its passcode
-// mode (aks-keybag) stays off: nothing here stores a passcode.
+// The component asks through these and falls back to the platform's default at -1 (iOS: no per-user bags, no soft lock). The passcode
+// mode is above.
 int native_aks_per_user_not_found(void) { return -1; }
 int native_aks_soft_screen_lock(void) { return -1; }
 void native_aks_call_detail(uint32_t, uint32_t, uint64_t, int32_t) {}
@@ -137,6 +236,7 @@ static void native_keyevents_probe(void) {
     native_keyevents_static_init();
     native_keyevents_status = OSMetaClass::postModLoad(handle);
     if (native_keyevents_status) return;
+    if (native_aks_keybag_enabled() > 0 && !aks_keybag_lock_ptr && (aks_write_lock = IOLockAlloc())) aks_keybag_lock_ptr = IOLockAlloc();
     native_keyevents_stage = 2;
     IOService *service = native_keyevents_allocate();
     bool initialized = service && service->init();

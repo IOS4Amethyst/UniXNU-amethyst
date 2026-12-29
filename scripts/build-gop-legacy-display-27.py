@@ -383,7 +383,7 @@ compile_cpp(support, OUT / 'LegacyDisplaySupport27.o')
 # stalls after the first frame with no AppleKeyStore service; with sheng-aks=1 offline-key-events=1 the owned service answers
 # libaks/MobileKeyBag (no keybag, no passcode, unlocked). ishtar left these out for __DATA_CONST room; the strict prelink checks it.
 keystore_source = ROOT / 'kits' / KIT / 'KeyStoreProbe.cpp'
-compile_cpp(keystore_source, OUT / 'KeyStoreProbe.o')
+compile_cpp(keystore_source, OUT / 'KeyStoreProbe.o', ('-I', str(ROOT / 'drivers/AppleKeyStoreState')))   # NativeKeyStoreKeybagFile.h
 # The EPSS CPU frequency governor (sheng-cpufreq=4), our iPadOS 17 CpuFreqProbe.cpp; its idle helper is an XNU patch.
 compile_cpp(ROOT / 'kits' / KIT / 'CpuFreqProbe.cpp', OUT / 'CpuFreqProbe.o')
 # The temperature sensors, read only, and the limits the CPU and GPU governors obey (thermal=0 turns both off).

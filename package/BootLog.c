@@ -501,7 +501,22 @@ extern uint32_t sheng_prof_head __attribute__((weak_import));
 extern uint32_t sheng_prof_cpu[8] __attribute__((weak_import));
 extern uint32_t sheng_prof_idle __attribute__((weak_import));
 extern int amethyst_aes_state __attribute__((weak_import));
-extern volatile uint32_t native_aes_completed __attribute__((weak_import)), native_aes_refused_queries __attribute__((weak_import));
+// SoftwareAES (NativeAES.cpp) counters for the [aes] rows: each on its own line so the build's weak_defaults
+// (scripts/build-sheng-source-storage.py) gives every one a zero definition when SoftwareAES is not linked.
+extern volatile uint32_t native_aes_completed __attribute__((weak_import));
+extern volatile uint32_t native_aes_refused_queries __attribute__((weak_import));
+extern volatile uint32_t native_aes_key_queries __attribute__((weak_import));
+extern volatile uint32_t native_aes_last_refused_query __attribute__((weak_import));
+extern volatile uint32_t native_aes_unsupported_key __attribute__((weak_import));
+extern volatile uint32_t native_aes_last_unsupported_selector __attribute__((weak_import));
+extern volatile uint32_t native_aes_last_unsupported_bits __attribute__((weak_import));
+extern volatile uint32_t native_aes_bad_requests __attribute__((weak_import));
+extern volatile uint32_t native_aes_fairplay_key_uses __attribute__((weak_import));
+extern volatile uint32_t native_aes_fairplay_89c_uses __attribute__((weak_import));
+extern volatile uint32_t native_aes_nonce_key_uses __attribute__((weak_import));
+extern volatile uint32_t native_aes_local_hw_key_uses __attribute__((weak_import));
+extern volatile uint64_t native_aes_bytes __attribute__((weak_import));
+extern volatile uint64_t native_aes_ticks __attribute__((weak_import));
 extern int amethyst_display_audit_row(unsigned index, char *row, size_t size) __attribute__((weak_import));
 extern int amethyst_keystore_row(char *row, size_t size) __attribute__((weak_import));   // KeyStoreProbe.cpp
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import)), amethyst_screen_offs __attribute__((weak_import));
@@ -988,11 +1003,31 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
     }
   }
-  // [aes]: the software AES accelerator (AmethystAes.cpp: 1 running, negative: the step that failed), requests done, key questions refused.
+  // [aes]: the software AES accelerator (AmethystAes.cpp: 1 running, negative: the step that failed) and the SoftwareAES
+  // counters (NativeAES.cpp): requests done and their size/time, the key kinds used (FairPlay 0x899 and 0x89c, the boot
+  // nonce 0x8a4, local UID-derived selectors), refused isKeySupported() questions, unsupported keys, and malformed requests.
   if (&amethyst_aes_state) {
-    char row[80];
-    snprintf(row, sizeof row, "[aes] st=%d done=%llu refused=%llu", amethyst_aes_state,
-             &native_aes_completed ? (unsigned long long)native_aes_completed : 0, &native_aes_refused_queries ? (unsigned long long)native_aes_refused_queries : 0);
+    char row[240];
+    snprintf(row, sizeof row, "[aes] st=%d done=%llu bytes=%llu ticks=%llu refused=%llu lastrefused=%llu",
+             amethyst_aes_state,
+             &native_aes_completed ? (unsigned long long)native_aes_completed : 0,
+             &native_aes_bytes ? (unsigned long long)native_aes_bytes : 0,
+             &native_aes_ticks ? (unsigned long long)native_aes_ticks : 0,
+             &native_aes_refused_queries ? (unsigned long long)native_aes_refused_queries : 0,
+             &native_aes_last_refused_query ? (unsigned long long)native_aes_last_refused_query : 0);
+    at = put(out, at, cap, row, sizeof row);
+    snprintf(row, sizeof row, "[aes keys] fp=%llu/89c=%llu nonce=%llu local=%llu queries=%llu bad=%llu",
+             &native_aes_fairplay_key_uses ? (unsigned long long)native_aes_fairplay_key_uses : 0,
+             &native_aes_fairplay_89c_uses ? (unsigned long long)native_aes_fairplay_89c_uses : 0,
+             &native_aes_nonce_key_uses ? (unsigned long long)native_aes_nonce_key_uses : 0,
+             &native_aes_local_hw_key_uses ? (unsigned long long)native_aes_local_hw_key_uses : 0,
+             &native_aes_key_queries ? (unsigned long long)native_aes_key_queries : 0,
+             &native_aes_bad_requests ? (unsigned long long)native_aes_bad_requests : 0);
+    at = put(out, at, cap, row, sizeof row);
+    snprintf(row, sizeof row, "[aes unsupported] n=%llu last=%llu bits=%llu",
+             &native_aes_unsupported_key ? (unsigned long long)native_aes_unsupported_key : 0,
+             &native_aes_last_unsupported_selector ? (unsigned long long)native_aes_last_unsupported_selector : 0,
+             &native_aes_last_unsupported_bits ? (unsigned long long)native_aes_last_unsupported_bits : 0);
     at = put(out, at, cap, row, sizeof row);
   }
   // [screen]: 1 while the panel sleeps, how often it went to sleep, and the whole time asleep (AmethystPanel.cpp).

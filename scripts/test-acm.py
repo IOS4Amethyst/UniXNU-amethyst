@@ -139,6 +139,12 @@ assert cmd(0x33, h + struct.pack('<5I', 0, 12, 1, 3, 0))[0] == UNSUPPORTED and c
 # environment, feature question, unknown commands, short and wild requests
 assert cmd(0x19, struct.pack('<I', 5))[0] == NOTHING and cmd(0x2c, struct.pack('<I', 5) + b'abc')[0] == 0 and good(0x19, struct.pack('<I', 5)) == b'abc'
 assert cmd(0x2c, struct.pack('<I', 5) + bytes(129))[0] == OVERFLOW and good(0x16, b'\0') == b'\0'
+# the pool: 128 contexts, how many are in use. No answer means 'full' to coreauthd (kaud150: "exceeded number of allocated contexts")
+def pool(): return struct.unpack('<13H', good(0x19, struct.pack('<I', 0x45), room=128))
+before = pool(); more = new(); after = pool()
+assert before[:2] == (128, 96) and before[2] == before[3] == acm.acm_store_contexts(store) - 1 and not any(before[4:])
+assert after[2] == after[3] == before[2] + 1 and cmd(0x02, more)[0] == 0 and pool() == before
+assert cmd(0x19, struct.pack('<I', 0x45), room=25)[0] == OVERFLOW and cmd(0x2c, struct.pack('<I', 0x45) + bytes(26))[0] == DENIED
 for op in (0, 0x07, 0x1a, 0x2e, 0x32, 0x35, 0x3f, 0x40, 0xff): assert cmd(op, h + bytes(16))[0] == UNSUPPORTED
 assert set_data(h, 20, bytes(257)) == OVERFLOW and cmd(0x28, h + struct.pack('<II', 7, 0xffffffff) + b'12')[0] == INVALID
 assert cmd(0x28, h + struct.pack('<II', 20, 1) + b'x' + struct.pack('<III', 1, 14, 0xffffffff))[0] == INVALID
@@ -151,7 +157,7 @@ for _ in range(30000):
 acm.acm_store_init(store, random)
 keep = new(); assert mark(keep) == 0
 first = new(); rest = [new() for _ in range(126)]
-assert acm.acm_store_contexts(store) == 128
+assert acm.acm_store_contexts(store) == 128 and pool()[2:4] == (128, 128)
 good(0x13, first)                                   # used again: no longer the oldest
 extra = new()
 assert acm.acm_store_contexts(store) == 128 and policy(keep, 'DeviceOwnerAuthentication') and cmd(0x13, first)[0] == 0

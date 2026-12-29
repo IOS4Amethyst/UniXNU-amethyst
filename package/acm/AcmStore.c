@@ -10,7 +10,7 @@ extern int snprintf(char *, size_t, const char *, ...) __attribute__((format(pri
 #endif
 
 enum {DATA_PLAIN = 1, DATA_SECURE = 5, DATA_READABLE = 7, DATA_SEED = 13, DATA_SEED2 = 14};
-enum {PARAM_ENCODING = 0x0e, ENCODING_V2 = 2, SEED_BYTES = 32, V2_EXTRA = 33};
+enum {PARAM_ENCODING = 0x0e, ENCODING_V2 = 2, SEED_BYTES = 32, V2_EXTRA = 33, ENV_POOL = 0x45, POOL_BYTES = 26};
 enum {REQ_PASSCODE_VALIDATED = 1, REQ_SATISFIED = 2, CRED_PASSCODE = 1, CRED_PASSPHRASE = 2};
 
 static uint32_t get32(const uint8_t *p) {return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;}
@@ -189,10 +189,9 @@ static AcmSlot *seed_of(AcmStore *s, AcmContext *c, uint32_t type) {
     return rc ? NULL : slot_of(c, type);
 }
 
-static int32_t get_data(AcmStore *s, AcmContext *c, const uint8_t *in, size_t inSize, uint8_t *out, size_t *outSize, size_t room) {
+static int32_t get_data_form(AcmStore *s, AcmContext *c, const uint8_t *in, size_t inSize, uint8_t *out, size_t *outSize, size_t room) {
     if (inSize < 29) return ACM_INVALID;
     const uint32_t type = get32(in + 24) & 0xffff, property = get32(in + 24) >> 16;
-    s->lastType = type;
     if (property) return ACM_NOTHING;
     if (type == DATA_SECURE) return ACM_DENIED;
     bool encoded;
@@ -225,9 +224,28 @@ static int32_t get_data(AcmStore *s, AcmContext *c, const uint8_t *in, size_t in
     return ACM_OK;
 }
 
+static int32_t get_data(AcmStore *s, AcmContext *c, const uint8_t *in, size_t inSize, uint8_t *out, size_t *outSize, size_t room) {
+    const int32_t rc = get_data_form(s, c, in, inSize, out, outSize, room);
+    if (rc && inSize >= 28) s->lastData = get32(in + 24);
+    return rc;
+}
+
 static int32_t environment(AcmStore *s, bool set, const uint8_t *in, size_t inSize, uint8_t *out, size_t *outSize, size_t room) {
     if (inSize < 12) return ACM_INVALID;
     const uint32_t id = get32(in + 8);
+    if (id == ENV_POOL) {
+        /* How full the pool is; without an answer coreauthd takes it as full and throws away the context of the code just typed. u16: contexts at
+         * most, persistent ones at most, in use, disposable in use, persistent in use (we have none), then counts by age that iOS ignores. */
+        if (set) return ACM_DENIED;
+        if (room < POOL_BYTES) return ACM_OVERFLOW;
+        const uint32_t used = acm_store_contexts(s);
+        memset(out, 0, POOL_BYTES);
+        out[0] = ACM_CONTEXTS;
+        out[2] = ACM_CONTEXTS * 3 / 4;
+        out[4] = out[6] = (uint8_t)used;
+        *outSize = POOL_BYTES;
+        return ACM_OK;
+    }
     AcmEnv *e = NULL, *spare = NULL;
     for (unsigned i = 0; i < ACM_ENV; ++i) {
         if (s->env[i].used && s->env[i].id == id) e = &s->env[i];
@@ -379,8 +397,8 @@ uint32_t acm_store_contexts(const AcmStore *s) {
 }
 
 int acm_store_row(const AcmStore *s, char *row, size_t size) {
-    int used = snprintf(row, size, "[acm] n=%u ctx=%u out=%u code=%u/%u mark=%u pol=%u/%u:%s type=%x", s->total, acm_store_contexts(s), s->evicted,
-                        s->resolved, s->unresolved, s->marked, s->satisfied, s->unsatisfied, s->policy, s->lastType);
+    int used = snprintf(row, size, "[acm] n=%u ctx=%u out=%u code=%u/%u mark=%u pol=%u/%u:%s type=%x data=%x", s->total, acm_store_contexts(s), s->evicted,
+                        s->resolved, s->unresolved, s->marked, s->satisfied, s->unsatisfied, s->policy, s->lastType, s->lastData);
     for (unsigned i = 0; i < ACM_COMMANDS && used > 0 && (size_t)used < size; ++i) {
         if (!s->count[i]) continue;
         const int n = s->failed[i] ? snprintf(row + used, size - (size_t)used, " %x:%u/%u(%x)", i, s->count[i], s->failed[i], (unsigned)s->rc[i])

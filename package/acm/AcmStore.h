@@ -33,6 +33,7 @@ typedef struct {
     uint32_t total, evicted, resolved, unresolved, marked, satisfied, unsatisfied, count[ACM_COMMANDS], failed[ACM_COMMANDS];
     int32_t rc[ACM_COMMANDS];           /* the last failure */
     uint32_t lastType;                  /* credential or data type of the last refused or unknown request */
+    uint32_t lastData;                  /* the last refused read: data type | property << 16 */
     char policy[ACM_POLICY];            /* the last one asked for */
 } AcmStore;
 

@@ -1005,7 +1005,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // [display]: which display hardware runs with the screen on and off (AmethystPanel.cpp; AmethystDisplayAudit.h has the clock order), and [display off] what was stopped.
   if (&amethyst_display_audit_row)
-    for (unsigned i = 0; i < 5; ++i) {char row[260]; if (amethyst_display_audit_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
+    for (unsigned i = 0; i < 6; ++i) {char row[260]; if (amethyst_display_audit_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
   // [cpu wake], [cpu psci], and with diag=1 [cpuN] and [cpuN timer]: what wakes the cores (ArmCpu.cpp, armcpu_stats_row).
   if (&armcpu_stats_row)
     for (unsigned i = 0; i < 18; ++i) {char row[420]; if (!armcpu_stats_row(i, row, sizeof row)) break; at = put(out, at, cap, row, sizeof row);}

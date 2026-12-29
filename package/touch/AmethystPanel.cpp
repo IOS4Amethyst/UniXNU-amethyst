@@ -48,6 +48,8 @@ extern "C" {volatile uint32_t amethyst_screen_offs; volatile uint64_t amethyst_s
 static struct amethyst_audit gAudits[4];
 static uint32_t gAuditFps[4];
 static int32_t gAuditState;     // 1 running, 2 done, negative: failed
+// Where the audit is (kaud133 gave no rows and no reason): 1 mapping, 2 waiting, 3 reading, 4 counting frames; and how often it woke up.
+static volatile uint32_t gAuditStep, gAuditTurns;
 
 namespace {
 constexpr uint64_t kDsi0 = 0x0ae94000, kDsiBytes = 0x1000;
@@ -186,6 +188,7 @@ extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size
     if (index == 4 && gRest[0])
         return snprintf(row, size, "[display off] level=%u stops=%u starts=%u stuck=%u/%u failed=%x retries=%u blank=%u us=%u clocks=%x", gRest[0], gRest[1],
                         gRest[2], gRest[3], gRest[4], gRest[5], gRest[6], gRest[7], gRest[8], gRest[9]);
+    if (index == 5) return snprintf(row, size, "[display audit] state=%d step=%u turns=%u", gAuditState, gAuditStep, gAuditTurns);
     if (index >= 4) return 0;
     const int32_t state = __atomic_load_n(&gAuditState, __ATOMIC_ACQUIRE);
     if (state < 0) return index ? 0 : snprintf(row, size, "[display] failed %d", state);
@@ -252,6 +255,7 @@ uint32_t auditRead(void *, uint32_t block, uint32_t offset) {return gAudit[block
 
 // Reads only, four times per boot, then the thread ends.
 void displayAudit() {
+    gAuditStep = 1;
     gAudit[0] = gClocks;
     gAudit[1] = mapRegisters(0xae36000, 0x1000);
     gAudit[2] = gDsi;
@@ -261,13 +265,17 @@ void displayAudit() {
     uint32_t same = 0;
     bool last = false;
     for (unsigned slot = 0; slot < 4;) {
+        gAuditStep = 2;
         IOSleep(1000);
+        gAuditTurns = gAuditTurns + 1;
         const bool off = __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
         same = off == last ? same + 1 : 0;
         last = off;
         if (off != when[slot].off || same < when[slot].seconds) continue;
         struct amethyst_audit a = {};
+        gAuditStep = 3;
         amethyst_audit_take(&a, auditRead, nullptr);
+        gAuditStep = 4;
         if (a.taken == 2) {
             const uint64_t began = mach_absolute_time();
             IOSleep(1000);

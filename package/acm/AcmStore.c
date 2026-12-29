@@ -122,8 +122,9 @@ static int32_t set_data(AcmStore *s, AcmContext *c, const uint8_t *in, size_t in
             at += 8;
             if (n > inSize - at) return ACM_INVALID;
             if (id == PARAM_ENCODING && n) {
-                if (in[at] != ENCODING_V2) return ACM_INVALID;
-                encoded = true;
+                /* LocalAuthentication always says how: 0 is as it is, also with no data at all (Settings' empty old passcode). */
+                if (in[at] && in[at] != ENCODING_V2) return ACM_INVALID;
+                encoded = in[at] == ENCODING_V2;
             }
             at += n;
         }

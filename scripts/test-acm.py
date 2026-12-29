@@ -85,7 +85,12 @@ for kind in (5, 7):
     bad = bytearray(encrypt(h, seed, b'1234')); bad[20] ^= 1
     assert set_data(h, kind, bytes(bad), param()) == 0 and passcode(h) == (INVALID, b'')
     assert set_data(h, kind, encrypt(handles[1], seed, b'1234'), param()) == 0 and passcode(h) == (INVALID, b'')
-    assert set_data(h, kind, b'1234', param(9)) == INVALID
+    assert set_data(h, kind, b'1234', param(9)) == INVALID and set_data(h, kind, b'1234', param(1)) == INVALID
+    # not encoded (0): what -[LACACMHelper setData:type:encoded:error:] sends for an empty passcode; Settings aborts when it is refused
+    assert set_data(h, kind, encrypt(h, seed, b'1234'), param()) == 0 and set_data(h, kind, b'', param(0)) == 0 and passcode(h) == (0, b'')
+    assert get_data(h, kind)[0] == (NOTHING if kind == 7 else DENIED)
+    assert set_data(h, kind, b'1234', param(0)) == 0 and passcode(h) == (0, b'1234')
+    assert set_data(h, kind, b'\2' + b'z' * 40, param(0)) == 0 and passcode(h) == (0, b'\2' + b'z' * 40)      # never decrypted by its looks
     assert set_data(h, kind, b'') == 0 and passcode(h) == (0, b'')              # setCredential:nil
     assert set_data(h, kind, encrypt(h, seed, b'y' * 128), param()) == 0 and passcode(h, 127)[0] == INVALID
 assert set_data(h, 7, b'') == 0 and get_data(h, 7)[0] == NOTHING and get_data(h, 7 | 1 << 16)[0] == NOTHING

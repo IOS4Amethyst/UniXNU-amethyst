@@ -1,15 +1,19 @@
 Mount the owner iOS auth-compat add-on dylib and anisetted daemon over
 /usr/lib and /usr/libexec for owner-compat-inject.patch's injection rule.
 
-D94 (amethyst) changes from the iPadOS originals:
-  - OFF BY DEFAULT: the whole block runs only when the /chosen u32 property
-    amethyst-ios-auth-compat=1 (scripts/adt-chosen-u32.py) is set (nonzero,
-    4 bytes, read with SecureDTLookupEntry/SecureDTGetProperty). With no
-    property, no vnode is looked up and no mount is attempted; the existing
-    /usr/lib and /usr/libexec mounts (wifi-bin over /usr/libexec) are
+D94 (amethyst) changes from the upstream AppleAuthStore layout:
+  - OFF BY DEFAULT: the whole block runs only when one of the /chosen u32
+    properties amethyst-ios-auth-compat=1 (Apple ID/iCloud/APNs rule) or
+    amethyst-ios-store-compat=1 (App Store/installd/passd rule) is set
+    (nonzero, 4 bytes, read with SecureDTLookupEntry/SecureDTGetProperty).
+    With neither set, no vnode is looked up and no mount is attempted; the
+    existing /usr/lib and /usr/libexec mounts (wifi-bin over /usr/libexec) are
     untouched.
+  - The dylib is AppleAuthStore's libunixnu_apple_auth_store.dylib (upstream
+    apple-auth-store-inject.patch name and install name), not the earlier
+    auth-compat library name the first D94 draft used.
   - Each target is checked for its own file first:
-      /private/var/ngpu/lib/libunixnu_ios_auth_compat.dylib  -> /usr/lib
+      /private/var/ngpu/lib/libunixnu_apple_auth_store.dylib -> /usr/lib
       /private/var/ngpu/bin/unixnu-anisetted                 -> /usr/libexec
     /private/var/ngpu/bin also carries the owner GPU daemon adrenoprobed
     (build-adreno-metal-plugin.py, add-gpu-plugin-data.py), so the directory
@@ -24,22 +28,23 @@ console (BootLog). The mount helper still verifies the sealed lower entry
 
 
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index 8744483..a62c350 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8997,6 +8997,59 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+@@ -9100,6 +9100,70 @@
  	native_cryptex_os_view(p, scratch);
  	native_gestalt_cache_drop(p, scratch);
  	native_ls_store_drop(p, scratch);
 +#if !XNU_TARGET_OS_OSX
-+	/* iOS owner auth-compat add-on mount: the dylib libunixnu_ios_auth_compat.dylib (owner-compat-inject.patch's
-+	 * DYLD_INSERT_LIBRARIES target) and the anisetted daemon. OFF BY DEFAULT: the /chosen u32
-+	 * amethyst-ios-auth-compat=1 (scripts/adt-chosen-u32.py) enables it, read with SecureDT like the exec rule in
-+	 * exec_extract_strings; a missing/zero/wrong-sized property touches nothing. The add-on's lib/ and bin/ are
-+	 * shared with the owner GPU and GPU-tool daemons (e.g. /private/var/ngpu/bin/adrenoprobed), so each target is
-+	 * checked for its own file first: only a directory that carries the auth file is shown, and only over the union
-+	 * mount already used by the other add-on dirs. No source file, no mount; the /usr/libexec union stacks above
-+	 * the existing wifi-bin mount instead of replacing it (both read-only MNT_UNION). */
++	/* iOS owner auth-compat add-on mount: AppleAuthStore's dylib libunixnu_apple_auth_store.dylib
++	 * (this profile's owner-compat-inject.patch DYLD_INSERT_LIBRARIES target) and the anisetted daemon.
++	 * OFF BY DEFAULT: the /chosen u32 amethyst-ios-auth-compat=1 and amethyst-ios-store-compat=1
++	 * (scripts/adt-chosen-u32.py), read with SecureDT like the exec rule in exec_extract_strings, enable the
++	 * mounts; a missing/zero/wrong-sized property touches nothing. Either switch mounts the same pair:
++	 * the store rules share the one dylib. The add-on's lib/ and bin/ are shared with the owner GPU and
++	 * GPU-tool daemons (e.g. /private/var/ngpu/bin/adrenoprobed), so each target is checked for its own file
++	 * first: only a directory that carries the auth file is shown, and only over the union mount already
++	 * used by the other add-on dirs. No source file, no mount; the /usr/libexec union stacks above the
++	 * existing wifi-bin mount instead of replacing it (both read-only MNT_UNION). */
 +	{
 +		uint32_t auth_enabled = 0;
 +		{
@@ -51,11 +56,20 @@ index 8744483..a62c350 100644
 +			    value != NULL && size == sizeof(uint32_t)) {
 +				memcpy(&auth_enabled, value, sizeof(auth_enabled));
 +			}
++			value = NULL;
++			size = 0;
++			if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
++			    SecureDTGetProperty(chosen, "amethyst-ios-store-compat", &value, &size) == kSuccess &&
++			    value != NULL && size == sizeof(uint32_t)) {
++				uint32_t store_enabled = 0;
++				memcpy(&store_enabled, value, sizeof(store_enabled));
++				auth_enabled |= store_enabled;
++			}
 +		}
 +		if (auth_enabled != 0) {
 +			static const char auth_lib_source[] = "/private/var/ngpu/lib", auth_lib_point[] = "/usr/lib";
 +			static const char auth_bin_source[] = "/private/var/ngpu/bin", auth_bin_point[] = "/usr/libexec";
-+			static const char auth_lib_file[] = "/private/var/ngpu/lib/libunixnu_ios_auth_compat.dylib";
++			static const char auth_lib_file[] = "/private/var/ngpu/lib/libunixnu_apple_auth_store.dylib";
 +			static const char auth_bin_file[] = "/private/var/ngpu/bin/unixnu-anisetted";
 +			static volatile int auth_lib_stage, auth_lib_status, auth_bin_stage, auth_bin_status;
 +			vnode_t vp = NULLVP;
@@ -66,7 +80,7 @@ index 8744483..a62c350 100644
 +				if (present) {
 +					native_gpu_addon_mount(p, scratch, 0x600, auth_lib_source, sizeof(auth_lib_source),
 +					    auth_lib_point, sizeof(auth_lib_point), "/usr/lib/dyld",
-+					    "/usr/lib/libunixnu_ios_auth_compat.dylib", &auth_lib_stage, &auth_lib_status);
++					    "/usr/lib/libunixnu_apple_auth_store.dylib", &auth_lib_stage, &auth_lib_status);
 +					printf("[ios-auth-compat] lib mount stage=%d status=%d\n", auth_lib_stage, auth_lib_status);
 +				}
 +			}

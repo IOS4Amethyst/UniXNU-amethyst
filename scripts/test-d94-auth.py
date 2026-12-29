@@ -4,7 +4,8 @@
 Not a boot test. Verifies the three OS-profile patches copied into the D94 profile:
 
   vm-apple-protect-decrypt-err.patch   (unchanged: KERN_MEMORY_ERROR is a fatal fault)
-  owner-compat-inject.patch            (iOS rule gated on /chosen amethyst-ios-auth-compat=1)
+  owner-compat-inject.patch            (AppleAuthStore rules gated on /chosen amethyst-ios-auth-compat=1
+                                        and amethyst-ios-store-compat=1)
   ios-auth-compat-addon-mount.patch    (add-on mounts gated, per-file target checks)
 
 The patches are applied in the D94 series order to a temporary copy of a patched XNU tree when
@@ -51,40 +52,55 @@ assert series == expected, series
 vm_text = vm.read_text()
 assert 'retval = (ret == KERN_MEMORY_ERROR) ? KERN_MEMORY_ERROR : KERN_ABORTED;' in vm_text
 
-# 4. owner-compat-inject.patch: iOS (both kern_exec.c and security/mac_base.c) is gated on the
-#    /chosen u32 amethyst-ios-auth-compat via SecureDT, default 0. macOS branch unchanged.
+# 4. owner-compat-inject.patch: the upstream AppleAuthStore apple-auth-store-inject.patch
+#    rules, with the iOS (both kern_exec.c and security/mac_base.c) switches taken from the
+#    /chosen u32s amethyst-ios-auth-compat and amethyst-ios-store-compat via SecureDT,
+#    default 0. macOS branch unchanged.
 owner_text = owner.read_text()
 assert 'amethyst-ios-auth-compat' in owner_text
-assert owner_text.count('SecureDTLookupEntry(NULL, "/chosen", &chosen)') >= 2
+assert 'amethyst-ios-store-compat' in owner_text
+assert owner_text.count('SecureDTLookupEntry(NULL, "/chosen", &chosen)') >= 4
 assert owner_text.count('SecureDTGetProperty(chosen, kIosAuthChosen, &value, &size)') >= 2
+assert owner_text.count('SecureDTGetProperty(chosen, kIosStoreChosen, &value, &size)') >= 2
 assert 'value != NULL && size == sizeof(uint32_t)' in owner_text
 # No boot arg on the iOS branch any more (the macOS branch keeps PE_parse_boot_argn).
-assert 'PE_parse_boot_argn(kIosAuthArg' not in owner_text and 'kIosAuthArg' not in owner_text
+assert 'kIosAuthArg' not in owner_text and 'kIosStoreArg' not in owner_text
 assert owner_text.count('PE_parse_boot_argn(kCompatRules[i].arg') == 1
 assert owner_text.count('PE_parse_boot_argn(kAmfiRules[i].arg') == 1
 # macOS defaults stay default-on (int v = 1).
 assert 'music-bridge' in owner_text and 'ids-compat' in owner_text and 'airdrop-compat' in owner_text
 # mac_base.c adds the device-tree header the SecureDT calls need.
 assert '#include <pexpert/device_tree.h>' in owner_text
-# The allowlist is unchanged from the ipados/macos original.
-for name in ('"akd"', '"accountsd"', '"appleaccountd"', '"Preferences"', '"ind"', '"familycircled"',
-             '"cdpd"', '"cloudd"', '"bird"', '"cloudphotod"', '"photolibraryd"', '"dataaccessd"',
-             '"calaccessd"', '"com.apple.sbd"', '"ProtectedCloudKeySyncing"', '"apsd"'):
+# The dylib is AppleAuthStore's own name (upstream install name and /usr/lib path).
+assert '/usr/lib/libunixnu_apple_auth_store.dylib' in owner_text
+assert 'libunixnu_ios_auth_compat.dylib' not in owner_text
+# The allowlists are upstream AppleAuthStore's iOS sets (names for the exec rule, csids for AMFI).
+for name in ('"mobileactivationd"', '"akd"', '"accountsd"', '"appleaccountd"', '"Preferences"', '"ind"',
+             '"familycircled"', '"cdpd"', '"cloudd"', '"bird"', '"cloudphotod"', '"photolibraryd"',
+             '"dataaccessd"', '"calaccessd"', '"com.apple.sbd"', '"ProtectedCloudKeySyncing"',
+             '"identityservicesd"', '"apsd"', '"AppStore"', '"appstored"', '"amsengagementd"',
+             '"storekitd"', '"installd"', '"passd"', '"nehelper"', '"Passwords"'):
     assert name in owner_text, name
-# Always-on behaviour would need a default-on read; assert the explicit zero default.
-assert owner_text.count('int v = 0;') >= 2
+for csid in ('"com.apple.akd"', '"com.apple.accountsd"', '"com.apple.identityservicesd"',
+             '"com.apple.AppStore"', '"com.apple.installd"', '"com.apple.passd"'):
+    assert csid in owner_text, csid
+# Both iOS switches are explicit zero defaults (uint32_t u = 0 -> enabled = (u != 0)).
+assert owner_text.count('enabled = (u != 0) ? 1 : 0;') >= 4
 
 # 5. ios-auth-compat-addon-mount.patch: the whole block is gated on the same /chosen property and
 #    each target file is checked before its union mount (no adrenoprobed exposure on default).
 mount_text = mount.read_text()
 assert 'amethyst-ios-auth-compat' in mount_text
+assert 'amethyst-ios-store-compat' in mount_text
 assert 'SecureDTLookupEntry(NULL, "/chosen", &chosen)' in mount_text
 assert 'SecureDTGetProperty(chosen, "amethyst-ios-auth-compat", &value, &size)' in mount_text
+assert 'SecureDTGetProperty(chosen, "amethyst-ios-store-compat", &value, &size)' in mount_text
 assert 'if (auth_enabled != 0)' in mount_text
 assert 'uint32_t auth_enabled = 0;' in mount_text
 assert 'vnode_lookup(auth_lib_file' in mount_text and 'vnode_lookup(auth_bin_file' in mount_text
-assert '/private/var/ngpu/lib/libunixnu_ios_auth_compat.dylib' in mount_text
+assert '/private/var/ngpu/lib/libunixnu_apple_auth_store.dylib' in mount_text
 assert '/private/var/ngpu/bin/unixnu-anisetted' in mount_text
+assert 'libunixnu_ios_auth_compat.dylib' not in mount_text
 # The old directory-existence mount without the auth file must be gone (that would expose the GPU
 # add-on's bin/adrenoprobed and replace the wifi-bin union).
 assert 'vnode_vtype(vp) == VDIR' not in mount_text
@@ -117,6 +133,9 @@ if xnu is not None:
             mac_c = (tree / 'security/mac_base.c').read_text()
             assert exec_c.count('amethyst-ios-auth-compat') >= 2  # owner rule + mount block
             assert mac_c.count('amethyst-ios-auth-compat') >= 1
+            assert exec_c.count('amethyst-ios-store-compat') >= 4  # both rules + mount block
+            assert mac_c.count('amethyst-ios-store-compat') >= 1
+            assert exec_c.count('/usr/lib/libunixnu_apple_auth_store.dylib') == 2  # injection rule + mount target
             assert '#include <pexpert/device_tree.h>' in mac_c
         print('PASS: D94 auth patches apply in series order on a patched XNU tree')
     else:

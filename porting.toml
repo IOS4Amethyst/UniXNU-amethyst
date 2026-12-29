@@ -22,9 +22,12 @@ paths = [
   "AGENTS.md",
   "LICENSE",
   "drivers/ArmDTPlatform",
+  "drivers/AppleAuthStore",
   "package/*Metal*",
   "scripts/shader_tools.py",
   "scripts/*asteroids*",
+  "scripts/build-amethyst-auth-userspace.py",
+  "scripts/test-d94-auth-userspace.py",
 ]
 inputs = [
   "SoC SM7635 (soc_source sm7635), OS profile ipados-17.7.11-21H461 (A10 iPad kernelcache, arm64 without PAC).",
@@ -47,7 +50,8 @@ findings = [
   "The board ADT keeps arm_io_base 0x01000000; a zero parent base made pe_identify_machine return early and skip clock-frequency initialisation.",
   "drivers/Adreno740 is fetched from IOS4Amethyst/NativeAdreno (main = 38227e7, the A810 branch of rootstockos/NativeAdreno); the add-on and seed workflows run by hand from main.",
   "The board gives iOS 6 GiB of the phone's memory (dram_size 0x2FFE00000, owned_memory_size 0x180000000); the gpu42 D94 images up to kaud64 ran with it.",
-  "The D94 iOS 27 OS profile now carries the Apple auth compatibility trio itself: vm-apple-protect-decrypt-err, owner-compat-inject (exec rule and AMFI rule) and ios-auth-compat-addon-mount, appended to patches/xnu/series after the four arch entries so the ios27-kernel workflow's pinned core ref (4798b89, no auth patches) still applies. The iOS branches of owner-compat-inject and the whole add-on mount block are gated on /chosen amethyst-ios-auth-compat (u32, scripts/adt-chosen-u32.py) through SecureDTLookupEntry/SecureDTGetProperty, default 0, so a missing, zero or wrong-size property leaves plain XNU; the macOS boot-arg rules are untouched. The mount still requires gpu-addon=1 and checks each target file (libunixnu_ios_auth_compat.dylib, unixnu-anisetted) by vnode_lookup + vnode_isreg before its union mount so the shared add-on bin dir is not exposed. Checked by scripts/test-d94-auth.py: the 128-patch series applies cleanly to clean xnu ac9718f and the gating/defaults assertions hold.",
+  "The D94 iOS 27 OS profile carries the AppleAuthStore auth compatibility trio itself: vm-apple-protect-decrypt-err, owner-compat-inject (exec rule and AMFI rule, the upstream apple-auth-store-inject.patch iOS rule sets) and ios-auth-compat-addon-mount, appended to patches/xnu/series after the four arch entries so the ios27-kernel workflow's pinned core ref (4798b89, no auth patches) still applies. The iOS branches of owner-compat-inject and the add-on mount block are gated on the /chosen u32s amethyst-ios-auth-compat (Apple ID/iCloud/APNs daemons) and amethyst-ios-store-compat (App Store/installd/passd daemons), written by scripts/adt-chosen-u32.py and read with SecureDTLookupEntry/SecureDTGetProperty, default 0, so a missing, zero or wrong-size property leaves plain XNU; the macOS boot-arg rules are untouched. The rule injects /usr/lib/libunixnu_apple_auth_store.dylib (AppleAuthStore's install name) and grants AMFI call 90 the 0xbf dyld bits only to the rule's own platform csid. The mount still requires gpu-addon=1 and checks each target file (libunixnu_apple_auth_store.dylib, unixnu-anisetted) by vnode_lookup + vnode_isreg before its union mount so the shared add-on bin dir is not exposed. Checked by scripts/test-d94-auth.py: the 128-patch series applies cleanly to clean xnu ac9718f and the gating/defaults assertions hold.",
+  "drivers/AppleAuthStore is the UniXNU org's AppleAuthStore submodule (main 6721554, MPL-2.0): compat/AppleAuthStoreCompat.mm -> /usr/lib/libunixnu_apple_auth_store.dylib, anisetted/ -> /usr/libexec/unixnu-anisetted (127.0.0.1:6969), sapd/ -> /usr/libexec/unixnu-sapd (127.0.0.1:8099, optional). scripts/build-amethyst-auth-userspace.py stages them (macOS + Xcode 26, --target arm64e-apple-ios27.0 --pagesize 16384, the upstream build scripts unchanged) into the add-on's lib/ and bin/ prefixes plus the anisetted/sapd LaunchDaemon plists, and with --os-launchd merges the daemons into the D94 OS /System/Library/xpc/launchd.plist (binary1, every original job kept, detached sha256 signature 16 KiB, id org.unixnu.amethyst.launchd-cache) the way build-wifi-userspace.py does. .github/workflows/ios27-auth-userspace.yml runs it on a macos-26 runner. scripts/test-d94-auth-userspace.py checks the staged names/labels against the mount patch and the switch names.",
 ]
 completion = [
   "All source pins resolve; every selected component has a record; status shows the intended overrides and patch order.",
@@ -734,6 +738,7 @@ procedure = [
   "For test images: compile -> link -> prelink -> scripts/log/pack-log.py.",
 ]
 findings = [
+  "The AppleAuthStore userspace staging (scripts/build-amethyst-auth-userspace.py) builds only on macOS/Xcode 26: it runs the upstream build-compat.py, build-anisetted.py and sapd/scripts/build-sapd.py untouched and stages an add-on overlay (lib/ and bin/) plus the merged, 16 KiB detached-signed launchd cache; scripts/test-d94-auth-userspace.py checks the names against the D94 mount patch on the host.",
   "The iOS 27 board archive (build-gop-legacy-display-27.py) carries the audio objects too; the audio endpoints and speaker path stay off unless amethyst-audio is set.",
   "The same archive carries the vibration motor objects (AmethystHaptics.c, AmethystHapticsProbe.cpp); they stay off unless amethyst-haptics is set and amethyst-audio publishes.",
   "D94 images are packed for RAM-only boot with volatile Data and extracted to verify their actual contents.",

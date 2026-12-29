@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Offline check: the D94 (amethyst) iOS auth-compat XNU patches are self-contained, default-off and ordered.
+
+Not a boot test. Verifies the three OS-profile patches copied into the D94 profile:
+
+  vm-apple-protect-decrypt-err.patch   (unchanged: KERN_MEMORY_ERROR is a fatal fault)
+  owner-compat-inject.patch            (iOS rule gated on /chosen amethyst-ios-auth-compat=1)
+  ios-auth-compat-addon-mount.patch    (add-on mounts gated, per-file target checks)
+
+The patches are applied in the D94 series order to a temporary copy of a patched XNU tree when
+--xnu is given (or .scratch/xnu-12377.121.6 beside the board); without one only the static
+checks run. Host only: no build, no phone.
+"""
+import argparse
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILE = ROOT / 'profiles/os/ios-27.0.1-24A446-d94ap'
+PATCHES = PROFILE / 'patches/xnu-12377'
+SERIES = PROFILE / 'patches/xnu/series'
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--xnu', type=Path)
+args = parser.parse_args()
+
+# 1. The three patch files exist inside the profile (self-contained: the newer core ref the
+#    ios27-kernel workflow pins by default has neither the ipados auth patches nor the macOS one).
+vm = PATCHES / 'vm-apple-protect-decrypt-err.patch'
+owner = PATCHES / 'owner-compat-inject.patch'
+mount = PATCHES / 'ios-auth-compat-addon-mount.patch'
+for path in (vm, owner, mount):
+    assert path.is_file(), path
+
+# 2. Series order: after the four arch OS patches, before the board device patches appended at
+#    build time (prepare-d94-build.py appends native-kernel-stack-shift.patch onwards).
+series = [line.strip() for line in SERIES.read_text().splitlines()
+          if line.strip() and not line.strip().startswith('#')]
+expected = ['arch:../../../patches/xnu-12377/zzz-boot-progress.patch',
+            'arch:../../../patches/xnu-12377/darwin26-syscalls.patch',
+            'arch:../../../patches/xnu-12377/darwin26-kpi.patch',
+            'arch:../../../patches/xnu-12377/darwin26-shared-region.patch',
+            '../xnu-12377/vm-apple-protect-decrypt-err.patch',
+            '../xnu-12377/owner-compat-inject.patch',
+            '../xnu-12377/ios-auth-compat-addon-mount.patch']
+assert series == expected, series
+
+# 3. vm-apple-protect-decrypt-err.patch stays the iPadOS original (KERN_MEMORY_ERROR as fatal).
+vm_text = vm.read_text()
+assert 'retval = (ret == KERN_MEMORY_ERROR) ? KERN_MEMORY_ERROR : KERN_ABORTED;' in vm_text
+
+# 4. owner-compat-inject.patch: iOS (both kern_exec.c and security/mac_base.c) is gated on the
+#    /chosen u32 amethyst-ios-auth-compat via SecureDT, default 0. macOS branch unchanged.
+owner_text = owner.read_text()
+assert 'amethyst-ios-auth-compat' in owner_text
+assert owner_text.count('SecureDTLookupEntry(NULL, "/chosen", &chosen)') >= 2
+assert owner_text.count('SecureDTGetProperty(chosen, kIosAuthChosen, &value, &size)') >= 2
+assert 'value != NULL && size == sizeof(uint32_t)' in owner_text
+# No boot arg on the iOS branch any more (the macOS branch keeps PE_parse_boot_argn).
+assert 'PE_parse_boot_argn(kIosAuthArg' not in owner_text and 'kIosAuthArg' not in owner_text
+assert owner_text.count('PE_parse_boot_argn(kCompatRules[i].arg') == 1
+assert owner_text.count('PE_parse_boot_argn(kAmfiRules[i].arg') == 1
+# macOS defaults stay default-on (int v = 1).
+assert 'music-bridge' in owner_text and 'ids-compat' in owner_text and 'airdrop-compat' in owner_text
+# mac_base.c adds the device-tree header the SecureDT calls need.
+assert '#include <pexpert/device_tree.h>' in owner_text
+# The allowlist is unchanged from the ipados/macos original.
+for name in ('"akd"', '"accountsd"', '"appleaccountd"', '"Preferences"', '"ind"', '"familycircled"',
+             '"cdpd"', '"cloudd"', '"bird"', '"cloudphotod"', '"photolibraryd"', '"dataaccessd"',
+             '"calaccessd"', '"com.apple.sbd"', '"ProtectedCloudKeySyncing"', '"apsd"'):
+    assert name in owner_text, name
+# Always-on behaviour would need a default-on read; assert the explicit zero default.
+assert owner_text.count('int v = 0;') >= 2
+
+# 5. ios-auth-compat-addon-mount.patch: the whole block is gated on the same /chosen property and
+#    each target file is checked before its union mount (no adrenoprobed exposure on default).
+mount_text = mount.read_text()
+assert 'amethyst-ios-auth-compat' in mount_text
+assert 'SecureDTLookupEntry(NULL, "/chosen", &chosen)' in mount_text
+assert 'SecureDTGetProperty(chosen, "amethyst-ios-auth-compat", &value, &size)' in mount_text
+assert 'if (auth_enabled != 0)' in mount_text
+assert 'uint32_t auth_enabled = 0;' in mount_text
+assert 'vnode_lookup(auth_lib_file' in mount_text and 'vnode_lookup(auth_bin_file' in mount_text
+assert '/private/var/ngpu/lib/libunixnu_ios_auth_compat.dylib' in mount_text
+assert '/private/var/ngpu/bin/unixnu-anisetted' in mount_text
+# The old directory-existence mount without the auth file must be gone (that would expose the GPU
+# add-on's bin/adrenoprobed and replace the wifi-bin union).
+assert 'vnode_vtype(vp) == VDIR' not in mount_text
+assert 'vnode_lookup(auth_lib_source' not in mount_text
+assert 'vnode_lookup(auth_bin_source' not in mount_text
+# Same read-only union mount helper as the rest of the add-on.
+assert mount_text.count('native_gpu_addon_mount(p, scratch, 0x600, auth_lib_source') == 1
+assert mount_text.count('native_gpu_addon_mount(p, scratch, 0x600, auth_bin_source') == 1
+assert '[ios-auth-compat] lib mount stage=%d status=%d' in mount_text
+assert '[ios-auth-compat] bin mount stage=%d status=%d' in mount_text
+
+# 6. Apply the three patches in series order on a patched tree when one is available.
+xnu = args.xnu
+if xnu is None:
+    local = ROOT.parent / 'xnu-12377.121.6'
+    xnu = local if (local / '.git').is_dir() else None
+if xnu is not None:
+    inputs = ROOT.parent / 'd94-xnu-inputs.json'
+    if inputs.is_file():
+        import json
+        with tempfile.TemporaryDirectory(prefix='d94-auth-') as directory:
+            tree = Path(directory) / 'xnu'
+            shutil.copytree(xnu, tree, symlinks=True)
+            listed = [Path(x['path']) for x in json.loads(inputs.read_text())['patches']]
+            for path in listed:
+                subprocess.run(['git', 'apply', str(path)], cwd=tree, check=True)
+            for path in (vm, owner, mount):
+                subprocess.run(['git', 'apply', str(path)], cwd=tree, check=True)
+            exec_c = (tree / 'bsd/kern/kern_exec.c').read_text()
+            mac_c = (tree / 'security/mac_base.c').read_text()
+            assert exec_c.count('amethyst-ios-auth-compat') >= 2  # owner rule + mount block
+            assert mac_c.count('amethyst-ios-auth-compat') >= 1
+            assert '#include <pexpert/device_tree.h>' in mac_c
+        print('PASS: D94 auth patches apply in series order on a patched XNU tree')
+    else:
+        print('SKIP: no d94-xnu-inputs.json beside the board (pass --xnu with one to apply the series)')
+    print('PASS: canonical D94 profile auth patches: self-contained, ordered, /chosen gated, default off')
+else:
+    print('PASS: canonical D94 profile auth patches: self-contained, ordered, /chosen gated, default off')
+    print('SKIP: no XNU tree beside the board (pass --xnu PATH to apply the series)')

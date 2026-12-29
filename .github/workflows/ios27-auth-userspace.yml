@@ -1,0 +1,202 @@
+name: D94 AppleAuthStore userspace
+
+# Builds the AppleAuthStore userspace for amethyst D94 (iOS 27.0.1 24A446, arm64e, 16 KiB pages) with
+# Xcode on a macOS runner and stages it as a GPU add-on overlay: libunixnu_apple_auth_store.dylib
+# (/usr/lib) and unixnu-anisetted + optional unixnu-sapd (/usr/libexec), plus the owner LaunchDaemons
+# merged into the OS launchd cache (detached 16 KiB signature) so launchd starts them.
+#
+# The kernel side is the D94 ios-27.0.1-24A446-d94ap auth patch trio (owner-compat-inject: /chosen
+# amethyst-ios-auth-compat=1 and amethyst-ios-store-compat=1; ios-auth-compat-addon-mount: the add-on
+# lib/ and bin/ union mounts, still gated on gpu-addon=1). Default off: the add-on ships the files,
+# nothing is mounted or injected without the /chosen properties.
+#
+# No secrets, no proprietary Apple files in the build output: the artifacts are owner MPL-2.0/MIT code
+# (UniXNU/AppleAuthStore, apple-auth, mbedtls, unicorn) and anisetted/sapd launchd plists only. The
+# launchd cache is built from the OS image, so the encrypted artifact is the one that carries it.
+#
+# Packing the result into a test image (after this workflow):
+#   python3 scripts/bringup-24A446/addon-trustcache.py adddir ADDON OUT lib out/auth-userspace/lib bin out/auth-userspace/bin
+#   python3 scripts/bringup-24A446/addon-trustcache.py adddir ADDON OUT xpc out/auth-userspace/xpc
+#   python3 scripts/bringup-24A446/addon-trustcache.py trusthash ADDON TRUSTCACHE OUT out/auth-userspace/xpc/launchd.plist.sig
+#   python3 scripts/adt-chosen-u32.py IN.adt OUT.adt amethyst-ios-auth-compat=1 amethyst-ios-store-compat=1
+# and boot with gpu-addon=1. Read the [ios-auth-compat] rows and the [aes]/[aes keys] counters.
+
+on:
+  workflow_dispatch:
+    inputs:
+      xcode:
+        description: Xcode version
+        required: true
+        default: "26.6"
+      sapd:
+        description: "Also build unixnu-sapd (Unicorn NAC/Mescal signer) and fetch the FairPlay engines"
+        type: boolean
+        default: true
+      apple_auth_store_ref:
+        description: "UniXNU/AppleAuthStore commit (empty: the drivers/AppleAuthStore submodule pin)"
+        required: false
+        default: ""
+      os_launchd:
+        description: "Build the merged 16 KiB-signed launchd cache from the D94 24A446 OS image"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  PYTHONUNBUFFERED: 1
+
+jobs:
+  build:
+    runs-on: macos-26
+    environment: ARTIFACT_PASSPHRASE
+    timeout-minutes: 240
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode || '26.6' }}.app/Contents/Developer
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the AppleAuthStore submodule
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive drivers/AppleAuthStore
+          if [ -n "${{ inputs.apple_auth_store_ref }}" ]; then
+            git -C drivers/AppleAuthStore fetch --depth 1 origin "${{ inputs.apple_auth_store_ref }}"
+            git -C drivers/AppleAuthStore checkout --detach "${{ inputs.apple_auth_store_ref }}"
+          fi
+          git -C drivers/AppleAuthStore rev-parse HEAD
+
+      - name: Verify the Xcode iOS 27 arm64e target
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version
+          printf 'int amethyst_auth_target_probe;\n' \
+            | xcrun --sdk iphoneos clang -target arm64e-apple-ios27.0 -x c -c -o "$RUNNER_TEMP/probe.o" -
+          file "$RUNNER_TEMP/probe.o"
+
+      - name: System tools
+        run: brew install ninja cmake
+
+      - name: Check out UniXNU core and install the pinned D94 profile
+        uses: actions/checkout@v4
+        with:
+          repository: IOS4Amethyst/UniXNU
+          ref: ios27-release-config-level
+          path: unixnu-core
+          persist-credentials: false
+
+      - name: Install image tools and the OS launchd cache
+        if: inputs.os_launchd
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v3.1.741 -R blacktop/ipsw -p 'ipsw_3.1.741_macOS_arm64.tar.gz' -D "$RUNNER_TEMP/ipsw"
+          tar -xzf "$RUNNER_TEMP/ipsw/ipsw_3.1.741_macOS_arm64.tar.gz" -C "$RUNNER_TEMP/ipsw"
+          echo "$RUNNER_TEMP/ipsw" >> "$GITHUB_PATH"
+          python3 scripts/prepare-d94-build.py --core unixnu-core --device .
+
+      - name: The OS launchd cache
+        if: inputs.os_launchd
+        working-directory: unixnu-core
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, plistlib, shutil, subprocess, sys, tomllib
+          from pathlib import Path
+          from types import SimpleNamespace
+          sys.path.insert(0, 'scripts')
+          from unixnu.ipsw import Ipsw
+          profile = tomllib.loads(Path('profiles/os/ios-27.0.1-24A446-d94ap/profile.toml').read_text())
+          assert profile['ipsw']['product'] == 'iPhone17,2' and profile['ipsw']['build'] == '24A446'
+          image = Ipsw(SimpleNamespace(board=profile, out_root=Path('out')), spec=profile['ipsw']['url']).disk_image('OS')
+          assert hashlib.sha256(image.read_bytes()).hexdigest() == profile['root']['os_image_sha256']
+          mount = Path('out/os-mount').resolve()
+          mount.mkdir(parents=True)
+          attached = plistlib.loads(subprocess.check_output(
+              ['hdiutil', 'attach', '-readonly', '-nobrowse', '-plist', '-mountpoint', str(mount), str(image)]))
+          volumes = [v for v in attached['system-entities'] if v.get('mount-point') == str(mount)]
+          assert len(volumes) == 1
+          try:
+              shutil.copy2(mount / 'System/Library/xpc/launchd.plist',
+                           Path(os.environ['RUNNER_TEMP']) / 'launchd.plist')
+          finally:
+              subprocess.run(['hdiutil', 'detach', volumes[0]['dev-entry']], check=True)
+          PY
+
+      - name: Build and sign the userspace, merge and sign the cache
+        env:
+          UNIXNU_ENABLE_SAPD: ${{ inputs.sapd && '1' || '0' }}
+          LAUNCHD: ${{ inputs.os_launchd && format('{0}/launchd.plist', runner.temp) || '' }}
+        run: |
+          set -euo pipefail
+          exec > >(tee "$RUNNER_TEMP/d94-auth.log") 2>&1
+          extra=()
+          if [ -n "$LAUNCHD" ]; then
+            extra+=(--os-launchd "$LAUNCHD")
+          fi
+          if [ "$UNIXNU_ENABLE_SAPD" != "1" ]; then
+            extra+=(--no-sapd)
+          fi
+          python3 scripts/build-amethyst-auth-userspace.py out/auth-userspace "${extra[@]}"
+          python3 - <<'PY'
+          import json
+          r = json.loads(open('out/auth-userspace/report.json').read())
+          print('dylib_cdhash', r['dylib_cdhash'])
+          print('anisetted_cdhash', r['anisetted_cdhash'])
+          print('binaries', r['binaries'])
+          files = r['files']
+          assert any(k.startswith('lib/libunixnu_apple_auth_store.dylib') for k in files), files.keys()
+          assert 'bin/unixnu-anisetted' in files
+          if 'xpc/launchd.plist' in files:
+              assert 'xpc/launchd.plist.sig' in files
+              lc = r['launchd_cache']
+              assert '/System/Library/LaunchDaemons/org.unixnu.anisetted.plist' in lc['added_jobs']
+              print('launchd cache jobs added', lc['added_jobs'])
+          PY
+
+      - name: Encrypt the launchd cache (OS image derived) and the build log
+        if: always()
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+          BUILD_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_PASSPHRASE"
+          mkdir -p "$RUNNER_TEMP/d94-auth-enc"
+          printf '%s\n' "$BUILD_STATUS" > "$RUNNER_TEMP/d94-auth-status.txt"
+          files=()
+          [ -f "$RUNNER_TEMP/d94-auth.log" ] && files+=("d94-auth.log")
+          files+=("d94-auth-status.txt")
+          tar -C "$RUNNER_TEMP" -czf - "${files[@]}" \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:ARTIFACT_PASSPHRASE \
+              -out "$RUNNER_TEMP/d94-auth-enc/d94-auth-logs.tar.gz.enc"
+          if [ -f out/auth-userspace/xpc/launchd.plist ]; then
+            tar -C out/auth-userspace -czf - xpc report.json \
+              | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:ARTIFACT_PASSPHRASE \
+                -out "$RUNNER_TEMP/d94-auth-enc/d94-auth-launchd-cache.tar.gz.enc"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d94-auth-userspace-encrypted
+          path: ${{ runner.temp }}/d94-auth-enc/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: d94-auth-userspace
+          path: out/auth-userspace
+          if-no-files-found: error
+          retention-days: 7

@@ -15,3 +15,7 @@
 	path = drivers/Adreno740
 	url = https://github.com/IOS4Amethyst/NativeAdreno.git
 	branch = main
+[submodule "drivers/AppleAuthStore"]
+	path = drivers/AppleAuthStore
+	url = https://github.com/UniXNU/AppleAuthStore.git
+	branch = main

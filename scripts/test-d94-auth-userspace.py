@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Offline check: the amethyst AppleAuthStore staging agrees with the D94 kernel switches.
+
+Host only, no macOS build: the script itself only runs on a macOS runner (Xcode), but what it stages, where
+it lands, and the /chosen switches that turn it on can be checked here against the OS-profile patches:
+
+  owner-compat-inject.patch        amethyst-ios-auth-compat / amethyst-ios-store-compat (u32, /chosen)
+                                   -> DYLD_INSERT_LIBRARIES=/usr/lib/libunixnu_apple_auth_store.dylib
+  ios-auth-compat-addon-mount.patch  /private/var/ngpu/lib/libunixnu_apple_auth_store.dylib -> /usr/lib
+                                     /private/var/ngpu/bin/unixnu-anisetted -> /usr/libexec
+
+and the staging script (scripts/build-amethyst-auth-userspace.py) copies the same file names into the add-on
+prefixes lib/ (-> /private/var/ngpu/lib) and bin/ (-> /private/var/ngpu/bin), the anisetted LaunchDaemon label
+is org.unixnu.anisetted, and its plist's ProgramArguments point at /usr/libexec/unixnu-anisetted.
+"""
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILE = ROOT / 'profiles/os/ios-27.0.1-24A446-d94ap'
+PATCHES = PROFILE / 'patches/xnu-12377'
+SCRIPT = ROOT / 'scripts/build-amethyst-auth-userspace.py'
+SUBMODULE = ROOT / 'drivers/AppleAuthStore'
+WORKFLOW = ROOT / '.github/workflows/ios27-auth-userspace.yml'
+DYLIB = 'libunixnu_apple_auth_store.dylib'
+ANISETTED = 'unixnu-anisetted'
+
+script = SCRIPT.read_text()
+owner = (PATCHES / 'owner-compat-inject.patch').read_text()
+mount = (PATCHES / 'ios-auth-compat-addon-mount.patch').read_text()
+
+# 1. The staging script exists, is executable and builds through the upstream AppleAuthStore cache.
+assert SCRIPT.is_file() and SCRIPT.stat().st_mode & 0o111, 'staging script not executable'
+for needle in ("auth / 'scripts/build-compat.py'", "auth / 'scripts/build-anisetted.py'",
+               "auth / 'sapd/scripts/build-sapd.py'", "auth / 'anisetted/org.unixnu.anisetted.plist'",
+               "auth / 'sapd/org.unixnu.sapd.plist'", "auth / 'sapd/scripts/fetch-fp-engines.py'",
+               "auth / 'sapd/scripts/fetch-aoskit.py'"):
+    assert needle in script, needle
+assert "TARGET = 'arm64e-apple-ios27.0'" in script
+assert 'PAGESIZE = 16384' in script
+assert "'--target', TARGET, '--pagesize', PAGESIZE" in script
+assert "CACHE_ID = 'org.unixnu.amethyst.launchd-cache'" in script
+assert "'--digest-algorithm', 'sha256'" in script and "'--detached', signature" in script
+
+# 2. Staged names and prefixes match the mount patch's per-file checks.
+assert f"lib/{DYLIB}" in script, 'dylib not staged under lib/'
+assert f"bin/{ANISETTED}" in script, 'anisetted not staged under bin/'
+assert f'/private/var/ngpu/lib/{DYLIB}' in mount
+assert f'/private/var/ngpu/bin/{ANISETTED}' in mount
+assert f'/usr/lib/{DYLIB}' in owner, 'injection rule does not use the staged dylib'
+assert f'/{DYLIB}' not in owner.replace(f'/usr/lib/{DYLIB}', ''), 'old dylib name left in the rule'
+
+# 3. Switch names and gate: the staging is default off, the kernel reads /chosen u32s.
+assert 'amethyst-ios-auth-compat' in owner and 'amethyst-ios-store-compat' in owner
+assert 'amethyst-ios-auth-compat' in mount and 'amethyst-ios-store-compat' in mount
+assert 'int v = 0;' in owner or 'uint32_t u = 0;' in owner
+
+# 4. Daemon plists: label and ProgramArguments match where the mount puts the binaries.
+assert "LABEL_ANISETTED = 'org.unixnu.anisetted'" in script
+assert "LABEL_SAPD = 'org.unixnu.sapd'" in script
+if SUBMODULE.is_dir():
+    plist = (SUBMODULE / 'anisetted/org.unixnu.anisetted.plist').read_text()
+    assert '<string>org.unixnu.anisetted</string>' in plist
+    assert f'<string>/usr/libexec/{ANISETTED}</string>' in plist, 'plist ProgramArguments point elsewhere'
+    sapd = (SUBMODULE / 'sapd/org.unixnu.sapd.plist').read_text()
+    assert '<string>org.unixnu.sapd</string>' in sapd
+    assert '<string>/usr/libexec/unixnu-sapd</string>' in sapd
+else:
+    print('SKIP: drivers/AppleAuthStore submodule not checked out; plist assertions skipped')
+
+# 5. The workflow builds the same script and stages the merged, signed launchd cache from the OS image.
+wf = WORKFLOW.read_text()
+assert 'build-amethyst-auth-userspace.py' in wf
+assert 'launchd_cache' in wf
+assert 'org.unixnu.anisetted.plist' in wf
+assert 'submodule update --init --recursive drivers/AppleAuthStore' in wf
+assert 'arm64e-apple-ios27.0' in wf
+
+print('PASS: D94 AppleAuthStore staging agrees with the kernel switches and mount names')

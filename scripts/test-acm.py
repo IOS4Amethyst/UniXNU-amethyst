@@ -118,6 +118,14 @@ assert set_data(h, 7, b'') == 0 and get_data(h, 7)[0] == NOTHING and get_data(h,
 h2 = new()
 assert set_data(h2, 5, encrypt(h2, bytes(32), b'1234'), param()) == 0 and passcode(h2)[0] == INVALID    # no seed was asked for
 assert set_data(h2, 1, b'plain') == 0 and passcode(h2) == (0, b'plain')
+# the plain passcode's length and kind for the log, and nothing of the code
+h3, row3 = new(), ctypes.create_string_buffer(400)
+seed3 = good(0x29, h3 + struct.pack('<IB', 13, 0))
+for code, mark3 in ((b'482913', b' plain=6d '), (b'48291a', b' plain=6 '), (b'482913\0', b' plain=7z ')):
+    assert set_data(h3, 7, encrypt(h3, seed3, code), param()) == 0 and get_data(h3, 7) == (0, code)
+    acm.acm_store_row(store, row3, ctypes.c_size_t(400))
+    assert mark3 in row3.value + b' ' and b'4829' not in row3.value, row3.value
+assert cmd(0x02, h3)[0] == 0
 # only the keystore's mark satisfies a policy, for the passcode only, for five minutes, until a new code is typed
 assert not policy(h, 'DeviceOwnerAuthentication') and mark(bytes(16)) == INVALID and mark(h) == 0
 assert policy(h, 'DeviceOwnerAuthentication') and not policy(handles[1], 'DeviceOwnerAuthentication')

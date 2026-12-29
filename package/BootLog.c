@@ -520,6 +520,7 @@ extern volatile uint64_t native_aes_ticks __attribute__((weak_import));
 extern int amethyst_display_audit_row(unsigned index, char *row, size_t size) __attribute__((weak_import));
 extern int amethyst_keystore_row(char *row, size_t size) __attribute__((weak_import));   // KeyStoreProbe.cpp
 extern int amethyst_acm_row(char *row, size_t size) __attribute__((weak_import));   // acm/AcmStart.cpp
+extern int amethyst_um_row(unsigned index, char *row, size_t size) __attribute__((weak_import));   // KeyStoreProbe.cpp, /chosen amethyst-um-diag=1
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import)), amethyst_screen_offs __attribute__((weak_import));
 extern volatile uint64_t amethyst_screen_off_total __attribute__((weak_import)), amethyst_screen_off_since __attribute__((weak_import));
 extern unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
@@ -1045,6 +1046,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     for (unsigned i = 0; i < 15; ++i) {char row[420]; if (amethyst_display_audit_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
   if (&amethyst_keystore_row) {char row[420]; if (amethyst_keystore_row(row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
   if (&amethyst_acm_row) {char row[420]; if (amethyst_acm_row(row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
+  if (&amethyst_um_row)
+    for (unsigned i = 0; i < 7; ++i) {char row[420]; if (amethyst_um_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
   // [cpu wake], [cpu psci], and with diag=1 [cpuN] and [cpuN timer]: what wakes the cores (ArmCpu.cpp, armcpu_stats_row).
   if (&armcpu_stats_row)
     for (unsigned i = 0; i < 18; ++i) {char row[420]; if (!armcpu_stats_row(i, row, sizeof row)) break; at = put(out, at, cap, row, sizeof row);}

@@ -193,6 +193,17 @@ static AcmSlot *seed_of(AcmStore *s, AcmContext *c, uint32_t type) {
     return rc ? NULL : slot_of(c, type);
 }
 
+/* For the log row: iOS picks the lock screen's keyboard from the plain passcode. Only its length and kind are kept, never the code. */
+static void note_plain(AcmStore *s, const uint8_t *code, size_t len) {
+    s->plainLen = (uint32_t)len;
+    s->plainDigits = len != 0;
+    s->plainNul = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (code[i] < '0' || code[i] > '9') s->plainDigits = 0;
+        if (!code[i]) s->plainNul = 1;
+    }
+}
+
 static int32_t get_data_form(AcmStore *s, AcmContext *c, const uint8_t *in, size_t inSize, uint8_t *out, size_t *outSize, size_t room) {
     if (inSize < 29) return ACM_INVALID;
     const uint32_t type = get32(in + 24) & 0xffff, property = get32(in + 24) >> 16;
@@ -225,6 +236,7 @@ static int32_t get_data_form(AcmStore *s, AcmContext *c, const uint8_t *in, size
         memcpy(out, slot->bytes, len);
     }
     *outSize = len;
+    if (is_passcode(type) && !encoded) note_plain(s, out, len);
     return ACM_OK;
 }
 
@@ -401,8 +413,9 @@ uint32_t acm_store_contexts(const AcmStore *s) {
 }
 
 int acm_store_row(const AcmStore *s, char *row, size_t size) {
-    int used = snprintf(row, size, "[acm] n=%u ctx=%u out=%u code=%u/%u mark=%u pol=%u/%u:%s type=%x data=%x", s->total, acm_store_contexts(s), s->evicted,
-                        s->resolved, s->unresolved, s->marked, s->satisfied, s->unsatisfied, s->policy, s->lastType, s->lastData);
+    int used = snprintf(row, size, "[acm] n=%u ctx=%u out=%u code=%u/%u mark=%u pol=%u/%u:%s type=%x data=%x plain=%u%s%s", s->total, acm_store_contexts(s), s->evicted,
+                        s->resolved, s->unresolved, s->marked, s->satisfied, s->unsatisfied, s->policy, s->lastType, s->lastData,
+                        s->plainLen, s->plainDigits ? "d" : "", s->plainNul ? "z" : "");
     for (unsigned i = 0; i < ACM_COMMANDS && used > 0 && (size_t)used < size; ++i) {
         if (!s->count[i]) continue;
         const int n = s->failed[i] ? snprintf(row + used, size - (size_t)used, " %x:%u/%u(%x)", i, s->count[i], s->failed[i], (unsigned)s->rc[i])

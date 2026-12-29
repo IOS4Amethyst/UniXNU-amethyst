@@ -213,6 +213,128 @@ int amethyst_keystore_row(char *row, size_t size) {
     }
     return n;
 }
+// Diagnosis (/chosen amethyst-um-diag=1, test images only): what usermanagerd did with the user session. Fresh images keep Data in RAM, so its own
+// log is gone after the boot. A thread copies the lines of its two logs (each text at most three times) and its session file into memory, and the
+// [um log] and [um kb] rows show them piece by piece, over and over; the number is the offset, for putting the pieces together again.
+static constexpr size_t kUmText = 24 * 1024, kUmFile = 6 * 1024, kUmRead = 4096;
+static char *um_text;
+static uint8_t *um_file;
+static volatile uint32_t um_text_used, um_file_used, um_file_size, um_file_changes;
+static volatile int um_log_error = -1, um_file_error = -1;
+static int um_read(const char *path, uint64_t at, uint8_t *out, size_t room, size_t *got, uint64_t *size) {
+    vfs_context_t ctx = vfs_context_kernel();
+    vnode_t vp = nullptr;
+    *got = 0;
+    int err = vnode_open(path, FREAD | O_NONBLOCK, 0, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
+    if (err) return err;
+    struct vnode_attr va;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_data_size);
+    err = vnode_vtype(vp) == VREG ? vnode_getattr(vp, &va, ctx) : EINVAL;
+    if (!err) {
+        *size = va.va_data_size;
+        if (at < *size) {
+            const size_t want = *size - at < room ? size_t(*size - at) : room;
+            int resid = 0;
+            err = vn_rdwr(UIO_READ, vp, reinterpret_cast<char *>(out), int(want), off_t(at), UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid,
+                          vfs_context_proc(ctx));
+            if (!err) *got = want - size_t(resid);
+        }
+    }
+    const int closed = vnode_close(vp, FREAD, ctx);
+    return err ? err : closed;
+}
+// Digits are left out of the comparison: they are the time and the process.
+static bool um_line_wanted(const uint8_t *line, size_t n) {
+    static uint32_t seen[256];
+    static uint8_t times[256];
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; ++i) if (line[i] < '0' || line[i] > '9') h = (h ^ line[i]) * 16777619u;
+    if (!h) h = 1;
+    for (unsigned i = 0; i < 256; ++i) {
+        if (seen[i] == h) return times[i] < 3 && ++times[i];
+        if (!seen[i]) {seen[i] = h; times[i] = 1; return true;}
+    }
+    return false;
+}
+static void um_thread(void *, wait_result_t) {
+    static const char *const logs[2] = {"/private/var/logs/usermanagerd_init.log", "/private/var/logs/usermanagerd.log"};
+    uint64_t at[2] = {0, 0};
+    uint8_t *buffer = static_cast<uint8_t *>(IOMallocData(kUmFile));
+    if (!buffer) {thread_terminate(current_thread()); return;}
+    for (;; IOSleep(2000)) {
+        if (!aks_data_ready()) continue;
+        size_t got = 0;
+        uint64_t size = 0;
+        for (unsigned f = 0; f < 2; ++f) {
+            for (unsigned piece = 0; piece < 16; ++piece) {
+                const int err = um_read(logs[f], at[f], buffer, kUmRead, &got, &size);
+                if (f) um_log_error = err;
+                if (err) break;
+                if (size < at[f]) {at[f] = 0; continue;}                      // a new log
+                size_t start = 0;
+                for (size_t i = 0; i < got; ++i) {
+                    if (buffer[i] != '\n' && !(start == 0 && i == kUmRead - 1)) continue;
+                    const size_t n = i - start;
+                    const uint32_t used = um_text_used;
+                    if (n && used + n + 2 <= kUmText && um_line_wanted(buffer + start, n)) {
+                        memcpy(um_text + used, buffer + start, n);
+                        um_text[used + n] = '|';
+                        __atomic_store_n(&um_text_used, uint32_t(used + n + 1), __ATOMIC_RELEASE);
+                    }
+                    start = i + 1;
+                }
+                at[f] += start;
+                if (!start) break;                                            // no whole line yet
+            }
+        }
+        const int err = um_read("/private/var/keybags/usersession.kb", 0, buffer, kUmFile, &got, &size);
+        um_file_error = err;
+        if (!err && (got != um_file_used || memcmp(buffer, um_file, got))) {
+            memcpy(um_file, buffer, got);
+            um_file_size = uint32_t(size);
+            um_file_changes = um_file_changes + 1;
+            __atomic_store_n(&um_file_used, uint32_t(got), __ATOMIC_RELEASE);
+        }
+    }
+}
+static void um_start(void) {
+    if (um_text || !aks_switch("amethyst-um-diag")) return;
+    um_text = static_cast<char *>(IOMallocData(kUmText));
+    um_file = static_cast<uint8_t *>(IOMallocData(kUmFile));
+    thread_t thread = THREAD_NULL;
+    if (um_text && um_file && kernel_thread_start(um_thread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+// Rows of BootLog.c, called from its one writer thread.
+int amethyst_um_row(unsigned index, char *row, size_t size) {
+    static uint32_t text_at, file_at;
+    if (!um_text || !um_file || size < 400) return 0;
+    if (!index) return snprintf(row, size, "[um] log=%d text=%u file=%d size=%u changes=%u", um_log_error, um_text_used, um_file_error, um_file_size, um_file_changes);
+    if (index <= 4) {
+        const uint32_t used = __atomic_load_n(&um_text_used, __ATOMIC_ACQUIRE);
+        if (text_at >= used) {text_at = 0; if (index > 1) return 0;}
+        if (!used) return 0;
+        const uint32_t n = used - text_at < 360 ? used - text_at : 360;
+        const int head = snprintf(row, size, "[um log %05u] ", text_at);
+        memcpy(row + head, um_text + text_at, n);
+        // The row's end loses its spaces (put() in BootLog.c).
+        row[head + n] = '~';
+        row[head + n + 1] = 0;
+        text_at += n;
+        return head + int(n) + 1;
+    }
+    if (index <= 6) {
+        const uint32_t used = __atomic_load_n(&um_file_used, __ATOMIC_ACQUIRE);
+        if (file_at >= used) {file_at = 0; if (index > 5) return 0;}
+        if (!used) return 0;
+        const uint32_t n = used - file_at < 180 ? used - file_at : 180;
+        int at = snprintf(row, size, "[um kb %u:%05u] ", um_file_changes, file_at);
+        for (uint32_t i = 0; i < n; ++i) at += snprintf(row + at, size - size_t(at), "%02x", um_file[file_at + i]);
+        file_at += n;
+        return at;
+    }
+    return 0;
+}
 // The component asks through these and falls back to the platform's default at -1 (iOS: no per-user bags, no soft lock). The passcode
 // mode is above.
 int native_aks_per_user_not_found(void) { return -1; }
@@ -247,6 +369,7 @@ static void native_keyevents_probe(void) {
     native_keyevents_status = OSMetaClass::postModLoad(handle);
     if (native_keyevents_status) return;
     if (native_aks_keybag_enabled() > 0 && !aks_keybag_lock_ptr && (aks_write_lock = IOLockAlloc())) aks_keybag_lock_ptr = IOLockAlloc();
+    um_start();
     native_keyevents_stage = 2;
     IOService *service = native_keyevents_allocate();
     bool initialized = service && service->init();

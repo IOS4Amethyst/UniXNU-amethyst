@@ -34,6 +34,7 @@ typedef struct {
     int32_t rc[ACM_COMMANDS];           /* the last failure */
     uint32_t lastType;                  /* credential or data type of the last refused or unknown request */
     uint32_t lastData;                  /* the last refused read: data type | property << 16 */
+    uint32_t plainLen, plainDigits, plainNul;   /* the last passcode read as text: its length, digits only, a zero byte in it */
     char policy[ACM_POLICY];            /* the last one asked for */
 } AcmStore;
 

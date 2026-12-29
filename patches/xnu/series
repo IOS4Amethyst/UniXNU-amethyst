@@ -31,3 +31,5 @@ native-cpu-sampler.patch
 native-boot-clock.patch
 # amethyst: bt=5 shows the add-on's bluetoothd, BlueTool and library over /usr/sbin and /usr/lib; off unless the add-on carries them
 native-bluetooth-runtime-mounts.patch
+# amethyst: allow the 1200000-tick real-time computation CoreAudio asks for, so audio goes on with the screen off (its limit assumes 24 MHz)
+native-rt-quantum-24mhz.patch

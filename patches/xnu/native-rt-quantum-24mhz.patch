@@ -1,0 +1,16 @@
+--- a/osfmk/kern/sched_rt.c
++++ b/osfmk/kern/sched_rt.c
+@@ -92,6 +92,13 @@
+ 	assert((abstime >> 32) == 0 && (uint32_t)abstime != 0);
+ 	max_rt_quantum = (uint32_t)abstime;
+ 
++	/* iOS's CoreAudio (24A446) works out its 50 ms limit for a 24 MHz clock: 1200000 ticks. With the 19.2 MHz timer that is above 50 ms, so
++	 * thread_policy_set refused the thread when the screen locks and the IO buffer grows to 3072 frames, and the audio stopped for good. */
++#define COREAUDIO_MAX_RT_TICKS 1200000u
++	if (max_rt_quantum < COREAUDIO_MAX_RT_TICKS) {
++		max_rt_quantum = COREAUDIO_MAX_RT_TICKS;
++	}
++
+ 	/* constraint threshold for sending backup IPIs (4 ms) */
+ 	clock_interval_to_absolutetime_interval(4, NSEC_PER_MSEC, &abstime);
+ 	assert((abstime >> 32) == 0 && (uint32_t)abstime != 0);

@@ -48,6 +48,22 @@ static uint32_t call(uint32_t sel, uint64_t *in, uint32_t n, uint64_t *out = nul
     IOExternalMethodArguments a{in, n, out, outs, nullptr, 0};
     return (uint32_t)client->externalMethod(sel, &a);
 }
+static uint32_t data(uint32_t sel, const void *in, uint32_t n, uint8_t *out, uint32_t *room, uint64_t *scalar = nullptr) {
+    IOExternalMethodArguments a;
+    a.scalarOutput = scalar; a.scalarOutputCount = scalar ? 1 : 0; a.structureInput = in; a.structureInputSize = n;
+    a.structureOutput = out; a.structureOutputSize = room ? *room : 0;
+    const uint32_t rc = (uint32_t)client->externalMethod(sel, &a);
+    if (room) *room = a.structureOutputSize;
+    return rc;
+}
+// The 16 bytes stored under a name in a DER set of {UTF8String, OCTET STRING}.
+static const uint8_t *entry(const uint8_t *der, uint32_t n, const char *name) {
+    const uint8_t k = (uint8_t)strlen(name);
+    for (uint32_t i = 0; i + 6 + k + 16 <= n; ++i)
+        if (der[i] == 0x30 && der[i + 1] == k + 20 && der[i + 2] == 0x0c && der[i + 3] == k && !memcmp(der + i + 4, name, k) && der[i + 4 + k] == 4 && der[i + 5 + k] == 16)
+            return der + i + 6 + k;
+    return nullptr;
+}
 static uint64_t P(const void *p) {return reinterpret_cast<uintptr_t>(p);}
 // The arguments keybagd uses: kChangeSecretAcm in input 11, no key encryption key.
 static uint32_t change(const void *o, uint64_t on, const void *p, uint64_t n, uint64_t flags = 4) {
@@ -115,6 +131,19 @@ int main() {
     // Remove it.
     assert(change(next, empty) == WRONG && change(context("1111"), empty) == 0); state(false, false, 0);
     assert(!verify(empty, &(mark = context())) && satisfied(mark));
+    // keybagd asks who the primary user is and compares with the configuration; anything missing or different fails the change.
+    uint8_t who[256], conf[256]; uint32_t whoN = sizeof who, confN = sizeof conf, small = 40;
+    assert(!data(125, nullptr, 0, who, &whoN) && !data(31, nullptr, 0, conf, &confN));
+    assert(who[0] == 0x31 && who[1] == whoN - 2);
+    const uint8_t *user = entry(who, whoN, "uuid"), *group = entry(who, whoN, "guid"), *kid = entry(who, whoN, "kid");
+    assert(user && group && kid && memcmp(user, group, 16) && memcmp(user, kid, 16));
+    const uint8_t *cu = entry(conf, confN, "uuuid"), *cg = entry(conf, confN, "guuid");
+    assert(cu && cg && !memcmp(user, cu, 16) && !memcmp(group, cg, 16));
+    assert(data(125, nullptr, 0, who, &small));
+    // It then saves a four byte marker instead of the bag and wants it to load as the system bag.
+    uint64_t bag = 99; assert(!data(6, "0dnh", 4, nullptr, nullptr, &bag) && bag == 0);
+    assert(data(6, "0dnx", 4, nullptr, nullptr, &(bag = 99)) == LOCKED && data(6, "hnd0", 4, nullptr, nullptr, &(bag = 99)) == LOCKED);
+    assert(data(6, "0dnh", 3, nullptr, nullptr, &(bag = 99)) == LOCKED && data(6, "0dnh0", 5, nullptr, nullptr, &(bag = 99)) == LOCKED);
     // Epilogue with the handle flag, as keybagd sends it.
     uint64_t in[4] = {0, P(empty.h), 16, 1}; assert(!call(105, in, 4));
     puts("PASS");

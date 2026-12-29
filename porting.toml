@@ -47,6 +47,7 @@ findings = [
   "The board ADT keeps arm_io_base 0x01000000; a zero parent base made pe_identify_machine return early and skip clock-frequency initialisation.",
   "drivers/Adreno740 is fetched from IOS4Amethyst/NativeAdreno (main = 38227e7, the A810 branch of rootstockos/NativeAdreno); the add-on and seed workflows run by hand from main.",
   "The board gives iOS 6 GiB of the phone's memory (dram_size 0x2FFE00000, owned_memory_size 0x180000000); the gpu42 D94 images up to kaud64 ran with it.",
+  "The D94 iOS 27 OS profile now carries the Apple auth compatibility trio itself: vm-apple-protect-decrypt-err, owner-compat-inject (exec rule and AMFI rule) and ios-auth-compat-addon-mount, appended to patches/xnu/series after the four arch entries so the ios27-kernel workflow's pinned core ref (4798b89, no auth patches) still applies. The iOS branches of owner-compat-inject and the whole add-on mount block are gated on /chosen amethyst-ios-auth-compat (u32, scripts/adt-chosen-u32.py) through SecureDTLookupEntry/SecureDTGetProperty, default 0, so a missing, zero or wrong-size property leaves plain XNU; the macOS boot-arg rules are untouched. The mount still requires gpu-addon=1 and checks each target file (libunixnu_ios_auth_compat.dylib, unixnu-anisetted) by vnode_lookup + vnode_isreg before its union mount so the shared add-on bin dir is not exposed. Checked by scripts/test-d94-auth.py: the 128-patch series applies cleanly to clean xnu ac9718f and the gating/defaults assertions hold.",
 ]
 completion = [
   "All source pins resolve; every selected component has a record; status shows the intended overrides and patch order.",
@@ -772,6 +773,8 @@ paths = [
   "scripts/fixtures/fileset-24A446-d94ap-donor.json",
   "scripts/test-boot-crash-filter.py",
   "scripts/test-d94-*.py",
+  "scripts/test-boot-watchdog-policy.py",
+  "scripts/test-bootlog-aes.py",
   "scripts/test-microuptime-precision.py",
   "scripts/check-*",
   "scripts/probe-*",
@@ -837,6 +840,8 @@ findings = [
   "scripts/log/check-goodix-diff.c held its swipe 600 frames, which reached the iOS 27 header's 600-frame stuck limit; it now holds short of either header's limit and passes against package/touch (scripts/test-touch-typing.py).",
   "boot-ui-trace=2 follows sharingd and WebKit's processes, and [cpu top] adds the user stack of one of the four busiest threads per pass.",
   "[gpu real MHz] shows the measured GPU clock per level (CP cycle counter), and [gpu dcvs] names the A810's own speeds; the older labels were another phone's. In kaud67 the highest reading was 1050 MHz; readings fell to 2 MHz under load, so low values are not the clock.",
+  "Two /chosen u32 switches in BootWatchdogPolicy.c (scripts/adt-chosen-u32.py), both off by default, decide whether the sheng-lite job list keeps the network/iCloud jobs it disables: amethyst-auth-jobs=1 removes identityservicesd, familycircled, amsengagementd and adid from the lite list, amethyst-fairplay-jobs=1 removes fairplayd.H2 only. A missing/zero/wrong-size property or no /chosen leaves the default policy bytes identical; explicit sheng-disable-jobs is still appended and without sheng-lite the switches do nothing. scripts/test-boot-watchdog-policy.py runs the production C with clang ASan/UBSan and SecureDT/PE_parse_boot_argn/syscall stand-ins.",
+  "The [aes] log rows now carry every SoftwareAES counter (NativeAES.cpp): [aes] st/done/bytes/ticks/refused/lastrefused, [aes keys] fp/89c/nonce/local/queries/bad, [aes unsupported] n/last selector/bits. Each counter is a single-line __attribute__((weak_import)) declaration, the shape the core source-storage weak_defaults parser accepts (the old shared two-name line covered only the first), so a build without SoftwareAES links and prints zeros. The row buffer is 240 bytes for two 64-bit maxima. scripts/test-bootlog-aes.py execs the production rows and put() under clang ASan/UBSan.",
 ]
 completion = [
   "Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result.",

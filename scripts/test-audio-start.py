@@ -7,11 +7,13 @@ phone's log showed (kaud137 [audio-starts]). iOS's sound is a counter, so the te
 --old prints the former start (the curve, 4640 frames behind)."""
 import subprocess, sys, tempfile
 from pathlib import Path
+# --nowait: without the reader's wait for a stream that joins
 root = Path(__file__).resolve().parents[1]
 text = (root / 'package/audio/AmethystAudioProbe.cpp').read_text()
 def body(head):
     at = text.index(head); return text[at:text.index('\n}\n', at) + 3]
-marks = '\n'.join(l for l in text.split('\n') if l.startswith(('constexpr int16_t kReadLeft', 'constexpr uint32_t kEarlyFrames', 'constexpr int64_t kJumpTo', 'constexpr int64_t kEarly', 'int16_t gEarly')))
+marks = '\n'.join(l for l in text.split('\n') if l.startswith(('constexpr int16_t kReadLeft', 'constexpr uint32_t kEarlyFrames', 'constexpr uint32_t kLateFrames', 'constexpr int64_t kJumpTo', 'constexpr int64_t kEarly', 'int16_t gEarly')))
+if '--nowait' in sys.argv: marks = marks.replace('kLateFrames = 2720', 'kLateFrames = 0')
 MAIN = r'''
 #include <algorithm>
 #include <cstdio>
@@ -23,7 +25,7 @@ constexpr uint32_t kPeriodFrames = 480, kChannels = 2;
 struct Shared {uint32_t speaker_running, speaker_volume, output_epoch; uint64_t speaker_anchor_host; int16_t *speaker_ring;};
 using NativeIOA2SharedStateT = Shared;
 #define NativeIOA2SharedState NativeIOA2SharedStateT
-struct {bool guardOff, tone, wrote, begun, early; int64_t earlyFrom, earlyTo; uint32_t toneAtten, toneAt, atten, mode, lag, unwritten, epoch, inFlight; uint64_t first, base, next, done; Shared *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
+struct {bool guardOff, tone, wrote, begun, early; int64_t earlyFrom, earlyTo; uint32_t toneAtten, toneAt, atten, mode, lag, late, unwritten, epoch, inFlight; uint64_t first, base, next, done; Shared *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
 int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[35]; uint64_t gNow;   // ticks, 19.2 MHz
 void soften(int16_t *, const uint8_t *, uint32_t, bool) {}   // the fades: test-audio-gaps.py
 uint32_t guard_gain(uint32_t q, uint32_t) {return q;} void limiter_run(int *, int16_t *, uint32_t) {}
@@ -47,7 +49,7 @@ struct Hal {
 };
 static int16_t ring[R * 2], out[960];
 struct Result {int gaps, silent, lost, first, skips, back, jumpMs, lead, begin;};
-Result run(bool old, uint32_t coldMs, uint32_t warmMs, uint32_t block, uint32_t secs) {
+Result run(bool old, uint32_t coldMs, uint32_t warmMs, uint32_t block, uint32_t secs, uint32_t joinMs = 0) {
     Shared s{}; s.speaker_ring = ring; s.speaker_volume = 100;
     memset((void *)&gAudio, 0, sizeof gAudio); memset((void *)amethyst_audio_gaps, 0, sizeof amethyst_audio_gaps);
     gAudio.ioa2 = &s; gAudio.lag = old ? 4640 : 32; gNow = 100000ull * kMs;
@@ -88,6 +90,7 @@ Result run(bool old, uint32_t coldMs, uint32_t warmMs, uint32_t block, uint32_t 
         gNow += kMs;
         if (t == warmMs) startIO();
         if (s.output_epoch != gAudio.epoch) beginRun();
+        if (joinMs && t == warmMs + joinMs) {hal = Hal{}; begun = false; sound = 0; lastSound = -1; quiet = 0; r.gaps = r.silent = r.lost = r.skips = 0;}   // a second stream takes over
         if (t % 5 == 0) tick();
         ios();
         if (t % 10) continue;
@@ -110,6 +113,12 @@ int main(int argc, char **) {
         printf("%s start, blocks of %4u: worst of %d: %d gaps, %d frames silent, %d lost later, first sound after %d ms, %d skips (last %d ms after the start), back %d, least lead %d\n",
             old ? "old" : "new", block, n, w.gaps, w.silent, w.lost, w.first, w.skips, w.jumpMs, w.back, w.lead);
         if (w.gaps > (block > 1024 ? 4 : 1) || (block <= 1024 && (w.silent > 480 || w.lost > 480)) || w.skips > 1) ++bad;   // one join, at iOS's jump
+    }
+    for (uint32_t block : {256u, 512u, 1024u, 1156u}) {   // a stream joins the running speaker: iOS's clock is wrong again, but its gaps must stay few
+        int gaps = 0, silent = 0, n = 0, all = 0;
+        for (uint32_t at = 1000; at < 1172; at += 9) {const Result r = run(old, 60, 1500, block, 4, at); ++n; all += r.gaps; gaps = std::max(gaps, r.gaps); silent = std::max(silent, r.silent);}
+        printf("joining stream, blocks of %4u: worst of %d: %d gaps (%.1f on average), %d frames silent\n", block, n, gaps, (double)all / n, silent);
+        if (kLateFrames && gaps > (block < 1024 ? 7 : 3)) ++bad;
     }
     return bad != 0;
 }

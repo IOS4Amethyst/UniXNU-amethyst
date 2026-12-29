@@ -140,6 +140,7 @@ constexpr int64_t kEarlyBase = NATIVE_IOA2_QUICK_PAST * 4 / 5;   // iOS's first 
 constexpr int64_t kEarlyUntil = NATIVE_IOA2_QUICK_PAST + 1920 + 7200;   // read 150 ms after the start: later sound a ring ahead could be taken for old
 int16_t gEarly[(kJumpTo - kEarlyBase) * kChannels];
 constexpr uint32_t kMicSilent = 1920, kMicFade = 2880;          // frames after the microphone is unmuted
+constexpr uint32_t kLateFrames = 2720;                           // iOS's clock for a stream that joins runs up to 0.2 * 2 rings behind; less its lead
 constexpr uint32_t kFadeFrames = 96;                            // 2 ms
 constexpr uint32_t kEarlyFrames = 5060;                          // how much further back iOS's first 0.12 s lie (scripts/test-audio-start.py)
 constexpr uint32_t kCapOffset = 32 * 1024, kCapSlots = 8, kCapBytes = kPeriodFrames * 2;   // the capture half of the DSP buffer
@@ -258,6 +259,7 @@ struct Audio {
     // The microphone.
     Mic mic;
     Region micWindow[MicWindows];
+    uint32_t late;                     // frames read later than usual, since iOS was late in this run
     uint32_t micSince;                 // frames captured since the microphone was unmuted
     bool micReady, capturing, micMuted;
     uint32_t micRun, micEpoch, micFails, capRun, capInFlight;
@@ -835,6 +837,18 @@ void fill(int16_t *dst, uint64_t n) {
     q15 = guard_gain(q15, gAudio.guard.cut);
     int64_t start = (int64_t)(gAudio.base + (n - gAudio.first) * kPeriodFrames) - (int64_t)gAudio.lag;
     int16_t *ring = s->speaker_ring;
+    if (n == gAudio.first) gAudio.late = 0;
+    // A stream that joins the running speaker writes too late for half a second, block after block: a dozen gaps. So the first one makes the
+    // reader wait kLateFrames, once. It goes back when nothing has played for a ring's length and nothing waits to be played.
+    if (gAudio.late && gAudio.unwritten >= NATIVE_IOA2_RING_FRAMES) {
+        bool empty = true;
+        for (uint32_t i = 0; i < gAudio.late + frames && empty; ++i) {
+            const uint32_t idx = (uint32_t)((uint64_t)(start - (int64_t)gAudio.late + i) % NATIVE_IOA2_RING_FRAMES) * kChannels;
+            empty = ring[idx] == kReadLeft && ring[idx + 1] == kReadRight;
+        }
+        if (empty) gAudio.late = 0;
+    }
+    start -= gAudio.late;
     // Until its clock is right, 0.12 s after a start, iOS writes further back; then it jumps ahead, a ring's length over what it wrote before. So
     // that first part is taken out of the ring as it comes and played from the side, until the usual place holds sound (every start marks the
     // whole ring as read): no sound loses its beginning.
@@ -883,6 +897,7 @@ void fill(int16_t *dst, uint64_t n) {
         dst[2 * i + 1] = (int16_t)(((int32_t)from[1] * (int32_t)q15) >> 15);
         from[0] = kReadLeft; from[1] = kReadRight;
     }
+    if (gAudio.wrote && !gAudio.early && gAudio.unwritten && !gAudio.late && start > kEarlyUntil) gAudio.late = kLateFrames;
     if (gAudio.wrote && !gAudio.early && start >= 0) {
         int32_t lead = 0;
         for (; lead < (int32_t)(NATIVE_IOA2_RING_FRAMES - kPeriodFrames); ++lead) {

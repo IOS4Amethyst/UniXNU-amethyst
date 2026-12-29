@@ -108,7 +108,13 @@ int native_aks_keybag_enabled(void) {
     if (cached < 0) cached = aks_switch("amethyst-keybag");
     return cached;
 }
-int native_aks_passcode_reset(void) {return native_aks_keybag_enabled() > 0 && aks_switch("amethyst-keybag-reset");}
+// -1 (not 0) when the switch is unset, so the component's passcode-reset boot argument still answers; the switch only adds to it.
+int native_aks_passcode_reset(void) {
+    if (native_aks_keybag_enabled() <= 0) return -1;
+    static int cached = -1;
+    if (cached < 0) cached = aks_switch("amethyst-keybag-reset");
+    return cached;
+}
 static IOLock *volatile aks_keybag_lock_ptr;       // made at the service's start, before any client
 void native_aks_keybag_lock(void) {if (aks_keybag_lock_ptr) IOLockLock(aks_keybag_lock_ptr);}
 void native_aks_keybag_unlock(void) {if (aks_keybag_lock_ptr) IOLockUnlock(aks_keybag_lock_ptr);}
@@ -127,8 +133,10 @@ void native_aks_keybag_free_scratch(void *ptr, size_t bytes) {
     IOFreeData(ptr, bytes);
 }
 static bool aks_data_ready(void) {
-    return &native_owner_data_device && &native_owner_data_stage && &native_owner_data_status && native_owner_data_stage >= 4 &&
-           native_owner_data_status == 0 && native_owner_data_device != NODEV;
+    if (!&native_owner_data_device || !&native_owner_data_stage || !&native_owner_data_status) return false;
+    const int stage = __atomic_load_n(&native_owner_data_stage, __ATOMIC_ACQUIRE);       // orders the device read after the stage
+    if (stage < 4 || native_owner_data_status != 0) return false;
+    return __atomic_load_n(&native_owner_data_device, __ATOMIC_ACQUIRE) != NODEV;
 }
 struct AksWrite {uint32_t slot; const uint8_t *data; int error; bool done;};
 static IOLock *aks_write_lock;
@@ -422,7 +430,13 @@ static void native_keyevents_probe(void) {
     native_keyevents_static_init();
     native_keyevents_status = OSMetaClass::postModLoad(handle);
     if (native_keyevents_status) return;
-    if (native_aks_keybag_enabled() > 0 && !aks_keybag_lock_ptr && (aks_write_lock = IOLockAlloc())) aks_keybag_lock_ptr = IOLockAlloc();
+    // Both locks independently: the keybag lock comes first (a client can arrive before any slot write), and a failed
+    // write lock must not leave a keybag lock; a failed keybag lock must not leave a write lock that then hangs in the thread.
+    if (native_aks_keybag_enabled() > 0) {
+        if (!aks_keybag_lock_ptr) aks_keybag_lock_ptr = IOLockAlloc();
+        if (aks_keybag_lock_ptr && !aks_write_lock) aks_write_lock = IOLockAlloc();
+        if (!aks_write_lock) { IOLockFree(aks_keybag_lock_ptr); aks_keybag_lock_ptr = nullptr; }
+    }
     um_start();
     sep_node_start();
     native_keyevents_stage = 2;

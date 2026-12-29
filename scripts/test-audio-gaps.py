@@ -16,6 +16,7 @@ struct {bool guardOff, tone, wrote, begun, early; int64_t earlyFrom, earlyTo; ui
 int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[35];
 uint32_t native_ioa2_volume_q15(uint32_t) {return 32768;} uint32_t guard_gain(uint32_t q, uint32_t) {return q;} void limiter_run(int *, int16_t *, uint32_t) {}
 uint64_t nowMs() {return 1234;}
+void soften(int16_t *, const uint8_t *, uint32_t, bool) {}
 @FILL@
 #define CHECK(c) do {if (!(c)) {printf("FAIL %d: %s\n", __LINE__, #c); return 1;}} while (0)
 static int16_t ring[8192 * 2]; static int16_t val(uint64_t t) {return (int16_t)(1 + t % 30000);}
@@ -49,3 +50,47 @@ with tempfile.TemporaryDirectory() as d:
     d = Path(d); (d / 'm.cpp').write_text(MAIN.replace('@MARKS@', marks).replace('@FILL@', text[start:end]))
     subprocess.run(['g++', '-std=c++17', '-Wall', '-fsanitize=address,undefined', str(d / 'm.cpp'), '-o', str(d / 't')], check=True)
     subprocess.run([str(d / 't')], check=True)
+
+# The real soften(): no step larger than the sound's own at a gap, whatever the gap's place and length; untouched sound elsewhere.
+a = text.index('struct Soften {'); soft = text[a:text.index('\n}\n', a) + 3]
+fade = next(l for l in text.split('\n') if l.startswith('constexpr uint32_t kFadeFrames'))
+SOFT = r"""
+#include <cmath>
+#include <initializer_list>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+constexpr uint32_t kPeriodFrames = 480, kChannels = 2;
+@FADE@
+@SOFT@
+int main() {
+    int worst = 0, cut = 0, runs = 0;
+    for (uint32_t at = 960; at < 1920; at += 7) for (uint32_t len : {1u, 2u, 40u, 95u, 96u, 97u, 300u, 480u, 1500u, 3000u}) {
+        gSoft = {{}, {}, 0, kFadeFrames, true}; ++runs;
+        int before = 0; int raw = 0;
+        for (uint32_t n = 0; n < 12; ++n) {
+            int16_t dst[960]; uint8_t silent[480]; int16_t want[480];
+            for (uint32_t i = 0; i < 480; ++i) {
+                const uint32_t t = n * 480 + i; silent[i] = t >= at && t < at + len;
+                want[i] = silent[i] ? 0 : (int16_t)std::lround(30000 * std::cos(t * 0.02));   // starts at its highest: the edge must stay
+                dst[2 * i] = want[i]; dst[2 * i + 1] = (int16_t)-want[i];
+            }
+            soften(dst, silent, 480, n == 0);
+            for (uint32_t i = 0; i < 480; ++i) {
+                const uint32_t t = n * 480 + i;
+                if (abs(dst[2 * i] + dst[2 * i + 1]) > 1) {printf("FAIL channels\n"); return 1;}
+                if (t < at || t >= at + len + kFadeFrames) {if (dst[2 * i] != want[i]) {printf("FAIL changed at %u (gap %u+%u)\n", t, at, len); return 1;}}
+                else if (t >= at + kFadeFrames && t < at + len && dst[2 * i]) {printf("FAIL not silent\n"); return 1;}
+                if (t) {if (abs(dst[2 * i] - before) > worst) worst = abs(dst[2 * i] - before); if (abs(want[i] - raw) > cut) cut = abs(want[i] - raw);}
+                before = dst[2 * i]; raw = want[i];
+            }
+        }
+    }
+    if (worst > 1300) {printf("FAIL step %d\n", worst); return 1;}
+    printf("soften: PASS (%d gaps, largest step %d of 30000, was %d)\n", runs, worst, cut); return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d); (d / 's.cpp').write_text(SOFT.replace('@FADE@', fade).replace('@SOFT@', soft))
+    subprocess.run(['g++', '-std=c++17', '-Wall', '-fsanitize=address,undefined', str(d / 's.cpp'), '-o', str(d / 's')], check=True)
+    subprocess.run([str(d / 's')], check=True)

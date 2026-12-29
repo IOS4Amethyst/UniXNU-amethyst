@@ -139,6 +139,8 @@ constexpr int64_t kJumpTo = NATIVE_IOA2_QUICK_PAST + 2 * NATIVE_IOA2_QUICK_STEP 
 constexpr int64_t kEarlyBase = NATIVE_IOA2_QUICK_PAST * 4 / 5;   // iOS's first position: its clock starts 20 per cent slow
 constexpr int64_t kEarlyUntil = NATIVE_IOA2_QUICK_PAST + 1920 + 7200;   // read 150 ms after the start: later sound a ring ahead could be taken for old
 int16_t gEarly[(kJumpTo - kEarlyBase) * kChannels];
+constexpr uint32_t kMicSilent = 1920, kMicFade = 2880;          // frames after the microphone is unmuted
+constexpr uint32_t kFadeFrames = 96;                            // 2 ms
 constexpr uint32_t kEarlyFrames = 5060;                          // how much further back iOS's first 0.12 s lie (scripts/test-audio-start.py)
 constexpr uint32_t kCapOffset = 32 * 1024, kCapSlots = 8, kCapBytes = kPeriodFrames * 2;   // the capture half of the DSP buffer
 static_assert(kSlots * kPeriodMax <= kCapOffset && kCapOffset + kCapSlots * kCapBytes <= kBufferBytes, "DSP buffer layout");
@@ -256,6 +258,7 @@ struct Audio {
     // The microphone.
     Mic mic;
     Region micWindow[MicWindows];
+    uint32_t micSince;                 // frames captured since the microphone was unmuted
     bool micReady, capturing, micMuted;
     uint32_t micRun, micEpoch, micFails, capRun, capInFlight;
     uint64_t capNext, capDone, capFirst, unmuteAt, micRetryAt, capLast;
@@ -769,11 +772,41 @@ bool openGraphs() {
 }
 
 // ---- serving the Speaker endpoint ----
+// Sound that breaks off or comes back in the middle of a wave is a pop. iOS leaves gaps when a second stream joins the running speaker (its clock
+// for that stream starts with the wrong rate again). So at a gap the last frame dies away over kFadeFrames, and what follows it comes in over
+// the same time. silent marks the frames iOS did not write; fresh is a run's first period, whose first sound keeps its edge.
+struct Soften {int32_t hold[kChannels]; int32_t last[kChannels]; uint32_t tail, in; bool was;} gSoft = {{}, {}, 0, kFadeFrames, true};
+void soften(int16_t *dst, const uint8_t *silent, uint32_t frames, bool fresh) {
+    if (fresh) gSoft.in = kFadeFrames;
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (silent[i] && !gSoft.was) {
+            for (uint32_t c = 0; c < kChannels; ++c) gSoft.hold[c] = gSoft.last[c];
+            gSoft.tail = kFadeFrames; gSoft.in = 0;
+        }
+        gSoft.was = silent[i];
+        if (gSoft.tail) --gSoft.tail;
+        else if (silent[i] || gSoft.in == kFadeFrames) {   // nothing to do: the usual case
+            for (uint32_t c = 0; c < kChannels; ++c) gSoft.last[c] = dst[2 * i + c];
+            continue;
+        }
+        if (!silent[i] && gSoft.in < kFadeFrames) ++gSoft.in;
+        for (uint32_t c = 0; c < kChannels; ++c) {
+            int32_t v = gSoft.hold[c] * (int32_t)gSoft.tail / (int32_t)kFadeFrames;
+            if (!silent[i]) v += dst[2 * i + c] * (int32_t)gSoft.in / (int32_t)kFadeFrames;
+            v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+            gSoft.last[c] = v;
+            dst[2 * i + c] = (int16_t)v;
+        }
+    }
+}
+
 // Period n of this run carries the endpoint's frames base + (n - first) * 480 - lag on: the endpoint's time is the DSP's returned periods
 // (native_ioa2_on_output_dma), and iOS writes its ring a little ahead of that time, so the reader stays lag frames behind it. Frames before
 // the run's start are silence. The volume control and amethyst-audio-atten scale the samples.
 void fill(int16_t *dst, uint64_t n) {
     const uint32_t frames = kPeriodFrames;
+    uint8_t silent[kPeriodFrames];
+    memset(silent, 1, sizeof silent);
     if (gAudio.guardOff) {
         memset(dst, 0, frames * kChannels * 2);
         amethyst_audio_ioa2[4] = amethyst_audio_ioa2[4] + 1;
@@ -788,6 +821,7 @@ void fill(int16_t *dst, uint64_t n) {
     NativeIOA2SharedState *s = gAudio.ioa2;
     if (!s || !gAudio.begun || !__atomic_load_n(&s->speaker_running, __ATOMIC_ACQUIRE) || !s->speaker_ring) {
         memset(dst, 0, frames * kChannels * 2);
+        soften(dst, silent, frames, false);   // iOS stopped in the middle of a sound
         amethyst_audio_ioa2[4] = amethyst_audio_ioa2[4] + 1;
         return;
     }
@@ -844,6 +878,7 @@ void fill(int16_t *dst, uint64_t n) {
             const int32_t v = from[c] < 0 ? -(int32_t)from[c] : from[c];
             if (v > peak) peak = v;
         }
+        silent[i] = 0;
         dst[2 * i] = (int16_t)(((int32_t)from[0] * (int32_t)q15) >> 15);
         dst[2 * i + 1] = (int16_t)(((int32_t)from[1] * (int32_t)q15) >> 15);
         from[0] = kReadLeft; from[1] = kReadRight;
@@ -857,6 +892,7 @@ void fill(int16_t *dst, uint64_t n) {
         amethyst_audio_gaps[4] = lead;
         if (!amethyst_audio_gaps[3] || lead < amethyst_audio_gaps[3]) amethyst_audio_gaps[3] = lead ? lead : -1;
     }
+    soften(dst, silent, frames, n == gAudio.first);
     if (gAudio.mode & 16) limiter_run(&gAudio.limiter, dst, frames);
     amethyst_audio_ioa2[3] = amethyst_audio_ioa2[3] + 1;
     amethyst_audio_ioa2[8] = peak;
@@ -1111,6 +1147,7 @@ void startInput() {
         !micGraph(AR_OP_GRAPH_START, AR_SG_MIC) || !micGraph(AR_OP_GRAPH_START, AR_SG_CAPTURE)) {stopInput(-10); return;}
     gAudio.micEpoch = __atomic_load_n(&gAudio.ioa2->input_epoch, __ATOMIC_ACQUIRE);
     gAudio.capturing = gAudio.micMuted = true;
+    gAudio.micSince = 0;
     gAudio.capLast = nowMs();
     gAudio.unmuteAt = gAudio.capLast + 300;   // the analog path settles (stock's unmute delay for analog microphones)
     native_mic_capture[0] = 2;
@@ -1132,8 +1169,15 @@ void captured(const ArAnswer &a) {
         const uint32_t bytes = a.status ? 0 : a.data_bytes < kCapBytes - offset ? a.data_bytes : kCapBytes - offset;
         const int16_t *src = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kCapOffset + slot * kCapBytes + offset);
         const uint64_t at = (gAudio.capDone - gAudio.capFirst) * kPeriodFrames;
+        // Unmuting steps the level: a pop at the start of a recording. So the first 40 ms after it are silent and the next 60 ms come in slowly.
         for (uint32_t i = 0; i < kPeriodFrames; ++i) {   // a short buffer ends in silence, so the time stays right
-            const int32_t v = i < bytes / 2 ? src[i] : 0, level = v < 0 ? -v : v;
+            int32_t v = i < bytes / 2 ? src[i] : 0;
+            if (gAudio.micMuted) v = 0;
+            else if (gAudio.micSince < kMicSilent + kMicFade) {
+                v = gAudio.micSince < kMicSilent ? 0 : v * (int32_t)(gAudio.micSince - kMicSilent) / (int32_t)kMicFade;
+                ++gAudio.micSince;
+            }
+            const int32_t level = v < 0 ? -v : v;
             s->mic_ring[(at + i) % NATIVE_IOA2_RING_FRAMES] = (int16_t)v;
             if (level > native_mic_capture[5]) native_mic_capture[5] = level;
             if (level) amethyst_mic_runs[gAudio.micRun][3] = amethyst_mic_runs[gAudio.micRun][3] + 1;

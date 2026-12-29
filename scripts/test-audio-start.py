@@ -25,6 +25,7 @@ using NativeIOA2SharedStateT = Shared;
 #define NativeIOA2SharedState NativeIOA2SharedStateT
 struct {bool guardOff, tone, wrote, begun, early; int64_t earlyFrom, earlyTo; uint32_t toneAtten, toneAt, atten, mode, lag, unwritten, epoch, inFlight; uint64_t first, base, next, done; Shared *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
 int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[35]; uint64_t gNow;   // ticks, 19.2 MHz
+void soften(int16_t *, const uint8_t *, uint32_t, bool) {}   // the fades: test-audio-gaps.py
 uint32_t guard_gain(uint32_t q, uint32_t) {return q;} void limiter_run(int *, int16_t *, uint32_t) {}
 uint32_t unity(uint32_t) {return 32768;}
 #define native_ioa2_volume_q15 unity

@@ -502,6 +502,7 @@ extern uint32_t sheng_prof_cpu[8] __attribute__((weak_import));
 extern uint32_t sheng_prof_idle __attribute__((weak_import));
 extern int amethyst_aes_state __attribute__((weak_import));
 extern volatile uint32_t native_aes_completed __attribute__((weak_import)), native_aes_refused_queries __attribute__((weak_import));
+extern int amethyst_display_audit_row(unsigned index, char *row, size_t size) __attribute__((weak_import));
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import)), amethyst_screen_offs __attribute__((weak_import));
 extern volatile uint64_t amethyst_screen_off_total __attribute__((weak_import)), amethyst_screen_off_since __attribute__((weak_import));
 extern unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
@@ -1002,6 +1003,9 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, "[screen] off=%u n=%u ms=%llu", native_legacy_panel_off, amethyst_screen_offs, (unsigned long long)(ns / 1000000));
     at = put(out, at, cap, row, sizeof row);
   }
+  // [display]: which display hardware runs with the screen on and off (AmethystPanel.cpp; AmethystDisplayAudit.h has the clock order), and [display off] what was stopped.
+  if (&amethyst_display_audit_row)
+    for (unsigned i = 0; i < 5; ++i) {char row[260]; if (amethyst_display_audit_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
   // [cpu wake], [cpu psci], and with diag=1 [cpuN] and [cpuN timer]: what wakes the cores (ArmCpu.cpp, armcpu_stats_row).
   if (&armcpu_stats_row)
     for (unsigned i = 0; i < 18; ++i) {char row[420]; if (!armcpu_stats_row(i, row, sizeof row)) break; at = put(out, at, cap, row, sizeof row);}

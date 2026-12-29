@@ -19,6 +19,8 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IODeviceTreeSupport.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
 #include <kern/thread.h>
@@ -26,6 +28,7 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <libkern/OSReturn.h>
+#include "AmethystDisplayAudit.h"
 extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __attribute__((weak_import));
 
 // [0] stage (1 mapped, 2 test done, 3 service started, 4 service published, negative: the step that failed), [1] HW_VERSION, [2] DSI_CTRL,
@@ -36,7 +39,15 @@ extern "C" {volatile int32_t native_panel_stats[16];}
 // The kernel's screen-off flag (native-armcpu-platform-hooks.patch): ArmCpu's idle power-down reads it. The [screen] row: times the
 // screen went off, whole time off so far, and since when it is off (mach time, 0 while on).
 extern "C" volatile uint32_t native_legacy_panel_off;
+// AmethystDpuScanout.h: stops and starts the picture output.
+extern "C" bool native_board_scan_pause(void) __attribute__((weak_import));
+extern "C" bool native_board_scan_resume(void) __attribute__((weak_import));
 extern "C" {volatile uint32_t amethyst_screen_offs; volatile uint64_t amethyst_screen_off_total, amethyst_screen_off_since;}
+// The display hardware's state (AmethystDisplayAudit.h, the [display] rows): 0 screen on, 1 off for 10 s, 2 off for 60 s, 3 on again for
+// 5 s; frames per second measured over a second at each.
+static struct amethyst_audit gAudits[4];
+static uint32_t gAuditFps[4];
+static int32_t gAuditState;     // 1 running, 2 done, negative: failed
 
 namespace {
 constexpr uint64_t kDsi0 = 0x0ae94000, kDsiBytes = 0x1000;
@@ -61,6 +72,65 @@ void snapshot() {
     native_panel_stats[5] = (int32_t)rd(kIntCtrl);
     native_panel_stats[6] = (int32_t)rd(kActiveV);
     native_panel_stats[7] = (int32_t)rd(kClkCtrl);
+}
+
+volatile uint32_t *mapRegisters(uint64_t base, uint64_t bytes) {
+    IODeviceMemory *memory = IODeviceMemory::withRange(base, bytes);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;   // kept until the reboot
+    if (memory) memory->release();
+    return map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+}
+volatile uint32_t *gClocks;     // DISP_CC
+
+// The display hardware while the panel sleeps: /chosen u32 "amethyst-display-off" 0 (or missing) keeps it running, 1 stops the picture
+// output and the DSI host, 2 also stops the display's clocks. Under gLock. gRest: [0] level, [1] stops, [2] starts, [3] output did not stop,
+// [4] a clock did not stop, [5] clocks that did not start, [6] starts that needed a second DSI reset, [7] starts without a picture,
+// [8] last start (us), [9] clocks stopped last.
+volatile uint32_t gRest[10];
+uint32_t gSavedCtrl;
+bool gPaused;
+constexpr uint32_t kReset = 0x118;
+
+uint32_t clockRead(void *, uint32_t offset) {return gClocks[offset / 4];}
+void clockWrite(void *, uint32_t offset, uint32_t value) {gClocks[offset / 4] = value; __asm__ volatile("dsb sy" ::: "memory");}
+void clockWait(void *, uint32_t us) {IODelay(us);}
+const struct amethyst_gate gGate = {nullptr, clockRead, clockWrite, clockWait};
+
+void resetDsi() {
+    wr(kReset, 1);
+    IOSleep(1);
+    wr(kReset, 0);
+}
+void displayRest() {
+    if (!gRest[0] || gPaused || !&native_board_scan_pause || !&native_board_scan_resume) return;
+    if (!native_board_scan_pause()) {gRest[3] = gRest[3] + 1; return;}
+    gPaused = true;
+    gRest[1] = gRest[1] + 1;
+    gSavedCtrl = rd(kCtrl);
+    wr(kCtrl, gSavedCtrl & ~7u);     // the host, its video and its command engine
+    resetDsi();
+    gRest[9] = 0;
+    if (gRest[0] < 2 || !gClocks) return;
+    gRest[9] = amethyst_gate_off(&gGate);
+    if (!gRest[9]) gRest[4] = gRest[4] + 1;
+}
+void displayWake() {
+    if (!gPaused) return;
+    const uint64_t began = mach_absolute_time();
+    if (gRest[9]) gRest[5] = gRest[5] | amethyst_gate_on(&gGate, gRest[9]);
+    wr(kCtrl, gSavedCtrl);
+    if (!native_board_scan_resume()) {
+        gRest[6] = gRest[6] + 1;
+        wr(kCtrl, gSavedCtrl & ~7u);
+        resetDsi();
+        wr(kCtrl, gSavedCtrl);
+        if (!native_board_scan_resume()) gRest[7] = gRest[7] + 1;
+    }
+    gPaused = false;
+    gRest[2] = gRest[2] + 1;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+    gRest[8] = uint32_t(ns / 1000);
 }
 
 // One packet through the TPG FIFO: words is the header word (data0, data1, data type, flags) and the payload words; bytes is what the
@@ -111,6 +181,22 @@ int dcsShort(uint8_t command) {
 }
 }  // namespace
 
+// The [display0..3] and [display off] rows (BootLog.c).
+extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size) {
+    if (index == 4 && gRest[0])
+        return snprintf(row, size, "[display off] level=%u stops=%u starts=%u stuck=%u/%u failed=%x retries=%u blank=%u us=%u clocks=%x", gRest[0], gRest[1],
+                        gRest[2], gRest[3], gRest[4], gRest[5], gRest[6], gRest[7], gRest[8], gRest[9]);
+    if (index >= 4) return 0;
+    const int32_t state = __atomic_load_n(&gAuditState, __ATOMIC_ACQUIRE);
+    if (state < 0) return index ? 0 : snprintf(row, size, "[display] failed %d", state);
+    const struct amethyst_audit *a = &gAudits[index];
+    const uint32_t taken = __atomic_load_n(&a->taken, __ATOMIC_ACQUIRE);
+    if (!taken) return 0;
+    return snprintf(row, size, "[display%u] ok=%u off=%u s=%u run=%x en=%x gdsc=%x/%x rcg=%x pll=%x fps=%u timing=%x status=%x dsi=%x/%x/%x", index, taken,
+                    a->screen_off, a->seconds, a->running, a->enabled, a->gdsc, a->gdsc2, a->mdp_rcg, a->pll_mode, gAuditFps[index], a->timing,
+                    a->status, a->dsi_ctrl, a->dsi_clk, a->dsi_clkst);
+}
+
 // The panel's brightness, 0..4095 (values 1..7 become the panel's minimum 8): DCS long write (0x39) 51 hi lo, high speed.
 extern "C" int amethyst_panel_level(uint32_t level) {
     if (!gDsi) return -1;
@@ -118,6 +204,7 @@ extern "C" int amethyst_panel_level(uint32_t level) {
     if (level && level < kMinLevel) level = kMinLevel;
     const uint32_t words[2] = {0xc0000000u | (0x39u << 16) | 3u, 0x51u | ((level >> 8) & 0xffu) << 8 | (level & 0xffu) << 16 | 0xffu << 24};
     IOLockLock(gLock);
+    if (gPaused) {IOLockUnlock(gLock); return -1;}     // the DSI host is off; the level comes again after the panel is on
     const int rc = sendPacket(words, 2, false);
     IOLockUnlock(gLock);
     if (!rc) native_panel_stats[11] = (int32_t)level;
@@ -134,6 +221,7 @@ extern "C" int amethyst_panel_power(bool on) {
         __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
         const uint64_t since = __atomic_exchange_n(&amethyst_screen_off_since, 0ull, __ATOMIC_ACQ_REL);
         if (since) __atomic_fetch_add(&amethyst_screen_off_total, mach_absolute_time() - since, __ATOMIC_RELAXED);
+        displayWake();
     }
     int rc = dcsShort(on ? 0x11 : 0x28);
     if (on) IOSleep(120);
@@ -146,6 +234,7 @@ extern "C" int amethyst_panel_power(bool on) {
             __atomic_fetch_add(&amethyst_screen_offs, 1u, __ATOMIC_RELAXED);
         }
         __atomic_store_n(&native_legacy_panel_off, 1u, __ATOMIC_RELEASE);
+        displayRest();
     }
     IOLockUnlock(gLock);
     if (!rc) native_panel_stats[12] = on ? 1 : 0;
@@ -157,6 +246,47 @@ extern "C" void amethyst_backlight_static_init(void) __asm__("__GLOBAL__sub_I_Am
 extern "C" bool amethyst_backlight_start(void);
 
 namespace {
+volatile uint32_t *gAudit[3];
+
+uint32_t auditRead(void *, uint32_t block, uint32_t offset) {return gAudit[block][offset / 4];}
+
+// Reads only, four times per boot, then the thread ends.
+void displayAudit() {
+    gAudit[0] = gClocks;
+    gAudit[1] = mapRegisters(0xae36000, 0x1000);
+    gAudit[2] = gDsi;
+    if (!gAudit[0] || !gAudit[1]) {__atomic_store_n(&gAuditState, -12, __ATOMIC_RELEASE); return;}
+    __atomic_store_n(&gAuditState, 1, __ATOMIC_RELEASE);
+    static const struct {bool off; uint32_t seconds;} when[4] = {{false, 5}, {true, 10}, {true, 60}, {false, 5}};
+    uint32_t same = 0;
+    bool last = false;
+    for (unsigned slot = 0; slot < 4;) {
+        IOSleep(1000);
+        const bool off = __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
+        same = off == last ? same + 1 : 0;
+        last = off;
+        if (off != when[slot].off || same < when[slot].seconds) continue;
+        struct amethyst_audit a = {};
+        amethyst_audit_take(&a, auditRead, nullptr);
+        if (a.taken == 2) {
+            const uint64_t began = mach_absolute_time();
+            IOSleep(1000);
+            const uint32_t frames = auditRead(nullptr, 1, AMETHYST_AUDIT_FRAMES) - a.frames;
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+            gAuditFps[slot] = ns ? uint32_t(uint64_t(frames) * 1000000000ull / ns) : 0;
+        }
+        a.screen_off = off;
+        a.seconds = same;
+        const uint32_t taken = a.taken;
+        a.taken = 0;
+        gAudits[slot] = a;
+        __atomic_store_n(&gAudits[slot].taken, taken, __ATOMIC_RELEASE);
+        ++slot;
+    }
+    __atomic_store_n(&gAuditState, 2, __ATOMIC_RELEASE);
+}
+
 unsigned gMode;
 uint32_t gLevel = 2048;
 
@@ -183,6 +313,7 @@ void panelThread(void *, wait_result_t) {
         if (status) {fail(5, status == kOSKextReturnNoMemory ? -12 : status); return;}
         if (!amethyst_backlight_start()) {fail(6, -19); return;}
         native_panel_stats[0] = 3;
+        displayAudit();
     }
 }
 }  // namespace
@@ -199,6 +330,14 @@ extern "C" void amethyst_panel_probe(void) {
     gDsi = gMap ? reinterpret_cast<volatile uint32_t *>(gMap->getVirtualAddress()) : nullptr;
     if (!gLock || !gDsi) {gDsi = nullptr; fail(1, -12); return;}
     snapshot();
+    gClocks = mapRegisters(0xaf00000, 0x12000);
+    if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+        OSData *data = OSDynamicCast(OSData, chosen->getProperty("amethyst-display-off"));
+        uint32_t level = 0;
+        if (data && data->getLength() == sizeof level) memcpy(&level, data->getBytesNoCopy(), sizeof level);
+        chosen->release();
+        gRest[0] = level <= 2 ? level : 0;
+    }
     native_panel_stats[12] = 1;
     native_panel_stats[0] = 1;
     if (mode == 1) return;

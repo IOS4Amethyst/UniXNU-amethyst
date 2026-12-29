@@ -17,6 +17,7 @@ struct Fake {
     uint32_t writes = 0, smmuWrites = 0, screen = uint32_t(kBoot), screenStride = kBootStride, cleaned = 0;
     uint64_t shownPa = kBoot;
     bool latches = true, bankIgnores = false, tlbStuck = false, rejectWalk = false, dsiBusy = false;
+    bool running = true, neverStops = false, neverStarts = false; uint32_t frames = 0;   // the timing engine; it stops and starts at a frame's end
     uint32_t cb = 0;
     Fake() {
         m[kMdp] = 0xa0020000; m[kIntf] = 1;
@@ -56,6 +57,11 @@ struct Fake {
         now += us;
         while (nextVsync <= now) {
             nextVsync += kFrameUs;
+            const bool wanted = m[kIntf] & 1;
+            if (running && !wanted && !neverStops) running = false;
+            else if (!running && wanted && !neverStarts) running = true;
+            if (!running) continue;
+            ++frames;
             m[kIrqStatus] |= kIrqVsync;
             uint32_t &flush = m[kCtl + kCtlFlush];
             if (latches && flush & 1) {screen = m[kPipes[0].base + kSrc0]; screenStride = m[kPipes[0].base + kStride0]; flush &= ~1u;}
@@ -64,6 +70,8 @@ struct Fake {
     }
     uint32_t rd(uint32_t a) {
         if (a == kMdssIrqStatus) return ((m[kIrqStatus] & m[kIrqEnable]) ? 1 : 0) | (dsiBusy ? 16 : 0);
+        if (a == kIntf + kIntfStatus) return running;
+        if (a == kIntf + kFrameCount) return frames;
         return m[a];
     }
     void wr(uint32_t a, uint32_t v) {++writes; if (a == kIrqClear) m[kIrqStatus] &= ~v; else if (a == kCtl + kCtlFlush) m[a] |= v; else m[a] = v;}
@@ -162,6 +170,23 @@ int main() {
         Bench b; b.look(); b.on();
         b.c.flip(kWindow + kSlotBytes, 5120); CHECK(!b.c.settle()); CHECK(b.c.poll() < 0 && b.c.farLo == kWindow + kSlotBytes);
         b.c.flipBoot(); b.f.advance(2 * kFrameUs); b.c.dropFault(); CHECK(b.c.settle()); CHECK(b.f.shownPa == kBoot);
+    }
+    {   // The screen goes off: the output stops, flips are remembered, the last one is on screen after the start.
+        Bench b; b.look(); b.on();
+        std::vector<uint64_t> one(3400), two(3400);
+        for (size_t i = 0; i < one.size(); ++i) {one[i] = 0x900000000ull + i * 4096; two[i] = 0xa00000000ull + i * 4096;}
+        const uint32_t a = b.c.map(0, one.data(), 3400), d = b.c.map(1, two.data(), 3400);
+        b.c.flip(a, 5120); CHECK(b.c.settle());
+        b.c.hold(); CHECK(b.c.stopTiming()); CHECK(!b.f.running);
+        const uint32_t frames = b.f.frames, writes = b.f.writes;
+        b.c.flip(d, 5120); b.c.flip(a, 5120); b.c.flip(d, 5120); CHECK(b.c.settle()); CHECK(b.f.writes == writes);   // no register is touched
+        b.f.advance(100 * kFrameUs); CHECK(b.f.frames == frames && b.f.shownPa == one[0]);
+        b.c.release(); CHECK(b.c.startTiming()); CHECK(b.f.running && b.c.settle() && b.f.shownPa == two[0] && !b.c.waiting);
+        b.c.hold(); CHECK(b.c.stopTiming()); b.c.release(); CHECK(b.c.startTiming() && b.f.shownPa == two[0]);         // nothing new meanwhile
+        b.f.neverStops = true; b.c.hold(); CHECK(!b.c.stopTiming()); b.c.release(); CHECK(b.f.m[kIntf] == 1);          // refused: still on
+        b.c.flip(a, 5120); CHECK(b.c.settle() && b.f.shownPa == one[0]); b.f.neverStops = false;
+        b.c.hold(); CHECK(b.c.stopTiming()); b.f.neverStarts = true; b.c.release(); CHECK(!b.c.startTiming());
+        b.f.neverStarts = false; CHECK(b.c.startTiming());                                                            // the second try
     }
     {   // Vsync: counted, cleared, masked when not wanted; a line held by someone else is refused, a storm ends.
         Bench b; b.f.m[kIrqEnable] = 0xff; b.f.advance(kFrameUs); CHECK(b.c.quietLine() == Fine); CHECK(b.f.m[kIrqEnable] == 0);

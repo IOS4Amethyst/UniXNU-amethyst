@@ -57,6 +57,7 @@ static constinit Core<KernelIo> gCore(gIo);
 static bool gKnown, gStarted;   // the plane's set-up was recognised; start() ran
 static volatile uint32_t gOn;
 static uint64_t gWideBytes;
+static IOSimpleLock *gFlipLock;   // a flip against the screen going off or on (native_board_scan_pause)
 static void (*volatile gVsyncTo)(void *);
 static void *volatile gVsyncContext;
 
@@ -149,6 +150,8 @@ static void start(uint64_t bootPa, uint32_t width, uint32_t height, uint32_t boo
         native_board_scan_raw[4 * p + 2] = gIo.rd(base + kStride0); native_board_scan_raw[4 * p + 3] = gIo.rd(base + kFormat);
     }
     if (why != Fine) {refuse(why); return;}
+    gFlipLock = IOSimpleLockAlloc();
+    if (!gFlipLock) {refuse(NoMemory); return;}
     gKnown = true;
     native_board_scan[21] = gIo.rd(kIntf + kUnderrun);
     if (mode & ModeWide) {
@@ -177,8 +180,10 @@ uint32_t native_board_scan_map(unsigned slot, const uint64_t *pages, unsigned co
 bool native_board_scan_flip(unsigned where, uint32_t iova, uint32_t stride) {
     using namespace amethyst_scan;
     if (!gKnown || (where == 1 && !(gOn & ModeWide)) || (where == 2 && !(gOn & ModeFlip))) return false;
+    const IOInterruptState irq = IOSimpleLockLockDisableInterrupt(gFlipLock);
     if (where == 0) {gCore.flipBoot(); native_board_scan[20] = native_board_scan[20] + 1;}
     else {gCore.flip(where == 1 ? uint32_t(kWide) : iova, where == 1 ? kWideStride : stride); native_board_scan[19] = native_board_scan[19] + 1;}
+    IOSimpleLockUnlockEnableInterrupt(gFlipLock, irq);
     return true;
 }
 // 1 on screen, 0 not yet, -1 the display faults on it.
@@ -190,10 +195,36 @@ void native_board_scan_fail(unsigned why) {
     gOn = gOn & ~(ModeWide | ModeFlip);
     refuse(Why(why));
     if (!gKnown) return;
-    gCore.flipBoot(); native_board_scan[20] = native_board_scan[20] + 1;
+    const IOInterruptState irq = IOSimpleLockLockDisableInterrupt(gFlipLock);
+    gCore.flipBoot();
+    IOSimpleLockUnlockEnableInterrupt(gFlipLock, irq);
+    native_board_scan[20] = native_board_scan[20] + 1;
     gCore.dropFault();
     (void)gCore.settle();
     report();
+}
+// AmethystPanel.cpp, the panel asleep: stops the picture output; flips are remembered until resume. False: nothing changed. Not with the
+// display's own vsync interrupt, whose loss would look like a fault.
+bool native_board_scan_pause(void) {
+    using namespace amethyst_scan;
+    if (!gKnown || gOn & ModeVsync || gCore.held) return false;
+    IOInterruptState irq = IOSimpleLockLockDisableInterrupt(gFlipLock);
+    gCore.hold();
+    IOSimpleLockUnlockEnableInterrupt(gFlipLock, irq);
+    if (gCore.stopTiming()) return true;
+    irq = IOSimpleLockLockDisableInterrupt(gFlipLock);
+    gCore.release();
+    IOSimpleLockUnlockEnableInterrupt(gFlipLock, irq);
+    return false;
+}
+// The clocks run and the DSI host is on again: the newest picture, then the output. False: no frame was counted (call again after a DSI reset).
+bool native_board_scan_resume(void) {
+    using namespace amethyst_scan;
+    if (!gKnown) return false;
+    const IOInterruptState irq = IOSimpleLockLockDisableInterrupt(gFlipLock);
+    if (gCore.held) gCore.release();
+    IOSimpleLockUnlockEnableInterrupt(gFlipLock, irq);
+    return gCore.startTiming();
 }
 bool native_board_scan_wide(uint64_t *address, uint32_t *stride, uint64_t *bytes) {
     using namespace amethyst_scan;

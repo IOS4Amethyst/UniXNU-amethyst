@@ -13,7 +13,8 @@ namespace amethyst_scan {
 // Offsets from the MDSS base 0xae00000; the MDP block starts at +0x1000.
 constexpr uint32_t kMdp = 0x1000, kMdssIrqStatus = 0x10;
 constexpr uint32_t kIrqEnable = kMdp + 0x10, kIrqStatus = kMdp + 0x14, kIrqClear = kMdp + 0x18, kIrqVsync = 1u << 27;   // interface 1 vsync
-constexpr uint32_t kIntf = kMdp + 0x35000, kTimingEnable = 0x000, kLineCount = 0xb0, kUnderrun = 0x268;
+constexpr uint32_t kIntf = kMdp + 0x35000, kTimingEnable = 0x000, kFrameCount = 0xac, kLineCount = 0xb0,
+                   kUnderrun = 0x268, kIntfStatus = 0x26c;
 constexpr uint32_t kCtl = kMdp + 0x15000, kCtlStride = 0x1000, kCtlFlush = 0x18, kCtlIntf = 0xf4, kCtlFetch = 0xfc;
 struct Pipe {uint32_t base, flush, fetch;};
 constexpr Pipe kPipes[4] = {{kMdp + 0x4000, 1u << 0, 1u << 16}, {kMdp + 0x24000, 1u << 11, 1u << 0},
@@ -76,7 +77,41 @@ public:
         return Fine;
     }
 
+    // While the screen is off (hold), a flip is only remembered: the plane does not fetch and its clocks may be stopped. release writes the
+    // last one. The caller keeps flip, hold and release apart with a lock.
+    volatile bool held = false;
+    bool waiting = false;
+    uint32_t nextIova = 0, nextBytes = 0;
+    void hold() {held = true;}
+    void release() {
+        held = false;
+        if (waiting) {waiting = false; flip(nextIova, nextBytes);}
+    }
+    // The panel's timing engine. False: it did not stop (it is running again) or its frames do not count.
+    bool stopTiming() {
+        io.wr(kIntf + kTimingEnable, 0);
+        io.barrier();
+        for (uint32_t us = 0; us < 35000; us += 500) {
+            if (!(io.rd(kIntf + kIntfStatus) & 1)) return true;
+            io.delay(500);
+        }
+        io.wr(kIntf + kTimingEnable, 1);
+        io.barrier();
+        return false;
+    }
+    bool startTiming() {
+        const uint32_t before = io.rd(kIntf + kFrameCount);
+        io.wr(kIntf + kTimingEnable, 1);
+        io.barrier();
+        for (uint32_t us = 0; us < 40000; us += 500) {
+            if (io.rd(kIntf + kIntfStatus) & 1 && io.rd(kIntf + kFrameCount) != before) return true;
+            io.delay(500);
+        }
+        return false;
+    }
+
     void flip(uint32_t iova, uint32_t rowBytes) {
+        if (held) {nextIova = iova; nextBytes = rowBytes; waiting = true; return;}
         const uint32_t base = kPipes[pipe].base;
         io.wr(base + kSrc0, iova);
         io.wr(base + kStride0, (stride & 0xffff0000u) | (rowBytes & 0xffff));   // the upper half is plane 1's
@@ -87,6 +122,7 @@ public:
     void flipBoot() {flip(addr, stride & 0xffff);}
     // 1 the controller took the flip, 0 not yet, -1 the display's fetches fault.
     int poll() {
+        if (held) return 1;
         if (faulted()) return -1;
         return io.rd(ctlBase() + kCtlFlush) & kPipes[pipe].flush ? 0 : 1;
     }

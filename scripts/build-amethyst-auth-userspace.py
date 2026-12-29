@@ -7,7 +7,7 @@ this board's conventions and the /chosen switches in the D94 OS profile's patche
   owner-compat-inject.patch        amethyst-ios-auth-compat=1  -> Apple ID / iCloud / APNs daemons
                                    amethyst-ios-store-compat=1 -> App Store / installd / passd daemons
                                    each gets DYLD_INSERT_LIBRARIES=/usr/lib/libunixnu_apple_auth_store.dylib
-                                   and __mac_syscall('AMFI', 90) 0xbf only for the rule's own csid
+                                   and __mac_syscall('AMFI', 90) kAmfiDyldInsertFlags (0xbf) only for the rule's own csid
   ios-auth-compat-addon-mount.patch  mounts (per-file checked, union, read-only, still needs
                                    gpu-addon=1) the add-on's lib/ over /usr/lib and bin/ over /usr/libexec
 

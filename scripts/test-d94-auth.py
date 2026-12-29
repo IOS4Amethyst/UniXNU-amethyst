@@ -86,6 +86,15 @@ for csid in ('"com.apple.akd"', '"com.apple.accountsd"', '"com.apple.identityser
     assert csid in owner_text, csid
 # Both iOS switches are explicit zero defaults (uint32_t u = 0 -> enabled = (u != 0)).
 assert owner_text.count('enabled = (u != 0) ? 1 : 0;') >= 4
+# The AMFI call 90 grant is a named constant with a shape check (out_ptr non-null and u64-aligned); no bare 0xbfULL.
+assert 'kAmfiDyldInsertFlags = 0xbfULL' in owner_text
+assert 'flags |= 0xbfULL' not in owner_text
+assert 'flags |= kAmfiDyldInsertFlags' in owner_text
+assert '(req.out_ptr & (sizeof(uint64_t) - 1)) == 0' in owner_text
+# The DYLD_INSERT_LIBRARIES merge sizes its buffer from the actual existing entries (colon per entry), not the old fixed +2.
+assert 'sizeof(prefix) + lib_len + 1' in owner_text
+assert 'sizeof(prefix) + lib_len + 2' not in owner_text
+assert 'capacity += vlen + (vlen ? 1 : 0);' in owner_text
 
 # 5. ios-auth-compat-addon-mount.patch: the whole block is gated on the same /chosen property and
 #    each target file is checked before its union mount (no adrenoprobed exposure on default).

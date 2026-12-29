@@ -2,7 +2,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 2467b24..adb7842 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -6897,6 +6897,247 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6897,6 +6897,256 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -202,8 +202,17 @@ index 2467b24..adb7842 100644
 +					cur += slen + 1;
 +				}
 +				if (!already_present) {
-+					const size_t capacity = (size_t)(imgp->ip_strendp - imgp->ip_endargv) +
-+					    sizeof(prefix) + lib_len + 2;
++					// prefix + each existing value (with a colon between entries) + our lib: exactly.
++					// The old +sizeof(prefix)+lib_len+2 left out the colons when more than one entry existed.
++					size_t capacity = sizeof(prefix) + lib_len + 1;
++					for (const char *cur = imgp->ip_endargv; cur < imgp->ip_strendp;) {
++						const size_t slen = strlen(cur);
++						if (strncmp(cur, prefix, key_len) == 0) {
++							const size_t vlen = slen - key_len;
++							capacity += vlen + (vlen ? 1 : 0);       // its bytes + the separating colon
++						}
++						cur += slen + 1;
++					}
 +					char *value = kalloc_data(capacity, Z_WAITOK);
 +					if (value == NULL) {
 +						error = ENOMEM;
@@ -264,7 +273,7 @@ index 9f90247..2a83185 100644
  
  /*
   * define MB_DEBUG to display run-time debugging information
-@@ -1614,6 +1617,164 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
+@@ -1614,6 +1617,169 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
  	}
  
  done:
@@ -412,16 +421,21 @@ index 9f90247..2a83185 100644
 +			}
 +#endif /* XNU_TARGET_OS_OSX */
 +			if (allow) {
-+				struct {
-+					uint64_t in_flags;
-+					user_addr_t out_ptr;
-+				} req = {0};
-+				uint64_t flags = 0;
++				// AMFI call 90 takes {uint64_t in_flags; user_addr_t out_ptr}; out_ptr points at the caller's one u64 policy-flags
++				// word. The flag is OR'd into that word only when the request has that shape (a non-null, 8-byte-aligned out_ptr
++				// whose current value can be read), so a different arg layout leaves the caller's own buffer untouched.
++				// kAmfiDyldInsertFlags are the dyld insertion policy bits AppleAuthStore sets for its own injected dylib: the
++				// exec rule above inserts it, and AMFI refuses a platform binary with an inserted image without these bits.
++				const uint64_t kAmfiDyldInsertFlags = 0xbfULL;
++				struct { uint64_t in_flags; user_addr_t out_ptr; } req = {0};
 +				if (copyin(uap->arg, &req, sizeof(req)) == 0 &&
 +				    req.out_ptr != USER_ADDR_NULL &&
-+				    copyin(req.out_ptr, &flags, sizeof(flags)) == 0) {
-+					flags |= 0xbfULL;
-+					(void)copyout(&flags, req.out_ptr, sizeof(flags));
++				    (req.out_ptr & (sizeof(uint64_t) - 1)) == 0) {
++					uint64_t flags = 0;
++					if (copyin(req.out_ptr, &flags, sizeof(flags)) == 0) {
++						flags |= kAmfiDyldInsertFlags;
++						(void)copyout(&flags, req.out_ptr, sizeof(flags));
++					}
 +				}
 +			}
 +		}

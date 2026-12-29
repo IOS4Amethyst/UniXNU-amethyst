@@ -18,6 +18,7 @@
 
 extern "C" {
 #include "GeniSpi.h"
+#include "../AmethystRest.h"
 #include "GoodixBerlinSpi.h"
 #include "GoodixBerlinEvent.h"
 #include "GoodixBerlinIcInfo.h"
@@ -25,6 +26,8 @@ extern "C" {
 #include "GoodixBerlinDiff.h"
 #include "GoodixContacts.h"
 int amethyst_goodix_read(struct geni_spi *spi,uint32_t address,uint8_t *out,
+    size_t bytes,uint8_t *tx,uint8_t *rx,size_t capacity);
+int amethyst_goodix_write(struct geni_spi *spi,uint32_t address,const uint8_t *data,
     size_t bytes,uint8_t *tx,uint8_t *rx,size_t capacity);
 void amethyst_touch_row_set(unsigned index,const char *format,...);
 int amethyst_touch_events_start(struct geni_spi *spi,unsigned mode,const struct GoodixBerlinIcInfo *info);
@@ -286,6 +289,52 @@ void wireSleep(void *,unsigned us) {
     assert_wait_timeout_with_leeway(&sleepEvent,THREAD_UNINT,TIMEOUT_URGENCY_SYS_CRITICAL,us,0,NSEC_PER_USEC);
     thread_block(THREAD_CONTINUE_NULL);
 }
+// /chosen amethyst-touch-sleep=1: once the screen has been off for two seconds the controller stays in reset. It scans at full rate
+// otherwise, screen or not (15 to 25 mA on the K90 port, which uses the vendor's sleep command; that one needs a reset to end too).
+// Waking is the start sequence of AmethystTouchGoodixStage.cpp: reset up, 4 ms, the boot option, 100 ms for the firmware. It begins with
+// the panel's own 130 ms of waking up.
+extern "C" bool amethyst_chosen_u32(const char *name,uint32_t *value);
+namespace {
+volatile uint32_t *resetIo;
+unsigned touchSleep;
+}
+// [0] switch, [1] sleeps, [2] wakes, [3] starts repeated, [4] gave up, [5] how long the newest wake took (ms). The [rest] row, AmethystPanel.cpp.
+extern "C" {volatile uint32_t amethyst_touch_rest[6];}
+namespace {
+void restCount(unsigned at) {amethyst_touch_rest[at]=amethyst_touch_rest[at]+1;}
+void resetLine(bool up) {*resetIo=up?2:0;__asm__ volatile("dsb sy" ::: "memory");}
+// The first frame after the start: up to a quarter second. Its contents are left alone.
+bool frameComes() {
+    for(unsigned i=0;i<250;++i) {
+        if(!irqLevel() && !amethyst_goodix_read(engine,frameBlock,frame,1,ftx,frx,sizeof ftx) && (frame[0]&0x80)){frameClear();return true;}
+        IOSleep(1);
+    }
+    return false;
+}
+void touchWake() {
+    const uint64_t began=nowMs();
+    for(unsigned round=0;;++round) {
+        if(round){resetLine(false);IOSleep(20);}
+        resetLine(true);
+        IOSleep(AmethystResetSettleMs);
+        uint8_t confirm[GoodixBerlinConfirmBytes],echo[GoodixBerlinConfirmBytes];
+        memset(confirm,GoodixBerlinConfirmValue,sizeof confirm);
+        bool confirmed=false;
+        for(unsigned i=0;i<3 && !confirmed;++i) {
+            if(i)IOSleep(5);
+            memset(echo,0,sizeof echo);
+            if(amethyst_goodix_write(engine,GoodixBerlinBootOptionAddress,confirm,sizeof confirm,ftx,frx,sizeof ftx) ||
+               amethyst_goodix_read(engine,GoodixBerlinBootOptionAddress,echo,sizeof echo,ftx,frx,sizeof ftx))break;
+            confirmed=!memcmp(confirm,echo,sizeof echo);
+        }
+        IOSleep(AmethystFirmwareBootMs);
+        if(frameComes())break;
+        if(round==4){restCount(4);break;}   // the next lock and unlock tries again
+        restCount(3);
+    }
+    amethyst_touch_rest[5]=(uint32_t)(nowMs()-began);restCount(2);
+}
+}
 void frameWorker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"amethyst-touch");
     unsigned spin=0;
@@ -293,7 +342,19 @@ void frameWorker(void *,wait_result_t) {
     framePublish();
     uint64_t lastFrameUs=0,touchedUs=0;
     bool awake=false;   // something touched the panel in the last 5 s: every frame counts; otherwise about every second one will do
+    uint64_t offSince=0;
     for(;;) {
+        if(touchSleep) {
+            if(!screenOff())offSince=0;
+            else if(!offSince)offSince=nowMs()|1;
+            else if(nowMs()-offSince>=2000 && !hidDown) {
+                resetLine(false);
+                restCount(1);
+                while(screenOff())amethyst_rest_sleep(60,AMETHYST_REST_THERMAL);
+                touchWake();
+                offSince=0;lastFrameUs=0;touchedUs=nowUs();
+            }
+        }
         ++fstats.polls;
         if(irqLevel()) {
             if(!(fstats.polls&255))framePublish();
@@ -362,7 +423,8 @@ void frameWorker(void *,wait_result_t) {
         const uint64_t ms=nowMs();
         if(ms-lastExportMs>=kExportEvery && sequence!=exported && ((!recordButton && !recordNoise) || recordUntilMs)){lastExportMs=ms;ringExport(ms);framePublish();}
         // Screen off: about 15 frames a second keep the detector's baseline; each frame wakes a core.
-        IOSleep(screenOff()?60:awake?1:4);
+        if(screenOff() && &amethyst_rest_sleep)amethyst_rest_sleep(60,AMETHYST_REST_TOUCH);
+        else IOSleep(screenOff()?60:awake?1:4);
     }
 }
 
@@ -437,6 +499,16 @@ extern "C" int amethyst_touch_events_start(struct geni_spi *spi,unsigned mode,co
         recordButton=recordButton==1;
         PE_parse_boot_argn("amethyst-touch-record-noise",&recordNoise,sizeof recordNoise);
         recordButtonBase=&amethyst_hid_events?amethyst_hid_events[4]:0;
+    }
+    uint32_t sleeps=0;
+    if(mode==2 && &amethyst_rest_sleep && amethyst_chosen_u32("amethyst-touch-sleep",&sleeps) && sleeps==1) {
+        IODeviceMemory *line=IODeviceMemory::withRange(AmethystTlmmBase+AmethystPinReset*AmethystTlmmStride,AmethystTlmmStride);
+        IOMemoryMap *lineMap=line?line->map(kIOMapInhibitCache):nullptr;
+        if(line)line->release();
+        if(lineMap && lineMap->getVirtualAddress()) {   // kept for the life of the boot
+            resetIo=reinterpret_cast<volatile uint32_t *>(uintptr_t(lineMap->getVirtualAddress())+AmethystTlmmIo);
+            amethyst_touch_rest[0]=touchSleep=1;
+        }
     }
     thread_t thread;
     kern_return_t rc=kernel_thread_start(mode==2?frameWorker:worker,nullptr,&thread);

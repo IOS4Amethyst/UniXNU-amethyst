@@ -35,6 +35,7 @@
 #include "AmethystRestReport.h"
 #include "AmethystTouchPower.h"
 #include "QcomRpmh.h"
+#include "../AmethystRest.h"
 extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __attribute__((weak_import));
 
 // [0] stage (1 mapped, 2 test done, 3 service started, 4 service published, negative: the step that failed), [1] HW_VERSION, [2] DSI_CTRL,
@@ -45,6 +46,9 @@ extern "C" {volatile int32_t native_panel_stats[16];}
 // The kernel's screen-off flag (native-armcpu-platform-hooks.patch): ArmCpu's idle power-down reads it. The [screen] row: times the
 // screen went off, whole time off so far, and since when it is off (mach time, 0 while on).
 extern "C" volatile uint32_t native_legacy_panel_off;
+extern "C" volatile uint32_t amethyst_touch_rest[6] __attribute__((weak_import));    // AmethystTouchEvents.cpp
+extern "C" volatile uint32_t amethyst_rest_stats[3] __attribute__((weak_import));    // CpuFreqProbe.cpp
+extern "C" volatile uint32_t native_gpu_off_rest[4] __attribute__((weak_import));    // GpuPowerProbe.cpp
 // AmethystDpuScanout.h: stops and starts the picture output.
 extern "C" bool native_board_scan_pause(void) __attribute__((weak_import));
 extern "C" bool native_board_scan_resume(void) __attribute__((weak_import));
@@ -309,6 +313,13 @@ extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size
         static const struct {uint16_t host, item; const char *name;} parts[] = {{2, 606, "adsp"}, {2, 613, "island"}, {13, 605, "wpss"}};
         int n = snprintf(row, size, "[rest] audio=%d now=%d wakes=%d ms=%d/%d mic=%d failed=%d release=%x wifi=%d/%d/%d", &amethyst_audio_rest ? amethyst_audio_rest[1] : -1,
                          REST_AUDIO(7), REST_AUDIO(2), REST_AUDIO(4), REST_AUDIO(5), REST_AUDIO(3), REST_AUDIO(6), REST_AUDIO(0), REST_WIFI(0), REST_WIFI(1), REST_WIFI(2));
+        if (n > 0 && size_t(n) + 64 < size && &amethyst_rest_stats)
+            n += snprintf(row + n, size - n, " loop=%u/%u/%u", amethyst_rest_stats[0], amethyst_rest_stats[1], amethyst_rest_stats[2]);
+        if (n > 0 && size_t(n) + 64 < size && &native_gpu_off_rest)
+            n += snprintf(row + n, size - n, " gpu=%u/%u/%u/%u", native_gpu_off_rest[0], native_gpu_off_rest[1], native_gpu_off_rest[2], native_gpu_off_rest[3]);
+        if (n > 0 && size_t(n) + 80 < size && &amethyst_touch_rest)
+            n += snprintf(row + n, size - n, " touch=%u/%u/%u/%u/%u/%ums", amethyst_touch_rest[0], amethyst_touch_rest[1], amethyst_touch_rest[2],
+                          amethyst_touch_rest[3], amethyst_touch_rest[4], amethyst_touch_rest[5]);
         const QcomSmem *smem = amethyst_shared_smem ? amethyst_shared_smem() : nullptr;
         for (const auto &p : parts) {
             struct amethyst_subsystem_sleep s;
@@ -351,6 +362,7 @@ extern "C" int amethyst_panel_power(bool on) {
     // On: cleared before the panel wakes, so no core starts a power-down while the first picture is drawn.
     if (on) {
         __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
+        if (&amethyst_rest_wake) amethyst_rest_wake();
         const uint64_t since = __atomic_exchange_n(&amethyst_screen_off_since, 0ull, __ATOMIC_ACQ_REL);
         if (since) __atomic_fetch_add(&amethyst_screen_off_total, mach_absolute_time() - since, __ATOMIC_RELAXED);
         memoryWake();

@@ -48,6 +48,9 @@ void IOSleep(unsigned ms); uint64_t mach_absolute_time();
 inline void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) {*n = a;} inline void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) {*a = n;}
 int PE_parse_boot_argn(const char *, void *, int);
 kern_return_t kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *);
+typedef const void *event_t; enum {THREAD_UNINT, THREAD_AWAKENED};
+#define THREAD_CONTINUE_NULL nullptr
+wait_result_t assert_wait_deadline(event_t, int, uint64_t); wait_result_t thread_block(void *); kern_return_t clear_wait(thread_t, int); void thread_wakeup(event_t);
 inline void thread_deallocate(thread_t) {} inline thread_t current_thread() {return nullptr;} inline void thread_set_thread_name(thread_t, const char *) {}
 '''
 MAIN = r'''
@@ -62,8 +65,9 @@ MAIN = r'''
 #include <unistd.h>
 #include <vector>
 extern "C" {extern volatile uint32_t amethyst_thermal_limits[8]; void sheng_cpufreq_probe(void); unsigned amethyst_thermal_row(unsigned, char *, unsigned);
-uint64_t sheng_cpu_idle_mach(int); extern volatile uint32_t native_gpu_dcvs[15]; volatile uint32_t native_hid_input_events[8]; extern volatile uint32_t native_gpu_thermal[3] __attribute__((weak));}
-void gpuTest(void *, wait_result_t); extern unsigned gpuPerf; extern uint64_t gpuBusy;
+uint64_t sheng_cpu_idle_mach(int); void amethyst_rest_wake(void); extern volatile uint32_t amethyst_rest_stats[3]; volatile uint32_t native_legacy_panel_off, native_adreno_submit_ibs[4];
+extern volatile uint32_t native_gpu_off_rest[4] __attribute__((weak)); extern volatile uint32_t native_gpu_dcvs[15]; volatile uint32_t native_hid_input_events[8]; extern volatile uint32_t native_gpu_thermal[3] __attribute__((weak));}
+void gpuTest(void *, wait_result_t); extern unsigned gpuPerf, gpuBw; extern uint64_t gpuBusy;
 static uint64_t now = 5000000000ull; static int faults; static std::map<std::string, unsigned> argsMap; static unsigned failMap;
 static std::map<std::string, unsigned> chosen; static bool gpuIdle;
 extern "C" {volatile int32_t native_battery_stats[16];}
@@ -82,25 +86,30 @@ void *fakeMap(uint64_t base, uint64_t size, unsigned options) {
 int PE_parse_boot_argn(const char *n, void *v, int) {auto i = argsMap.find(n); if (i == argsMap.end()) return 0; *(unsigned *)v = i->second; return 1;}
 // Each kernel thread runs as a coroutine: IOSleep returns to the scheduler below.
 #include <ucontext.h>
-struct Thread {ucontext_t c; std::vector<char> stack; uint64_t wake; bool stopped;}; static std::vector<Thread *> threads; static Thread *running; static ucontext_t scheduler;
+struct Thread {ucontext_t c; std::vector<char> stack; uint64_t wake; bool stopped; const void *event; unsigned runs;}; static std::vector<Thread *> threads; static Thread *running; static ucontext_t scheduler;
 static void (*startFn)(void *, wait_result_t);
 static void trampoline() {startFn(nullptr, 0); running->wake = ~0ull; swapcontext(&running->c, &scheduler);}
 static bool refuseThreads;
 kern_return_t kernel_thread_start(void (*fn)(void *, wait_result_t), void *, thread_t *) {
     if (refuseThreads) return 5;
-    Thread *t = new Thread; t->stack.resize(262144); t->stopped = false; getcontext(&t->c); t->c.uc_stack.ss_sp = t->stack.data(); t->c.uc_stack.ss_size = t->stack.size(); t->c.uc_link = nullptr;
+    Thread *t = new Thread; t->stack.resize(262144); t->stopped = false; t->event = nullptr; t->runs = 0; getcontext(&t->c); t->c.uc_stack.ss_sp = t->stack.data(); t->c.uc_stack.ss_size = t->stack.size(); t->c.uc_link = nullptr;
     makecontext(&t->c, trampoline, 0); t->wake = now; threads.push_back(t);
     Thread *before = running; ucontext_t back = scheduler; startFn = fn; running = t; swapcontext(&scheduler, &t->c); running = before; scheduler = back; return 0;}
 void IOSleep(unsigned ms) {running->wake = now + ms * 1000000ull; swapcontext(&running->c, &scheduler);}
+wait_result_t assert_wait_deadline(event_t e, int, uint64_t at) {running->event = e; running->wake = at; return 0;}
+wait_result_t thread_block(void *) {swapcontext(&running->c, &scheduler); running->event = nullptr; return 0;}
+kern_return_t clear_wait(thread_t, int) {running->wake = now; running->event = nullptr; return 0;}
+void thread_wakeup(event_t e) {for (Thread *t : threads) if (t->event == e) {t->wake = now; t->event = nullptr;}}
+static bool cpuIdle;
 static void each(uint64_t ms, const std::function<void()> &check = [] {}) {
     for (const uint64_t end = now + ms * 1000000; now < end;) {
         now += 1000000; gpuBusy += gpuIdle ? 0 : 19200;                       // the GPU and every CPU stay fully busy: maximum demand
-        for (Thread *t : threads) if (!t->stopped && t->wake <= now) {running = t; swapcontext(&scheduler, &t->c); running = nullptr;}
+        for (Thread *t : threads) if (!t->stopped && t->wake <= now) {++t->runs; running = t; swapcontext(&scheduler, &t->c); running = nullptr;}
         for (unsigned d = 0; d < 3; ++d) epss[d][0x20 / 4] = epss[d][0x100 / 4 + epss[d][0x320 / 4]] & 0xff;
         check();
     }
 }
-uint64_t sheng_cpu_idle_mach(int) {return 0;}
+uint64_t sheng_cpu_idle_mach(int) {return cpuIdle ? now : 0;}
 static void reg(unsigned page, unsigned off, uint32_t v) {*(uint32_t *)(writable[page] + off) = v;}
 static void temp(unsigned c, unsigned s, int mc, bool valid = true) {reg(c, 0xa0 + 4 * s, ((uint32_t)(mc / 100) & 0xfff) | (valid ? 1u << 21 : 0));}
 static void all(int mc) {for (unsigned s = 0; s < 15; ++s) temp(0, s, mc); for (unsigned s = 0; s < 14; ++s) temp(1, s, mc);}
@@ -124,6 +133,7 @@ int main(int argc, char **argv) {
     if (test == "off-chosen") chosen["amethyst-thermal"] = 0;
     if (test == "warm-off") chosen["amethyst-comfort"] = 0;
     if (test == "rest") chosen["amethyst-gpu-rest"] = 1000;
+    if (test == "off-rest" || test == "no-off-rest") {chosen["amethyst-gpu-rest"] = 1000; if (test == "off-rest") {chosen["amethyst-loop-rest"] = 1; chosen["amethyst-gpu-off"] = 1;}}
     if (test == "nomap") failMap = 2;                        // tsens1, which has the GPU's sensors
     if (test == "version") {reg(2, 0, 0x10000000); reg(3, 0, 0x10000000);}
     if (test == "disabled") {reg(2, 4, 0); reg(3, 4, 0);}
@@ -200,6 +210,29 @@ int main(int argc, char **argv) {
             temp(1, 4, 45000); each(8000); expect("43.9: back to three levels down", gpuPerf == 6);
             battery(3990); each(8000); expect("39.9: full speed", full());
         }
+    } else if (test == "off-rest" || test == "no-off-rest") {
+        // threads: 0 the temperature sampler, 1 the CPU governor, 2 the GPU governor
+        const bool on = test == "off-rest"; unsigned from[3];
+        auto count = [&](unsigned ms) {for (unsigned i = 0; i < 3; ++i) from[i] = threads[i]->runs; each(ms); for (unsigned i = 0; i < 3; ++i) from[i] = threads[i]->runs - from[i];};
+        auto submit = [] {native_adreno_submit_ibs[0] = native_adreno_submit_ibs[0] + 1; if (&native_gpu_off_rest && native_gpu_off_rest[1]) amethyst_rest_wake();};
+        cpuIdle = gpuIdle = true; count(10000);
+        expect("screen on and idle: the loops keep their rate, the GPU its vote", from[0] >= 90 && from[1] >= 500 && from[2] >= 500 && gpuPerf == 1 && gpuBw == 1);
+        native_legacy_panel_off = 1; each(5000); count(10000);
+        printf("        screen off, 10 s: sampler %u, CPU governor %u, GPU governor %u runs, bandwidth row %u\n", from[0], from[1], from[2], gpuBw);
+        if (!on) expect("switches off: all as before", from[1] >= 500 && from[2] >= 500 && gpuBw == 1);
+        else {
+            expect("switches on: 2, 10 and 4 a second, no bandwidth", from[0] <= 21 && from[1] <= 101 && from[2] <= 41 && gpuBw == 0);
+            each(37); submit(); each(2); expect("work: the bandwidth is back within 2 ms", gpuBw != 0);
+            gpuIdle = false; each(500); expect("full load with the screen off: full speed", gpuPerf == 9);
+            gpuIdle = true; each(700); expect("idle for less than a second: vote kept", gpuBw != 0); each(3800); expect("idle again: no bandwidth", gpuBw == 0);
+            cpuIdle = false; each(400); count(1000); expect("busy CPUs: the governor runs at its usual rate and full speed", from[1] >= 50 && full() == (gpuPerf == 9) && khz(1) == 125 * 19200);
+            cpuIdle = true; each(3000); all(110000); each(700); expect("hot with the screen off: seen within 0.7 s", khz(1) <= 960000);
+            count(1000); expect("hot: sampled at the fast rate", from[0] >= 45);
+            all(45000); each(20000); count(2000); expect("cool again: slow", from[0] <= 5 && from[1] <= 21);
+            each(113); native_legacy_panel_off = 0; amethyst_rest_wake(); each(2); expect("screen on: the bandwidth is back within 2 ms", gpuBw == 1);
+            count(1000); expect("and the loops at their usual rate", from[0] >= 9 && from[1] >= 50 && from[2] >= 50);
+            submit(); gpuIdle = false; cpuIdle = false; each(300); expect("full speed", full());
+        }
     } else if (test == "nothread") expect("no sampler thread: GPU safe", gpuPerf == 6);
     else {all(120000); each(3000); expect(what, full()); if (test == "off" || test == "off-chosen") {char r[400]; expect("off: no row", !amethyst_thermal_row(0, r, sizeof r));}}
     for (unsigned i = 0; i < 2; ++i) for (unsigned size : {400u, 40u}) {
@@ -211,13 +244,14 @@ int main(int argc, char **argv) {
 GPU_HEAD = r'''
 #include "fake.h"
 #include "AmethystThermalPolicy.h"
-unsigned gpuPerf = 9; uint64_t gpuBusy;
+unsigned gpuPerf = 9, gpuBw = 9; uint64_t gpuBusy;
 extern "C" {volatile uint32_t native_gpu_perf_vote[2] = {9, 9}, native_gpu_mhz;}
 static struct {unsigned gpu_count; struct {uint64_t hz;} gpu[16];} gStartup = {10, {{0}, {264000000}, {362000000}, {510000000}, {644000000}, {688000000}, {763000000}, {895000000}, {960000000}, {1050000000}}};
 static unsigned gBootPerf = 9;
 static unsigned bootArg(const char *n, unsigned v) {PE_parse_boot_argn(n, &v, 4); return v;}
 static void gpuTimeFences() {}
-static int gxVote(void *, unsigned perf, unsigned, uint32_t *) {gpuPerf = perf; return 0;}
+static int gxVote(void *, unsigned perf, unsigned bw, uint32_t *) {gpuPerf = perf; gpuBw = bw; return 0;}
+extern "C" {extern volatile uint32_t native_legacy_panel_off; volatile uint32_t native_gpu_off_rest[4]; void amethyst_rest_sleep(unsigned, unsigned); void amethyst_rest_wake(void);}
 static unsigned ShengGmuPerfVote(unsigned level, unsigned *bw) {*bw = level; return level;}
 '''
 with tempfile.TemporaryDirectory() as work:
@@ -233,13 +267,15 @@ with tempfile.TemporaryDirectory() as work:
         text = probe.read_text()
         a, b, c = text.index('volatile uint32_t native_gpu_dcvs[15];'), text.index('uint64_t gpuBusyTicks() {'), text.index('uint64_t gpuMHz(unsigned level)')
         body = 'extern "C" {\n' + text[a:b] + 'static uint64_t gpuBusyTicks() {return gpuBusy;}\n' + text[c:text.index('void startGpuDcvs()')]
+        if 'uint64_t gpuCycles() {' in body:   # reads the GPU's cycle counter
+            f = body.index('uint64_t gpuCycles() {'); body = body[:f] + 'static uint64_t gpuCycles() {return 0;}' + body[body.index('\n}\n', f) + 2:]
         (w / name).write_text(GPU_HEAD + body + '\nvoid gpuTest(void *a, wait_result_t b) {gpuDcvsThread(a, b);}\n')
     def build(name, out):
         subprocess.run(['clang++', '-std=gnu++20', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-pointer-bool-conversion', '-Wno-tautological-pointer-compare', '-fsanitize=undefined,bounds',
                         '-fno-sanitize-recover=all', '-I', w, '-I', ROOT / 'package', w / 'main.cpp', w / name, w / 'arm.cpp', ROOT / 'package/AmethystThermal.cpp', '-o', w / out], check=True)
     # The one ARM instruction in CpuFreqProbe.cpp is a barrier.
     (w / 'arm.cpp').write_text((ROOT / 'package/CpuFreqProbe.cpp').read_text().replace('__asm__ volatile("dsb sy" ::: "memory");', ''))
-    for patch in ('a810-reset-check-mmio.patch', 'a810-thermal-dcvs.patch', 'a810-rest-level.patch'):
+    for patch in ('a810-reset-check-mmio.patch', 'a810-thermal-dcvs.patch', 'a810-rest-level.patch', 'a810-real-clock.patch', 'a810-off-rest.patch'):
         if patch == 'a810-thermal-dcvs.patch': gpu('before.cpp')
         subprocess.run(['git', 'apply', '--whitespace=error', ROOT / 'patches/gpu-board' / patch], cwd=w, env=env, check=True)
     gpu('after.cpp'); build('before.cpp', 'before'); build('after.cpp', 'after')
@@ -247,6 +283,6 @@ with tempfile.TemporaryDirectory() as work:
     assert old.returncode == 1 and 'FAULT GPU sensor 5' in old.stdout, 'the unpatched GPU governor must fail the hot test: ' + old.stdout + old.stderr
     print('unpatched GPU governor: stays at 1050 MHz when hot, as expected')
     failed = 0
-    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off', 'off-chosen', 'warm', 'warm-off', 'rest', 'no-rest'):
+    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off', 'off-chosen', 'warm', 'warm-off', 'rest', 'no-rest', 'off-rest', 'no-off-rest'):
         print(test, flush=True); failed += subprocess.run([w / 'after', test]).returncode != 0
     raise SystemExit(f'{failed} test(s) failed' if failed else print('PASS'))

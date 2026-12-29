@@ -6,6 +6,7 @@
 #include "AmethystButtons.h"
 #include "AmethystSpmiRead.h"
 #include "AmethystButtonsRetry.h"
+#include "../AmethystRest.h"
 extern "C" void snapshotLog(const char *,...);
 namespace {
 uintptr_t observer;
@@ -70,6 +71,7 @@ void worker(void *,wait_result_t) {
             const bool changed=amethyst_buttons_hold(&hold,!rc,report,ns/1000000,&report);
             amethyst_buttons_stats[8]=hold.last_ms;amethyst_buttons_stats[9]=hold.least_ms;amethyst_buttons_stats[10]=hold.stretched;
             if(changed) {
+                if(&amethyst_rest_wake)amethyst_rest_wake();
                 IOLockLock(sinkLock);current=report;if(sink)sink(sinkContext,current);IOLockUnlock(sinkLock);
                 amethyst_buttons_stats[2]=amethyst_buttons_stats[2]+1;amethyst_buttons_stats[6]=(uint32_t)(ns/1000000);amethyst_buttons_stats[7]=report;
                 snapshotLog("AmethystButtons: report=%02x pon=%02x gpio=%02x rc=%d\n",report,p,g,rc);
@@ -84,7 +86,10 @@ void worker(void *,wait_result_t) {
                 if(streak>amethyst_buttons_stats[4])amethyst_buttons_stats[4]=streak;
                 amethyst_buttons_stats[5]=(uint32_t)(-rc)<<16 | (status&0xffff);
             }
-            IOSleep(amethyst_buttons_wait_ms(streak));
+            // Nothing pressed or half-way through a press, and the screen off: once per beat (AmethystRest.h).
+            const bool still=!rc && !changed && !report && !filter.previous && !filter.stable;
+            if(still && &amethyst_rest_sleep)amethyst_rest_sleep(10,AMETHYST_REST_BUTTONS);
+            else IOSleep(amethyst_buttons_wait_ms(streak));
         }
     }
     amethyst_buttons_stats[0]=2;

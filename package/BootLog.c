@@ -9,6 +9,7 @@
 // reader fetches on its own. Its two halves alternate, so the header always names a blob that is wholly on the medium. (Version 2 kept a
 // 16 MiB area at the window's tail; the UI's pipeline caches outgrew it in int-148 and int-149.)
 // The header is written last in each round, so a reader never trusts a slot or an export the header does not count yet.
+#include "AmethystRest.h"
 #include "BootLatencyFiles.h"
 #include <kern/thread.h>
 #include <kern/clock.h>
@@ -1306,8 +1307,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
       // cpu-top=1 (BootProcessWorker.c): what the CPU time above went to, per process and thread.
       if (&boot_cpu_top_rows) {
-        static char top[16][120];
-        const unsigned n = boot_cpu_top_rows(top, 16);
+        static char top[20][120];
+        const unsigned n = boot_cpu_top_rows(top, 20);
         for (unsigned i = 0; i < n; ++i) at = put(out, at, cap, top[i], 120);
       }
       if (&native_cpufreq_throttle) {
@@ -2479,7 +2480,8 @@ static void writer(void *arg, wait_result_t result) {
         strlcat(boot_log_reset_result, tail, sizeof boot_log_reset_result);
       }
     }
-    IOSleep(LogPeriodMs);
+    if (&amethyst_rest_sleep) amethyst_rest_sleep(LogPeriodMs, AMETHYST_REST_LOG);
+    else IOSleep(LogPeriodMs);
   }
 }
 

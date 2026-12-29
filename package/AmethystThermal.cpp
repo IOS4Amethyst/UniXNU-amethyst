@@ -12,6 +12,7 @@
 #include <kern/thread.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
+#include "AmethystRest.h"
 #include "AmethystThermalPolicy.h"
 
 extern "C" {
@@ -103,7 +104,9 @@ void thermalThread(void *, wait_result_t) {
         amethyst_thermal_limits[5] = amethyst_thermal_limits[5] + 1;
         __atomic_store_n(&amethyst_thermal_limits[4], t, __ATOMIC_RELEASE);
         // The stock passive poll is 10 ms; 20 ms near the trip points, 100 ms when cool.
-        IOSleep(hottest >= 85000 ? 20 : 100);
+        // With the screen off and nothing warm, twice a second (AmethystRest.h).
+        if (hottest < 60000 && &amethyst_rest_sleep) amethyst_rest_sleep(100, AMETHYST_REST_THERMAL);
+        else IOSleep(hottest >= 85000 ? 20 : 100);
     }
 }
 }  // namespace

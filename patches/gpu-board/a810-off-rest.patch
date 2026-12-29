@@ -1,0 +1,84 @@
+--- a/GpuPowerProbe.cpp
++++ b/GpuPowerProbe.cpp
+@@ -705,7 +705,16 @@
+ uint32_t gTimedDone;
+ uint64_t gLastDoneAt;
+ uint64_t gIdleNs, gQueuedNs;
+-void gpuSubmitted(uint32_t fence) {gSubmitAt[fence & 255] = mach_absolute_time() | 1;}
++// amethyst: with the screen off and no work for a second the governor also gives up the GPU's memory bandwidth (/chosen amethyst-gpu-off=1)
++// and checks four times a second. The K90 port found that this vote kept its memory running. A new submission wakes the governor at once.
++extern "C" void amethyst_rest_sleep(unsigned awakeMs, unsigned beats) __attribute__((weak_import));   // pr9 package/AmethystRest.h
++extern "C" void amethyst_rest_wake(void) __attribute__((weak_import));
++extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
++extern "C" {volatile uint32_t native_gpu_off_rest[4];}   // [0] switch, [1] resting now, [2] rests, [3] votes that failed
++void gpuSubmitted(uint32_t fence) {
++    gSubmitAt[fence & 255] = mach_absolute_time() | 1;
++    if (__atomic_load_n(&native_gpu_off_rest[1], __ATOMIC_ACQUIRE) && amethyst_rest_wake) amethyst_rest_wake();
++}
+ volatile uint32_t gTimingBusy;
+ void gpuTimeFences() {
+     if (!gGpuCpu[2]) return;
+@@ -1751,6 +1760,15 @@
+     native_gpu_mhz = uint32_t(gpuMHz(perf));
+     return true;
+ }
++// Bandwidth row 0 (every bus vote withdrawn) at the idle level; the GMU keeps its own clock and rail votes.
++bool gpuVoteNothing(unsigned level) {
++    unsigned bw = 0;
++    const unsigned perf = ShengGmuPerfVote(level, &bw);
++    uint32_t error = 0;
++    if (gxVote(nullptr, perf, 0, &error) || error) return false;
++    native_gpu_perf_vote[0] = perf; native_gpu_perf_vote[1] = 0;
++    return true;
++}
+ unsigned gpuLevelFor(uint64_t mhz, unsigned ceiling) {
+     unsigned l = 1;
+     while (l < ceiling && gpuMHz(l) < mhz) ++l;
+@@ -1810,8 +1828,25 @@
+     nanoseconds_to_absolutetime((uint64_t)restMs * 1000000, &restAbs);
+     unsigned before = 0;   // the level a pause began at
+     uint64_t cycles = 0, cyclesAt = 0;   // the last reading of the cycle counter, 0 after a window without much work or a level change
++    uint32_t offRest = 0;
++    if (!amethyst_chosen_u32 || !amethyst_chosen_u32("amethyst-gpu-off", &offRest) || offRest != 1 || !amethyst_rest_sleep ||
++        !amethyst_rest_wake || !&native_legacy_panel_off) offRest = 0;
++    native_gpu_off_rest[0] = offRest;
+     for (;;) {
+-        IOSleep(16);
++        if (native_gpu_off_rest[1]) {
++            // The flag is up before this look at the ring, and the ring's hook runs before the submission count goes up or right after:
++            // a submission that missed the flag shows here, one that saw it ends the wait. At worst one runs a quarter second at the memory's base speed.
++            if (&native_adreno_submit_ibs && native_adreno_submit_ibs[0] == lastSubmits) amethyst_rest_sleep(16, 10);
++            const uint32_t sent = &native_adreno_submit_ibs ? native_adreno_submit_ibs[0] : lastSubmits + 1;
++            const uint64_t now = gpuBusyTicks();
++            if (sent != lastSubmits || now - lastBusy > 19200 || !__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE)) {
++                if (gpuVote(cur)) __atomic_store_n(&native_gpu_off_rest[1], 0u, __ATOMIC_RELEASE);
++                else {native_gpu_off_rest[3] = native_gpu_off_rest[3] + 1; IOSleep(16);}
++            }
++            if (native_gpu_off_rest[1]) {lastBusy = now; lastT = mach_absolute_time(); continue;}
++        } else {
++            IOSleep(16);
++        }
+         gpuTimeFences();
+         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();
+         uint64_t ns = 0;
+@@ -1897,6 +1932,20 @@
+             else native_gpu_dcvs[3] = native_gpu_dcvs[3] + 1;
+             down = 0;
+         }
++        if (offRest && !active && cur == idleLevel && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE)) {
++            uint64_t idleNs = 0;
++            absolutetime_to_nanoseconds(t - idleSince, &idleNs);
++            if (idleNs >= 1000000000ull) {
++                __atomic_store_n(&native_gpu_off_rest[1], 1u, __ATOMIC_SEQ_CST);
++                if (gpuVoteNothing(cur)) native_gpu_off_rest[2] = native_gpu_off_rest[2] + 1;
++                else {
++                    native_gpu_off_rest[3] = native_gpu_off_rest[3] + 1;
++                    __atomic_store_n(&native_gpu_off_rest[1], 0u, __ATOMIC_RELEASE);
++                    offRest = 0;   // refused once: not again this boot
++                    gpuVote(cur);
++                }
++            }
++        }
+         if (winNs >= 10000000000ull) {
+             native_gpu_dcvs[4] = (uint32_t)(winBusy * 100 / winNs);
+             for (unsigned l = base; l <= top && l < base + 8; ++l) native_gpu_dcvs[5 + l - base] = (uint32_t)(atLevel[l] * 100 / winNs);

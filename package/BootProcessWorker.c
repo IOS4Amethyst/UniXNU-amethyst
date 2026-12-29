@@ -47,26 +47,29 @@ extern void proc_name(int pid, char *buf, int size);
 extern int task_pid(task_t task);
 #include <arm/thread.h>
 #include <vm/vm_map_xnu.h>
-enum {CpuTopSlots = 4096, CpuTopPids = 1024, CpuTopProcs = 8, CpuTopThreads = 9, CpuTopRows = 16};
-struct cpu_top_prev {uint64_t tid, cpu;};
+enum {CpuTopSlots = 4096, CpuTopPids = 1024, CpuTopProcs = 8, CpuTopThreads = 9, CpuTopRows = 20, CpuTopWakers = 8};
+struct cpu_top_prev {uint64_t tid, cpu; uint32_t runs;};
+// The threads that were put on a core most often: with the screen off these are what keeps the cores from sleeping. "W" rows, runs a
+// second; a kernel thread without a name has its continuation's address without the slide (0: none).
+static struct cpu_top_waker {uint32_t runs; int pid; uint64_t tid, at; char name[24];} cpu_top_wakers[CpuTopWakers];
 struct cpu_top_thread {uint64_t delta, tid; int pid; char name[28]; thread_t thread;};
 static struct cpu_top_prev cpu_top_table[2][CpuTopSlots];
 static unsigned cpu_top_side, cpu_top_started;
-static struct {int pid; uint64_t delta;} cpu_top_pid[CpuTopPids];
+static struct {int pid; uint64_t delta, faults;} cpu_top_pid[CpuTopPids];   // faults: page faults of the process since it started
 static char cpu_top_text[2][CpuTopRows][120];
 static unsigned cpu_top_count[2];
 static volatile unsigned cpu_top_published;   // passes published; copy (n - 1) % 2 is the newest complete one, 0 = none yet
 
-static uint64_t cpu_top_lookup(const struct cpu_top_prev *table, uint64_t tid, int *found) {
+static uint64_t cpu_top_lookup(const struct cpu_top_prev *table, uint64_t tid, int *found, uint32_t *runs) {
   for (unsigned i = (unsigned)(tid * 0x9e3779b97f4a7c15ull >> 52) % CpuTopSlots, n = 0; n < CpuTopSlots; ++n, i = (i + 1) % CpuTopSlots) {
     if (!table[i].tid) break;
-    if (table[i].tid == tid) {*found = 1; return table[i].cpu;}
+    if (table[i].tid == tid) {*found = 1; *runs = table[i].runs; return table[i].cpu;}
   }
   *found = 0; return 0;
 }
-static void cpu_top_store(struct cpu_top_prev *table, uint64_t tid, uint64_t cpu) {
+static void cpu_top_store(struct cpu_top_prev *table, uint64_t tid, uint64_t cpu, uint32_t runs) {
   for (unsigned i = (unsigned)(tid * 0x9e3779b97f4a7c15ull >> 52) % CpuTopSlots, n = 0; n < CpuTopSlots; ++n, i = (i + 1) % CpuTopSlots)
-    if (!table[i].tid || table[i].tid == tid) {table[i].tid = tid; table[i].cpu = cpu; return;}
+    if (!table[i].tid || table[i].tid == tid) {table[i].tid = tid; table[i].cpu = cpu; table[i].runs = runs; return;}
 }
 // "S" rows: pid, thread, then pc, lr and the callers' return addresses. Shared cache addresses are without the slide, as `ipsw dyld a2s`
 // takes them. Only reads: the registers saved at the thread's last entry into the kernel (it may run on meanwhile, then the stack is only
@@ -107,6 +110,7 @@ static void cpu_top_pass(uint64_t window) {
   struct cpu_top_thread top[CpuTopThreads];
   memset(top, 0, sizeof top);
   uint64_t all = 0; unsigned count = 0;
+  memset(cpu_top_wakers, 0, sizeof cpu_top_wakers);
   thread_t thread;
   lck_mtx_lock(&tasks_threads_lock);
   queue_iterate(&threads, thread, thread_t, threads) {
@@ -114,15 +118,26 @@ static void cpu_top_pass(uint64_t window) {
     if (thread->state & TH_IDLE) continue;
     const uint64_t tid = thread->thread_id, cpu = recount_thread_time_mach(thread);
     if (!tid) continue;
-    cpu_top_store(next, tid, cpu);
-    int found = 0; const uint64_t before = cpu_top_lookup(old, tid, &found);
+    const uint32_t runs = thread->c_switch;
+    cpu_top_store(next, tid, cpu, runs);
+    int found = 0; uint32_t ran = 0; const uint64_t before = cpu_top_lookup(old, tid, &found, &ran);
     if (!found || cpu < before) continue;            // new since the last pass: no window to measure
+    if (runs - ran > cpu_top_wakers[CpuTopWakers - 1].runs) {
+      unsigned k = CpuTopWakers - 1;
+      while (k && cpu_top_wakers[k - 1].runs < runs - ran) {cpu_top_wakers[k] = cpu_top_wakers[k - 1]; --k;}
+      struct cpu_top_waker *w = &cpu_top_wakers[k];
+      w->runs = runs - ran; w->pid = task_pid(get_threadtask(thread)); w->tid = tid;
+      const uint64_t at = (uint64_t)ptrauth_strip((void *)thread->continuation, ptrauth_key_function_pointer);
+      w->at = at ? VM_KERNEL_UNSLIDE(at) : 0;
+      char name[64] = {}; thread_get_thread_name(thread, name);
+      strlcpy(w->name, name, sizeof w->name);
+    }
     const uint64_t delta = cpu - before;
     if (!delta) continue;
     all += delta;
     const int pid = task_pid(get_threadtask(thread));
     for (unsigned i = (unsigned)pid % CpuTopPids, n = 0; n < CpuTopPids; ++n, i = (i + 1) % CpuTopPids)
-      if (!cpu_top_pid[i].delta || cpu_top_pid[i].pid == pid) {cpu_top_pid[i].pid = pid; cpu_top_pid[i].delta += delta; break;}
+      if (!cpu_top_pid[i].delta || cpu_top_pid[i].pid == pid) {cpu_top_pid[i].pid = pid; cpu_top_pid[i].delta += delta; cpu_top_pid[i].faults = counter_load(&get_threadtask(thread)->faults); break;}
     if (delta > top[CpuTopThreads - 1].delta) {
       unsigned k = CpuTopThreads - 1;
       while (k && top[k - 1].delta < delta) {top[k] = top[k - 1]; --k;}
@@ -143,14 +158,14 @@ static void cpu_top_pass(uint64_t window) {
   cpu_top_side ^= 1;
   if (!window) return;
   // The processes with the most time, then their names (proc_name takes the proc list lock: outside tasks_threads_lock).
-  struct {int pid; uint64_t delta;} procs[CpuTopProcs];
+  struct {int pid; uint64_t delta, faults;} procs[CpuTopProcs];
   memset(procs, 0, sizeof procs);
   for (unsigned i = 0; i < CpuTopPids; ++i) {
     const uint64_t delta = cpu_top_pid[i].delta;
     if (delta <= procs[CpuTopProcs - 1].delta) continue;
     unsigned k = CpuTopProcs - 1;
     while (k && procs[k - 1].delta < delta) {procs[k] = procs[k - 1]; --k;}
-    procs[k].pid = cpu_top_pid[i].pid; procs[k].delta = delta;
+    procs[k].pid = cpu_top_pid[i].pid; procs[k].delta = delta; procs[k].faults = cpu_top_pid[i].faults;
   }
   const unsigned side = cpu_top_published % 2;   // the copy the reader is not on
   char (*rows)[120] = cpu_top_text[side];
@@ -170,11 +185,25 @@ static void cpu_top_pass(uint64_t window) {
       snprintf(rows[n++], 120, "P %3llu.%llu%% %d %.19s", (unsigned long long)(procs[i].delta * 100 / window),
                (unsigned long long)(procs[i].delta * 1000 / window % 10), procs[i].pid, a);
   }
+  // "F" row: page faults since the start of each of these processes; two passes give the rate.
+  if (n < CpuTopRows) {
+    unsigned at = (unsigned)snprintf(rows[n], 120, "F");
+    for (unsigned i = 0; i < CpuTopProcs && procs[i].delta && at < 96; ++i)
+      at += (unsigned)snprintf(rows[n] + at, 120 - at, " %d:%llu", procs[i].pid, (unsigned long long)procs[i].faults);
+    ++n;
+  }
   for (unsigned i = 0; i < CpuTopThreads && top[i].delta && n < CpuTopRows; ++i) {
     char process[20] = {}; proc_name(top[i].pid, process, sizeof process);
     snprintf(rows[n++], 120, "T %3llu.%llu%% %d %.19s/%.27s t%llu", (unsigned long long)(top[i].delta * 100 / window),
              (unsigned long long)(top[i].delta * 1000 / window % 10), top[i].pid, process, top[i].name[0] ? top[i].name : "-",
              (unsigned long long)top[i].tid);
+  }
+  for (unsigned i = 0; i + 1 < CpuTopWakers && n < CpuTopRows && cpu_top_wakers[i].runs; i += 2) {
+    const struct cpu_top_waker *a = &cpu_top_wakers[i], *b = a + 1;
+    const unsigned per = ms ? (unsigned)ms : 1;
+    snprintf(rows[n++], 120, "W %u %d %.23s t%llu %llx | %u %d %.23s t%llu %llx", a->runs * 1000 / per, a->pid, a->name[0] ? a->name : "-",
+             (unsigned long long)a->tid, (unsigned long long)a->at, b->runs * 1000 / per, b->pid, b->name[0] ? b->name : "-",
+             (unsigned long long)b->tid, (unsigned long long)b->at);
   }
   if (sampled) {
     n = cpu_top_stack(sampled, sampled_pid, rows, n);

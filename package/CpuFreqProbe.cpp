@@ -47,6 +47,7 @@
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
+#include "AmethystRest.h"
 #include "AmethystThermalPolicy.h"
 
 extern "C" {
@@ -211,7 +212,34 @@ unsigned thermalTop(unsigned d) {
     return top;
 }
 
+bool panelOff() {return &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);}
+int gRestEvent;
+uint32_t gRestOn;        // /chosen amethyst-loop-rest
+uint64_t gRestBeat;      // AMETHYST_BEAT_MS in mach time
+}
+
+extern "C" {
+// [0] switch, [1] waits on the slow beat, [2] wakes asked for
+volatile uint32_t amethyst_rest_stats[3];
+bool amethyst_chosen_u32(const char *name, uint32_t *value);
+void amethyst_rest_sleep(unsigned awakeMs, unsigned beats) {
+    if (!gRestOn || !panelOff()) {IOSleep(awakeMs); return;}
+    __atomic_fetch_add(&amethyst_rest_stats[1], 1u, __ATOMIC_RELAXED);
+    assert_wait_deadline(event_t(&gRestEvent), THREAD_UNINT, amethyst_rest_deadline(mach_absolute_time(), gRestBeat, beats));
+    // The panel may have come on, with its wake-up, before the line above.
+    if (!panelOff()) clear_wait(current_thread(), THREAD_AWAKENED);
+    thread_block(THREAD_CONTINUE_NULL);
+}
+void amethyst_rest_wake(void) {
+    if (!gRestOn) return;
+    __atomic_fetch_add(&amethyst_rest_stats[2], 1u, __ATOMIC_RELAXED);
+    thread_wakeup(event_t(&gRestEvent));
+}
+}
+
+namespace {
 void governorThread(void *, wait_result_t) {
+    bool calm = false;   // the screen is off and nothing kept a CPU busy in the last window
     uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time();
     for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
     unsigned cur[3] = {}, down[3] = {}, quiet[3] = {};
@@ -225,7 +253,7 @@ void governorThread(void *, wait_result_t) {
     uint64_t winNs = 0, khzNs[3] = {}, busyNs[3] = {};
     uint32_t changes[3] = {};
     for (;;) {
-        IOSleep(16);
+        if (calm) amethyst_rest_sleep(16, AMETHYST_REST_CPU); else IOSleep(16);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
@@ -246,7 +274,7 @@ void governorThread(void *, wait_result_t) {
         const bool framing = t < frameEnd;
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         const bool boost = t < boostEnd;
-        const bool screenOff = &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
+        const bool screenOff = panelOff();
         uint64_t busy[3] = {};   // per mille of the busiest CPU
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
@@ -255,6 +283,8 @@ void governorThread(void *, wait_result_t) {
             const int d = kCpuDomain[c];
             if (b > busy[d]) busy[d] = b;
         }
+        // Playing music or a download is more than this: then every window counts, as with the screen on.
+        calm = screenOff && busy[0] < 300 && busy[1] < 300 && busy[2] < 300;
         uint64_t ns = 0;
         absolutetime_to_nanoseconds(dt, &ns);
         winNs += ns;
@@ -336,6 +366,9 @@ extern "C" void sheng_cpufreq_poll(void) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
+    uint32_t rest = 0;
+    nanoseconds_to_absolutetime(AMETHYST_BEAT_MS * 1000000ull, &gRestBeat);
+    if (amethyst_chosen_u32("amethyst-loop-rest", &rest) && rest == 1 && gRestBeat) amethyst_rest_stats[0] = gRestOn = 1;
     if (amethyst_thermal_probe) amethyst_thermal_probe();   // also without this governor: the GPU's needs it
     unsigned mode = 0, capMHz = 0, minMHz = 0, boostMs = 1000, frameMs = 300, framePct = 60;
     PE_parse_boot_argn("sheng-cpufreq", &mode, sizeof(mode));

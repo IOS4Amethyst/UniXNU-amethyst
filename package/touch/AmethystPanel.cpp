@@ -31,6 +31,7 @@
 #include "AmethystDisplayAudit.h"
 #include "AmethystMemoryAudit.h"
 #include "AmethystMemoryRest.h"
+#include "AmethystSleepReport.h"
 #include "AmethystTouchPower.h"
 #include "QcomRpmh.h"
 extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __attribute__((weak_import));
@@ -52,6 +53,10 @@ extern "C" {volatile uint32_t amethyst_screen_offs; volatile uint64_t amethyst_s
 static struct amethyst_audit gAudits[4];
 static uint32_t gAuditFps[4];
 static struct amethyst_memory gMemory[4];   // the [memory0..3] rows, taken with gAudits
+static struct amethyst_sleep_report gSleepReport[2];   // [sleep block0..1]: screen off for 10 s and for 60 s
+static struct amethyst_disp_votes gDispVotes;          // [display votes]
+static volatile int32_t gSleepAsk[2];                  // the two messages' results (1: not sent)
+extern "C" int amethyst_shared_aoss(const char *message) __attribute__((weak_import));   // AmethystWpssRemote.cpp
 static int32_t gAuditState;     // 1 running, 2 done, negative: failed
 // Where the audit is (kaud133 gave no rows and no reason): 1 mapping, 2 waiting, 3 reading, 4 counting frames; and how often it woke up.
 static volatile uint32_t gAuditStep, gAuditTurns;
@@ -275,6 +280,24 @@ extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size
     if (index == 10 && (gMemVote[0] || gMemVote[4]))
         return snprintf(row, size, "[memory rest] on=%u low=%u awake=%u failed=%u err=%d us=%u again=%u cmd=%x/%x at=%x", gMemVote[0], gMemVote[1], gMemVote[2],
                         gMemVote[3], int32_t(gMemVote[4]), gMemVote[5], gMemVote[8], gMemVote[6], gMemVote[7], gMemAddress);
+    if (index == 11 || index == 12) {
+        // voter=lines it blocked/its highest value; voters as sys_pm_vx.c drv_names_volcano (unnamed ones by number).
+        static const char *const names[AMETHYST_SLEEP_VOTERS] = {"tz", "l3", "hlos", "hyp", "4", "audio", "aop", "debug", "gpu", "display", "cdsp", "tme_hw", "tme_sw",
+            "mdm_sw", "mdm_hw", "15", "wlan_rf", "wlan_bb", "18", "19", "20", "21", "22", "wpss", "ddr_aux", "arc_cprf"};
+        const struct amethyst_sleep_report *r = &gSleepReport[index - 11];
+        if (!__atomic_load_n(&r->taken, __ATOMIC_ACQUIRE)) return 0;
+        int n = snprintf(row, size, "[sleep block%u] s=%u ask=%d/%d head=%x lines=%u clear=%u", index - 11, r->seconds, gSleepAsk[0], gSleepAsk[1], r->head, r->lines, r->clear);
+        for (unsigned v = 0; v < AMETHYST_SLEEP_VOTERS && n > 0 && size_t(n) + 24 < size; ++v)
+            if (r->blocked[v]) n += snprintf(row + n, size - n, " %s=%u/%u", names[v], r->blocked[v], r->most[v]);
+        return n;
+    }
+    if (index == 13) {
+        const struct amethyst_disp_votes *d = &gDispVotes;
+        if (!__atomic_load_n(&d->taken, __ATOMIC_ACQUIRE)) return 0;
+        int n = snprintf(row, size, "[display votes] clk=%x id=%x slots=%x n=%u", d->clock, d->id, d->slots, d->count);
+        for (unsigned i = 0; i < d->count && n > 0 && size_t(n) + 20 < size; ++i) n += snprintf(row + n, size - n, " %x=%x", d->address[i], d->data[i]);
+        return n;
+    }
     if (index >= 4) return 0;
     const int32_t state = __atomic_load_n(&gAuditState, __ATOMIC_ACQUIRE);
     if (state < 0) return index ? 0 : snprintf(row, size, "[display] failed %d", state);
@@ -341,11 +364,30 @@ volatile uint32_t *gAudit[3];
 
 uint32_t auditRead(void *, uint32_t block, uint32_t offset) {return gAudit[block][offset / 4];}
 
-volatile uint32_t *gMemoryClock, *gSleepStats;
+volatile uint32_t *gMemoryClock, *gSleepStats, *gSleepTable, *gDispRsc;
 
 uint32_t sleepStat(void *, uint32_t offset) {return gSleepStats[offset / 4];}
 
-// Reads only, four times per boot, then the thread ends.
+uint32_t sleepWord(void *, uint32_t offset) {return gSleepTable[offset / 4];}
+uint32_t dispWord(void *, uint32_t offset) {return gDispRsc[offset / 4];}
+void takeDisplayVotes() {
+    if (!gDispRsc) return;
+    const uint32_t clock = gClocks[AMETHYST_DISP_RSC_CLOCK / 4];
+    const QcomRscLayout l = qcom_rsc_layout(clock >> 31 || !(clock & 1) ? 0 : gDispRsc[0]);
+    amethyst_disp_votes_take(&gDispVotes, clock, dispWord, nullptr, l.tcs_stride, l.cmd_stride, l.cmd_enable, l.cmd_addr, l.cmd_data);
+    __atomic_store_n(&gDispVotes.taken, 1u, __ATOMIC_RELEASE);
+}
+// What the power controller wrote since the first message (a line every 5 s).
+void takeSleepReport(unsigned slot, uint32_t seconds) {
+    if (!gSleepTable || gSleepAsk[0]) return;
+    struct amethyst_sleep_report r = {};
+    amethyst_sleep_report_take(&r, sleepWord, nullptr);
+    r.seconds = seconds;
+    gSleepReport[slot] = r;
+    __atomic_store_n(&gSleepReport[slot].taken, 1u, __ATOMIC_RELEASE);
+}
+
+// Four times per boot, then the thread ends. Reads only, but for the two messages that start and stop the power controller's report.
 void displayAudit() {
     gAuditStep = 1;
     gAudit[0] = gClocks;
@@ -353,6 +395,9 @@ void displayAudit() {
     gAudit[2] = gDsi;
     gMemoryClock = mapRegisters(0x240ba000, 0x1000);
     gSleepStats = mapRegisters(0xc3f0000, 0x400);
+    gSleepTable = mapRegisters(AMETHYST_SLEEP_REPORT, AMETHYST_SLEEP_REPORT_BYTES);
+    gDispRsc = mapRegisters(AMETHYST_DISP_RSC, AMETHYST_DISP_RSC_BYTES);
+    gSleepAsk[0] = gSleepAsk[1] = 1;
     if (!gAudit[0] || !gAudit[1]) {__atomic_store_n(&gAuditState, -12, __ATOMIC_RELEASE); return;}
     __atomic_store_n(&gAuditState, 1, __ATOMIC_RELEASE);
     static const struct {bool off; uint32_t seconds;} when[4] = {{false, 5}, {true, 10}, {true, 60}, {false, 5}};
@@ -365,6 +410,8 @@ void displayAudit() {
         const bool off = __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
         same = off == last ? same + 1 : 0;
         last = off;
+        // 5 s into the first long screen off: ask for the report, so its lines are of a phone at rest.
+        if (slot == 1 && off && same == 5 && gSleepAsk[0] == 1 && amethyst_shared_aoss) gSleepAsk[0] = amethyst_shared_aoss(AMETHYST_SLEEP_ASK);
         if (off != when[slot].off || same < when[slot].seconds) continue;
         struct amethyst_audit a = {};
         gAuditStep = 3;
@@ -387,6 +434,9 @@ void displayAudit() {
             gMemory[slot] = m;
             __atomic_store_n(&gMemory[slot].taken, 1u, __ATOMIC_RELEASE);
         }
+        if (!slot) takeDisplayVotes();
+        if (slot == 1 || slot == 2) takeSleepReport(slot - 1, same);
+        if (slot == 2 && !gSleepAsk[0]) gSleepAsk[1] = amethyst_shared_aoss(AMETHYST_SLEEP_STOP);
         a.screen_off = off;
         a.seconds = same;
         const uint32_t taken = a.taken;

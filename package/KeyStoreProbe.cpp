@@ -22,8 +22,10 @@ void native_keyevents_open_refused(void) {
 // page's extension rows (slots 0-1): opens/calls, then selector:count per selector seen ('e' = the last answer was an error).
 extern char boot_progress_ext[8][48];
 volatile uint32_t native_aks_opens, native_aks_calls;
-static volatile uint32_t aks_count[96];
-static volatile int32_t aks_rc[96];
+static constexpr unsigned kAksSelectors = 176;     // libaks uses numbers up to 160
+static volatile uint32_t aks_count[kAksSelectors], aks_failed[kAksSelectors];
+static volatile int32_t aks_rc[kAksSelectors];     // the last failure
+static volatile bool aks_last_failed[kAksSelectors];
 bool native_aks_state_enabled(void) {
     static int cached = -1;
     if (cached < 0) {
@@ -47,10 +49,10 @@ static void aks_publish(void) {
     char row[48];
     unsigned used = 0;
     row[0] = 0;
-    for (unsigned sel = 0; sel < 96; ++sel) {
+    for (unsigned sel = 0; sel < kAksSelectors; ++sel) {
         if (!aks_count[sel]) continue;
         char token[16];
-        int n = snprintf(token, sizeof token, "%u:%u%s ", sel, aks_count[sel], aks_rc[sel] ? "e" : "");
+        int n = snprintf(token, sizeof token, "%u:%u%s ", sel, aks_count[sel], aks_last_failed[sel] ? "e" : "");
         if (n <= 0 || used + (unsigned)n > 46) break;
         memcpy(row + used, token, (size_t)n + 1);
         used += (unsigned)n;
@@ -84,9 +86,29 @@ void native_aks_opened(void) {
 }
 void native_aks_call(uint32_t selector, int32_t result) {
     native_aks_calls = native_aks_calls + 1;
-    if (selector < 96) { aks_count[selector] = aks_count[selector] + 1; aks_rc[selector] = result; }
+    if (selector < kAksSelectors) {
+        aks_count[selector] = aks_count[selector] + 1;
+        aks_last_failed[selector] = result != 0;
+        if (result) { aks_failed[selector] = aks_failed[selector] + 1; aks_rc[selector] = result; }
+    }
     aks_publish();
 }
+// The [keystore] row (BootLog.c): selector:calls, and for refused calls /number(last result).
+int amethyst_keystore_row(char *row, size_t size) {
+    if (!native_aks_calls) return 0;
+    int n = snprintf(row, size, "[keystore] opens=%u calls=%u", native_aks_opens, native_aks_calls);
+    for (unsigned sel = 0; sel < kAksSelectors && n > 0 && size_t(n) + 40 < size; ++sel) {
+        if (!aks_count[sel]) continue;
+        n += snprintf(row + n, size - n, " %u:%u", sel, aks_count[sel]);
+        if (aks_failed[sel]) n += snprintf(row + n, size - n, "/%u(%x)", aks_failed[sel], (uint32_t)aks_rc[sel]);
+    }
+    return n;
+}
+// The component asks through these and falls back to the platform's default at -1 (iOS: no per-user bags, no soft lock). Its passcode
+// mode (aks-keybag) stays off: nothing here stores a passcode.
+int native_aks_per_user_not_found(void) { return -1; }
+int native_aks_soft_screen_lock(void) { return -1; }
+void native_aks_call_detail(uint32_t, uint32_t, uint64_t, int32_t) {}
 static void native_keyevents_probe(void) {
     unsigned enabled = 0, original = 0;
     if (!PE_parse_boot_argn("offline-key-events", &enabled, sizeof(enabled)) || enabled != 1 ||

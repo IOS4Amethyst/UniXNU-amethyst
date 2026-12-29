@@ -1,0 +1,124 @@
+UniXNU/AppleKeyStoreState pinned 25b0619: publish the cached device key with release/acquire; selector 43's buffers on the heap (one call used 13.7 KB of the
+16 KB kernel stack). git apply -p1 in the core's drivers/AppleKeyStoreState.
+Local build only: the workflows still pin 42ff83e and apply nothing from this directory. Tests: scripts/test-keystore-compat.py, scripts/stack-depth.py.
+
+--- a/NativeKeyStoreEvents.cpp
++++ b/NativeKeyStoreEvents.cpp
+@@ -38,6 +38,9 @@
+ //   160      aks_enable_cache_flow                 succeeds, no outputs
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOUserClient.h>
++#ifndef NATIVE_AKS_HOST_TEST
++#include <IOKit/IOLib.h>
++#endif
+ #if defined(KERNEL) && !defined(NATIVE_AKS_HOST_TEST)
+ #include <pexpert/pexpert.h>
+ #include <sys/random.h>
+@@ -305,8 +308,8 @@
+ // The same identity gives the same key at every boot, or existing keychain items could not be opened again.
+ bool deviceKey(uint8_t key[32]) {
+     static uint8_t cached[32];
+-    static volatile bool ready;
+-    if (!ready) {
++    static uint32_t ready;      // set with release after the last key byte: a caller on another CPU never sees a part of the key
++    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+         uint8_t id[32];
+         size_t n = native_aks_device_id(id, sizeof id);
+         if (!n) return false;
+@@ -314,8 +317,8 @@
+         Sha256 hash;
+         hash.update(domain, sizeof domain - 1);
+         hash.update(id, n);
+-        hash.final(cached);
+-        ready = true;
++        hash.final(cached);     // callers that race here all write the same bytes
++        __atomic_store_n(&ready, 1u, __ATOMIC_RELEASE);
+     }
+     for (unsigned i = 0; i < 32; ++i) key[i] = cached[i];
+     return true;
+@@ -488,7 +491,14 @@
+     args->scalarOutputCount = 0;
+     return writeOutput(args, digest, 16);
+ }
+-IOReturn refKeyCall(IOExternalMethodArguments *args) {
++#if defined(NATIVE_AKS_HOST_TEST)
++void *refKeyAlloc(size_t bytes) { return __builtin_malloc(bytes); }
++void refKeyFree(void *p, size_t) { __builtin_free(p); }
++#else
++void *refKeyAlloc(size_t bytes) { return IOMallocData(bytes); }
++void refKeyFree(void *p, size_t bytes) { IOFreeData(p, bytes); }
++#endif
++__attribute__((noinline)) IOReturn refKeyCall(IOExternalMethodArguments *args) {
+     if (!refKeyEnabled()) return kAksUnsupported;
+     if (args->scalarInputCount != 1 || !args->scalarInput || args->scalarOutputCount != 0 ||
+         !args->structureInput || !args->structureInputSize) {
+@@ -501,24 +511,26 @@
+         wrapStream,
+         refKeyRandomBytes,
+     };
+-    uint8_t outRaw[3584];
+-    unixnu::aks_refkey::DerBuf outBuf{outRaw, sizeof outRaw};
++    constexpr size_t outSize = 3584, heapSize = outSize + unixnu::aks_refkey::kRefKeyWorkSize;
++    uint8_t *outRaw = static_cast<uint8_t *>(refKeyAlloc(heapSize));
++    if (!outRaw) return kIOReturnNoMemory;
++    unixnu::aks_refkey::DerBuf outBuf{outRaw, outSize};
+     int32_t bag = static_cast<int32_t>(static_cast<uint32_t>(args->scalarInput[0]));
+     int32_t rc = unixnu::aks_refkey::handleRefKeyMethod(
+-        crypto, bag, static_cast<const uint8_t *>(args->structureInput), args->structureInputSize, outBuf);
+-    if (rc != unixnu::aks_refkey::kReturnSuccess) {
+-        unixnu::aks_refkey::wipeBytes(outRaw, sizeof outRaw);
+-        return static_cast<IOReturn>(rc);
+-    }
+-    IOReturn writeRc = kIOReturnSuccess;
+-    if (outBuf.len > 0) {
+-        writeRc = writeOutput(args, outBuf.data, outBuf.len);
+-    } else if (args->structureOutputDescriptor) {
+-        args->structureOutputDescriptorSize = 0;
+-    } else {
+-        args->structureOutputSize = 0;
++        crypto, bag, static_cast<const uint8_t *>(args->structureInput), args->structureInputSize, outBuf, outRaw + outSize);
++    IOReturn writeRc = static_cast<IOReturn>(rc);
++    if (rc == unixnu::aks_refkey::kReturnSuccess) {
++        writeRc = kIOReturnSuccess;
++        if (outBuf.len > 0) {
++            writeRc = writeOutput(args, outBuf.data, outBuf.len);
++        } else if (args->structureOutputDescriptor) {
++            args->structureOutputDescriptorSize = 0;
++        } else {
++            args->structureOutputSize = 0;
++        }
+     }
+-    unixnu::aks_refkey::wipeBytes(outRaw, sizeof outRaw);
++    unixnu::aks_refkey::wipeBytes(outRaw, heapSize);
++    refKeyFree(outRaw, heapSize);
+     return writeRc;
+ }
+ 
+--- a/NativeKeyStoreRefKey.h
++++ b/NativeKeyStoreRefKey.h
+@@ -633,8 +633,11 @@
+ 
+ // ---- Selector 43 multiplexer ----------------------------------------------------------------
+ 
++// work: kRefKeyWorkSize bytes of the caller's, not on its stack: with these buffers there one call came to 13.7 KB of a 16 KB kernel stack.
++constexpr size_t kRefKeyBlobSize = 1024;
++constexpr size_t kRefKeyWorkSize = kRefKeyBlobSize + kMaxPlaintextSize + 64;
+ inline int32_t handleRefKeyMethod(const CryptoOps &crypto, int32_t /*keybagHandle*/,
+-                                  const uint8_t *in, size_t inLen, DerBuf &out) {
++                                  const uint8_t *in, size_t inLen, DerBuf &out, uint8_t *work) {
+     out.reset();
+     const DerView req{in, inLen};
+     if (!dictValidate(req)) return kReturnBadArgument;
+@@ -691,10 +694,8 @@
+         if (int32_t r = checkAcl(edDer, "oe")) return r;
+ 
+         uint8_t keyId[kRefKeyIdSize];
+-        uint8_t blobRaw[1024];
+-        uint8_t cipherRaw[kMaxPlaintextSize + 64];
+-        DerBuf blobDer{blobRaw, sizeof blobRaw};
+-        DerBuf cipherDer{cipherRaw, sizeof cipherRaw};
++        DerBuf blobDer{work, kRefKeyBlobSize};
++        DerBuf cipherDer{work + kRefKeyBlobSize, kRefKeyWorkSize - kRefKeyBlobSize};
+         int32_t r = buildRefKeyBlob(crypto, keyClass, keyType, edDer, keyId, blobDer);
+         if (!r) r = sealPayload(crypto, keyClass, keyId, plain, cipherDer);
+         wipeBytes(keyId, sizeof keyId);

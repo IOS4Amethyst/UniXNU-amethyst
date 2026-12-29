@@ -14,7 +14,7 @@ diff -ruN a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
  #if SYSV_SHM
  #include <sys/shm_internal.h>   /* shmexit */
  #endif /* SYSV_SHM */
-@@ -2060,6 +2066,215 @@
+@@ -2060,6 +2066,227 @@
  	    reason ? (unsigned long long)reason->osr_flags : 0ULL, desc);
  }
  
@@ -86,6 +86,13 @@ diff -ruN a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +	e->frames = (uint32_t)amethyst_crash_capture(e->frame, AMETHYST_FRAMES, e->text, sizeof(e->text), &e->image);
 +}
 +
++/*
++ * Two of launchd's boot tasks are through: bit 0 init_data_protection (a link to seputil), bit 1 launchd_cache_loader. KeyStoreProbe.cpp adds
++ * /arm-io/sep only then: with the node there, init_data_protection waits two minutes for a Secure Enclave, fails, and launchd stops the boot.
++ */
++extern _Atomic uint32_t amethyst_boot_tasks_done;
++_Atomic uint32_t amethyst_boot_tasks_done;
++
 +/* An abnormal end: not exit 0, and not a plain SIGTERM or SIGKILL sent with kill(2). */
 +static void
 +amethyst_exit_note(proc_t p, int rv)
@@ -94,6 +101,11 @@ diff -ruN a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +	const uint32_t ns = reason ? reason->osr_namespace : 0;
 +	const uint64_t code = reason ? reason->osr_code : 0;
 +	const int sig = WTERMSIG(rv);
++	if (strncmp(p->p_name, "seputil", 8) == 0 || strncmp(p->p_name, "init_data_protection", 20) == 0) {
++		atomic_fetch_or_explicit(&amethyst_boot_tasks_done, 1, memory_order_release);
++	} else if (strncmp(p->p_name, "launchd_cache_loader", 20) == 0) {
++		atomic_fetch_or_explicit(&amethyst_boot_tasks_done, 2, memory_order_release);
++	}
 +	if (rv == 0 || ((sig == SIGTERM || sig == SIGKILL) && (ns == 0 || ns == OS_REASON_SIGNAL))) {
 +		return;
 +	}
@@ -230,7 +242,7 @@ diff -ruN a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
  static void
  pid1_exit_diagnostic(proc_t p, int rv)
  {
-@@ -2225,6 +2440,7 @@
+@@ -2225,6 +2452,7 @@
  
  #if __arm64__
  	ui_exit_diagnostic(p, rv);

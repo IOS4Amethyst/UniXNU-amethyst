@@ -200,12 +200,14 @@ void native_aks_state_event(uint32_t message) {
     (void)service->messageClients(message, nullptr);
 }
 extern "C" volatile int amethyst_user_session_status;   // BootWatchdogPolicy.c: usermanagerd's session file, 0 = there
+static volatile int sep_node;                      // sep= in the row: 0 off, 1 waiting for the boot tasks, 2 there, negative: failed; then when, in ms
+static volatile uint32_t sep_node_ms;
 // The [keystore] row (BootLog.c): selector:calls, and for refused calls /number(last result).
 int amethyst_keystore_row(char *row, size_t size) {
     if (!native_aks_calls) return 0;
     int n = snprintf(row, size, "[keystore] opens=%u calls=%u", native_aks_opens, native_aks_calls);
     if (native_aks_keybag_enabled() > 0 && n > 0 && size_t(n) < size)
-        n += snprintf(row + n, size - n, " bag=%x us=%d writes=%u/%u ev=%u(%x)", (uint32_t)aks_keybag_load, amethyst_user_session_status, aks_keybag_writes, aks_keybag_write_failed, aks_events, aks_event_last);
+        n += snprintf(row + n, size - n, " bag=%x us=%d sep=%d/%u writes=%u/%u ev=%u(%x)", (uint32_t)aks_keybag_load, amethyst_user_session_status, sep_node, sep_node_ms, aks_keybag_writes, aks_keybag_write_failed, aks_events, aks_event_last);
     for (unsigned sel = 0; sel < kAksSelectors && n > 0 && size_t(n) + 40 < size; ++sel) {
         if (!aks_count[sel]) continue;
         n += snprintf(row + n, size - n, " %u:%u", sel, aks_count[sel]);
@@ -335,6 +337,38 @@ int amethyst_um_row(unsigned index, char *row, size_t size) {
     }
     return 0;
 }
+// The number pad (/chosen amethyst-sep-node=1): profiled keeps the keyboard type of a passcode only when MobileGestalt says HasSEP, which is
+// "IODeviceTree:/arm-io/sep has a name". A bare entry, no nub: no driver matches on it. Not in the device tree file, and not before the boot tasks
+// are through: init_data_protection (seputil) would wait for a real Secure Enclave and end the boot (kaud157). If they never are, no node.
+extern "C" uint32_t amethyst_boot_tasks_done __attribute__((weak_import));   // kern_exit.c (native-d94-exit-ring.patch)
+static void sep_node_thread(void *, wait_result_t) {
+    for (unsigned i = 0; i < 30000 && __atomic_load_n(&amethyst_boot_tasks_done, __ATOMIC_ACQUIRE) != 3; ++i) IOSleep(10);
+    int result = -1;
+    if (__atomic_load_n(&amethyst_boot_tasks_done, __ATOMIC_ACQUIRE) == 3) {
+        result = -2;
+        IORegistryEntry *parent = IORegistryEntry::fromPath("/arm-io", gIODTPlane), *node = new IORegistryEntry;
+        OSData *name = OSData::withBytes("sep", 4);
+        if (parent && node && name && node->init() && node->setProperty("name", name)) {
+            node->setName("sep", gIODTPlane);
+            if (node->attachToParent(parent, gIODTPlane)) result = 2;
+        }
+        OSSafeReleaseNULL(name);
+        OSSafeReleaseNULL(node);                   // the plane keeps its own reference
+        OSSafeReleaseNULL(parent);
+    }
+    uint64_t now = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+    sep_node_ms = uint32_t(now / 1000000);
+    sep_node = result;
+    thread_terminate(current_thread());
+}
+static void sep_node_start(void) {
+    if (sep_node || !&amethyst_boot_tasks_done || !aks_switch("amethyst-sep-node")) return;
+    thread_t thread = THREAD_NULL;
+    sep_node = 1;
+    if (kernel_thread_start(sep_node_thread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else sep_node = -3;
+}
 // The component asks through these and falls back to the platform's default at -1 (iOS: no per-user bags, no soft lock). The passcode
 // mode is above.
 int native_aks_per_user_not_found(void) { return -1; }
@@ -370,6 +404,7 @@ static void native_keyevents_probe(void) {
     if (native_keyevents_status) return;
     if (native_aks_keybag_enabled() > 0 && !aks_keybag_lock_ptr && (aks_write_lock = IOLockAlloc())) aks_keybag_lock_ptr = IOLockAlloc();
     um_start();
+    sep_node_start();
     native_keyevents_stage = 2;
     IOService *service = native_keyevents_allocate();
     bool initialized = service && service->init();

@@ -30,6 +30,9 @@
 #include <libkern/OSReturn.h>
 #include "AmethystDisplayAudit.h"
 #include "AmethystMemoryAudit.h"
+#include "AmethystMemoryRest.h"
+#include "AmethystTouchPower.h"
+#include "QcomRpmh.h"
 extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __attribute__((weak_import));
 
 // [0] stage (1 mapped, 2 test done, 3 service started, 4 service published, negative: the step that failed), [1] HW_VERSION, [2] DSI_CTRL,
@@ -137,6 +140,76 @@ void displayWake() {
     gRest[8] = uint32_t(ns / 1000);
 }
 
+// The memory's speed while the panel sleeps (AmethystMemoryRest.h). gMemVote: [0] switch, [1] votes low, [2] votes awake, [3] failed, [4] last
+// error, [5] last vote (us), [6] the low command, [7] the awake command, [8] awake votes that needed another try. Under gLock. The votes go
+// through the touch driver's command slot, which it only uses while it starts; a slot in use is left alone.
+volatile uint32_t gMemVote[9];
+volatile uint32_t *gRsc;
+QcomRscLayout gRscLayout;
+uint32_t gMemAddress;
+bool gMemLow;
+
+int sendMemoryVote(uint32_t value) {
+    const uint32_t tcs = AMETHYST_RSC_TCS_OFFSET, base = tcs + gRscLayout.tcs_stride * AMETHYST_RSC_ACTIVE_TCS;
+    auto get = [](uint32_t at) {return gRsc[at / 4];};
+    auto put = [&](const QcomRpmhWrite *w, unsigned n) {
+        for (unsigned i = 0; i < n; ++i) {gRsc[(tcs + w[i].offset) / 4] = w[i].value; __asm__ volatile("dsb sy" ::: "memory");}
+    };
+    if (!(get(base + gRscLayout.status) & 1) || get(base + gRscLayout.control) || get(base + gRscLayout.cmd_enable)) return -16;
+    QcomRpmhWrite writes[16];
+    const unsigned n = qcom_rpmh_active_request(&gRscLayout, AMETHYST_RSC_ACTIVE_TCS, &gMemAddress, &value, 1, writes, 16);
+    if (!n) return -22;
+    const uint64_t began = mach_absolute_time();
+    put(writes, n);
+    bool done = false;
+    for (unsigned i = 0; i < 2000 && !done; ++i) {
+        done = get(base + gRscLayout.cmd_data + 4) & (1u << 16) && get(base + gRscLayout.status) & 1;
+        if (!done) IODelay(10);
+    }
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+    gMemVote[5] = uint32_t(ns / 1000);
+    if (!done) return -110;     // the slot stays busy: every later vote is refused, nothing is overwritten under way
+    put(writes, qcom_rpmh_finish(&gRscLayout, AMETHYST_RSC_ACTIVE_TCS, writes, 16));
+    return 0;
+}
+void memoryRest() {
+    if (!gMemVote[0] || gMemLow) return;
+    const int rc = sendMemoryVote(gMemVote[6]);
+    if (rc) {gMemVote[3] = gMemVote[3] + 1; gMemVote[4] = uint32_t(rc);}
+    if (rc && rc != -110) return;
+    gMemLow = true;             // also after a timeout: it may still arrive
+    gMemVote[1] = gMemVote[1] + 1;
+}
+void memoryWake() {
+    if (!gMemLow) return;
+    int rc = -1;
+    for (unsigned i = 0; i < 5 && rc; ++i) {
+        if (i) {gMemVote[8] = gMemVote[8] + 1; IOSleep(2);}
+        rc = sendMemoryVote(gMemVote[7]);
+    }
+    if (rc) {gMemVote[3] = gMemVote[3] + 1; gMemVote[4] = uint32_t(rc); return;}   // still low: tried again at the next wake
+    gMemLow = false;
+    gMemVote[2] = gMemVote[2] + 1;
+}
+void memoryPrepare() {
+    volatile uint32_t *db = mapRegisters(AMETHYST_CMD_DB_BASE, AMETHYST_CMD_DB_BYTES);
+    gRsc = mapRegisters(AMETHYST_RSC_DRV2, 0x10000);
+    uint8_t *copy = static_cast<uint8_t *>(IOMallocData(AMETHYST_CMD_DB_BYTES));
+    struct amethyst_bcm bcm = {};
+    int rc = -12;
+    if (db && gRsc && copy) {
+        for (uint32_t i = 0; i < AMETHYST_CMD_DB_BYTES; i += 4) {const uint32_t word = db[i / 4]; memcpy(copy + i, &word, 4);}
+        rc = amethyst_bcm_find(copy, AMETHYST_CMD_DB_BYTES, "MC0", &bcm);
+        gRscLayout = qcom_rsc_layout(gRsc[0]);
+    }
+    if (copy) IOFreeData(copy, AMETHYST_CMD_DB_BYTES);
+    if (!rc) {gMemVote[6] = amethyst_memory_vote(&bcm, AMETHYST_MEMORY_LOW); gMemVote[7] = amethyst_memory_vote(&bcm, AMETHYST_MEMORY_AWAKE); gMemAddress = bcm.address;}
+    if (!rc && (!gMemVote[6] || !gMemVote[7])) rc = -34;
+    if (rc) gMemVote[4] = uint32_t(rc);
+    else gMemVote[0] = 1;
+}
+
 // One packet through the TPG FIFO: words is the header word (data0, data1, data type, flags) and the payload words; bytes is what the
 // controller sends (header plus the payload padded to a word). High speed unless lp. Returns 0, or -1 when DMA done never came.
 int sendPacket(const uint32_t *words, unsigned count, bool lp) {
@@ -185,7 +258,9 @@ int dcsShort(uint8_t command) {
 }
 }  // namespace
 
-// The [display0..3], [display off], [display audit] and [memory0..3] rows (BootLog.c): speed low/mean/high.
+extern "C" bool amethyst_chosen_u32(const char *name, uint32_t *value) __attribute__((weak_import));   // AmethystChosen.cpp
+
+// The [memory rest], [display0..3], [display off], [display audit] and [memory0..3] rows (BootLog.c): speed low/mean/high.
 extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size) {
     if (index == 4 && gRest[0])
         return snprintf(row, size, "[display off] level=%u stops=%u starts=%u stuck=%u/%u failed=%x retries=%u blank=%u us=%u clocks=%x", gRest[0], gRest[1],
@@ -197,6 +272,9 @@ extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size
         return snprintf(row, size, "[memory%u] off=%u s=%u mhz=%u/%u/%u n=%u aosd=%u cxsd=%u ddr=%u modes=%u lpm=%u/%u/%u/%u", index - 6, m->screen_off, m->seconds,
                         m->low, m->mean, m->high, m->reads, m->aosd, m->cxsd, m->ddr, m->modes, m->lpm[0], m->lpm[1], m->lpm[2], m->lpm[3]);
     }
+    if (index == 10 && (gMemVote[0] || gMemVote[4]))
+        return snprintf(row, size, "[memory rest] on=%u low=%u awake=%u failed=%u err=%d us=%u again=%u cmd=%x/%x at=%x", gMemVote[0], gMemVote[1], gMemVote[2],
+                        gMemVote[3], int32_t(gMemVote[4]), gMemVote[5], gMemVote[8], gMemVote[6], gMemVote[7], gMemAddress);
     if (index >= 4) return 0;
     const int32_t state = __atomic_load_n(&gAuditState, __ATOMIC_ACQUIRE);
     if (state < 0) return index ? 0 : snprintf(row, size, "[display] failed %d", state);
@@ -232,6 +310,7 @@ extern "C" int amethyst_panel_power(bool on) {
         __atomic_store_n(&native_legacy_panel_off, 0u, __ATOMIC_RELEASE);
         const uint64_t since = __atomic_exchange_n(&amethyst_screen_off_since, 0ull, __ATOMIC_ACQ_REL);
         if (since) __atomic_fetch_add(&amethyst_screen_off_total, mach_absolute_time() - since, __ATOMIC_RELAXED);
+        memoryWake();
         displayWake();
     }
     int rc = dcsShort(on ? 0x11 : 0x28);
@@ -246,6 +325,7 @@ extern "C" int amethyst_panel_power(bool on) {
         }
         __atomic_store_n(&native_legacy_panel_off, 1u, __ATOMIC_RELEASE);
         displayRest();
+        memoryRest();
     }
     IOLockUnlock(gLock);
     if (!rc) native_panel_stats[12] = on ? 1 : 0;
@@ -369,6 +449,8 @@ extern "C" void amethyst_panel_probe(void) {
         chosen->release();
         gRest[0] = level <= 2 ? level : 0;
     }
+    uint32_t memoryOff = 0;
+    if (amethyst_chosen_u32 && amethyst_chosen_u32("amethyst-memory-off", &memoryOff) && memoryOff == 1) memoryPrepare();
     native_panel_stats[12] = 1;
     native_panel_stats[0] = 1;
     if (mode == 1) return;

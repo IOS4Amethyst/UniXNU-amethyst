@@ -20,6 +20,11 @@ struct NativeIOA2Timebase {
 struct NativeIOA2Slew {
     uint32_t enabled;
     uint32_t cum_extra[3];
+    // The quick start, instead of the curve. iOS's HAL (24A446, HALS_IOClock::Update) takes 24 MHz for the host clock until it has stamps, uses
+    // the mean of the last 12 intervals between them and counts that first guess (500 ticks a frame) as one of them. So the first real interval
+    // is a quarter short (300 ticks a frame at 19.2 MHz): the mean is right from the second stamp on. Stamp 0 lies in the past, and stamps 1
+    // and 2 are shown one at a time, NATIVE_IOA2_QUICK_STEP frames apart: the HAL must see every one.
+    uint32_t quick;
 };
 
 struct NativeIOA2ClockState {
@@ -55,6 +60,11 @@ uint64_t native_ioa2_slew_hw_to_sample_frames(uint64_t hw_frames,
                                                const struct NativeIOA2Slew *slew);
 
 void native_ioa2_clock_reset(struct NativeIOA2ClockState *st, uint64_t now_host);
+// The quick start's stamps 1 and 2 (slew->quick); true when one should be published. Call it before clock_on_dma and clock_tick, which leave
+// these two alone. anchor_host is the time of stamp 0, NATIVE_IOA2_QUICK_PAST frames before the start.
+bool native_ioa2_clock_quick(struct NativeIOA2ClockState *st, const struct NativeIOA2Timebase *tb,
+                             const struct NativeIOA2Slew *slew, uint64_t now_host,
+                             uint64_t *out_sample_time, uint64_t *out_host_time);
 
 // Returns true when a new zero-timestamp should be published to IOAudio2EngineStatus.
 bool native_ioa2_clock_on_dma(struct NativeIOA2ClockState *st,

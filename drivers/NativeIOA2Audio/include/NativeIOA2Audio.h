@@ -34,6 +34,13 @@ enum {
     NATIVE_IOA2_EP_MIC = 1u << 2,
     NATIVE_IOA2_EP_ALL = NATIVE_IOA2_EP_SPEAKER | NATIVE_IOA2_EP_RECEIVER | NATIVE_IOA2_EP_MIC,
 };
+// The Speaker's quick start (NativeIOA2Core.h, struct NativeIOA2Slew).
+enum {
+    NATIVE_IOA2_QUICK_SHORT = NATIVE_IOA2_RING_FRAMES / 4u,
+    NATIVE_IOA2_QUICK_STEP = 2880u,          // 60 ms
+    // How far before the start stamp 0 lies: stamp 2's own time is 10 ms before it is shown.
+    NATIVE_IOA2_QUICK_PAST = 2u * NATIVE_IOA2_RING_FRAMES - NATIVE_IOA2_QUICK_SHORT - 2u * NATIVE_IOA2_QUICK_STEP + 480u,
+};
 
 // Optional board-supplied haptic actuator sink callbacks.
 // When omitted (or when start == NULL), no Actuator IOAudio2Device is published
@@ -70,6 +77,10 @@ struct NativeIOA2Config {
     // Default 0 (disabled; exact 0-extra 1:1 wrap spacing).
     uint32_t enable_zts_slew;
     uint32_t zts_slew_cum_extra[3];
+    // The Speaker's quick start instead of the curve (NativeIOA2Core.h, struct NativeIOA2Slew); 19.2 MHz only. Its ring is then filled with
+    // speaker_ring_fill (a stereo frame) at each start, so its reader can tell what iOS has not written yet. Default 0.
+    uint32_t speaker_quick_start;
+    uint32_t speaker_ring_fill;
 
     // Optional Actuator endpoint (published only when enable_actuator && actuator_ops->start).
     bool enable_actuator;

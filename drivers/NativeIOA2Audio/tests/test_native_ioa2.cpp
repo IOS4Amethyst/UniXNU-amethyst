@@ -94,9 +94,31 @@ void test_timebase_and_muldiv() {
     }
 }
 
+// Stamps 1 and 2 come one at a time, with their own times, and the DMA clock goes on from there.
+void test_quick_start() {
+    const uint64_t R = NATIVE_IOA2_RING_FRAMES;
+    const NativeIOA2Slew quick = { 0u, { 0u, 0u, 0u }, 1u };
+    const NativeIOA2Timebase tb = { 400u, 1u };
+    const uint64_t start = 1000000000u, anchor = start - uint64_t(NATIVE_IOA2_QUICK_PAST) * 400u, step = uint64_t(NATIVE_IOA2_QUICK_STEP) * 400u;
+    NativeIOA2ClockState ck = {};
+    uint64_t st = 0, ht = 0;
+    native_ioa2_clock_reset(&ck, anchor);
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + step - 1u, &st, &ht));
+    assert(!native_ioa2_clock_tick(&ck, &tb, &quick, start + step, &st, &ht));
+    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + step + 500u, &st, &ht) && st == R && ht == anchor + (R - R / 4u) * 400u);
+    assert(!native_ioa2_clock_on_dma(&ck, &quick, 3u * R, start + step + 600u, &st, &ht));
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 2u * step, &st, &ht));
+    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + 2u * step + 500u, &st, &ht) && st == 2u * R && ht == anchor + (2u * R - R / 4u) * 400u);
+    assert(ht < start + 2u * step);
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 9u * step, &st, &ht));
+    const uint64_t third = 3u * R - R / 4u;
+    assert(!native_ioa2_clock_on_dma(&ck, &quick, third - 240u, anchor + (third - 240u) * 400u, &st, &ht));
+    assert(native_ioa2_clock_on_dma(&ck, &quick, third + 240u, anchor + (third + 240u) * 400u, &st, &ht) && st == 3u * R && ht == anchor + third * 400u);
+}
+
 void test_slew_math() {
     const uint64_t R = NATIVE_IOA2_RING_FRAMES;
-    NativeIOA2Slew off = { 0u, { 716u, 1126u, 1280u } };
+    NativeIOA2Slew off = { 0u, { 716u, 1126u, 1280u }, 0u };
     for (uint64_t w = 0; w <= 8; ++w) {
         assert(native_ioa2_slew_target_hw_frames(w, nullptr) == w * R);
         assert(native_ioa2_slew_target_hw_frames(w, &off) == w * R);
@@ -109,6 +131,7 @@ void test_slew_math() {
     NativeIOA2Slew on = {
         cfg.enable_zts_slew,
         { cfg.zts_slew_cum_extra[0], cfg.zts_slew_cum_extra[1], cfg.zts_slew_cum_extra[2] },
+        0u,
     };
     assert(native_ioa2_slew_target_hw_frames(0, &on) == 0u);
     assert(native_ioa2_slew_target_hw_frames(1, &on) == R + (R / 4096u) * 716u);
@@ -133,7 +156,7 @@ void test_slew_math() {
 void test_clock_dma_and_fallback() {
     NativeIOA2Timebase tb = {};
     assert(native_ioa2_timebase_init(NATIVE_IOA2_RATE, 625, 12, &tb)); // 400 ticks/frame
-    NativeIOA2Slew slew = { 0u, { 0u, 0u, 0u } };
+    NativeIOA2Slew slew = { 0u, { 0u, 0u, 0u }, 0u };
     NativeIOA2ClockState ck = {};
     uint64_t st = 0, ht = 0;
 
@@ -297,6 +320,7 @@ int main() {
     test_volume_curve();
     test_timebase_and_muldiv();
     test_slew_math();
+    test_quick_start();
     test_clock_dma_and_fallback();
     test_actuator_consume();
     test_config_normalization();

@@ -91,6 +91,7 @@ NativeIOA2Config gConfig = {};
 NativeIOA2ActuatorOps gActuatorOps = {};
 NativeIOA2Timebase gTimebase = {};
 NativeIOA2Slew gSlew = {};
+NativeIOA2Slew gQuickSlew = {};    // the Speaker with speaker_quick_start
 bool gHasActuator = false;
 
 inline void incServiceCounter(unsigned idx) {
@@ -404,11 +405,21 @@ class NativeIOA2Device : public IOAudio2Device {
         }
     }
 
+    bool quickStart() const {return kind == EndpointKind::Speaker && channels == 2u && gQuickSlew.quick;}
+    const NativeIOA2Slew *slew() const {return quickStart() ? &gQuickSlew : &gSlew;}
+
     IOReturn handleStartIO() {
-        const uint64_t now = mach_absolute_time();
+        const bool quick = quickStart();
+        // With the quick start, position 0 lies NATIVE_IOA2_QUICK_PAST frames back.
+        const uint64_t now = mach_absolute_time() - (quick ? native_ioa2_frames_to_ticks(NATIVE_IOA2_QUICK_PAST, &gTimebase) : 0u);
         if (ringMem) {
             void *bytes = ringMem->getBytesNoCopy();
-            if (bytes) memset(bytes, 0, ringMem->getLength());
+            if (bytes && quick) {
+                auto *frames = static_cast<uint32_t *>(bytes);
+                for (size_t i = 0; i < ringMem->getLength() / sizeof(uint32_t); ++i) frames[i] = gConfig.speaker_ring_fill;
+            } else if (bytes) {
+                memset(bytes, 0, ringMem->getLength());
+            }
         }
         if (clockLock) {
             const IOInterruptState state = IOSimpleLockLockDisableInterrupt(clockLock);
@@ -665,7 +676,8 @@ public:
         if (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
             uint64_t sampleTime = 0;
             uint64_t hostTime = 0;
-            if (native_ioa2_clock_on_dma(&clockState, &gSlew, dmaFrames, nowHost, &sampleTime, &hostTime)) {
+            if (native_ioa2_clock_quick(&clockState, &gTimebase, slew(), nowHost, &sampleTime, &hostTime) ||
+                native_ioa2_clock_on_dma(&clockState, slew(), dmaFrames, nowHost, &sampleTime, &hostTime)) {
                 writeEngineStatusLocked(sampleTime, hostTime, seed, false);
             }
         }
@@ -678,7 +690,8 @@ public:
         if (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
             uint64_t sampleTime = 0;
             uint64_t hostTime = 0;
-            if (native_ioa2_clock_tick(&clockState, &gTimebase, &gSlew, mach_absolute_time(), &sampleTime, &hostTime)) {
+            if (native_ioa2_clock_quick(&clockState, &gTimebase, slew(), mach_absolute_time(), &sampleTime, &hostTime) ||
+                native_ioa2_clock_tick(&clockState, &gTimebase, slew(), mach_absolute_time(), &sampleTime, &hostTime)) {
                 writeEngineStatusLocked(sampleTime, hostTime, seed, false);
             }
         }
@@ -858,6 +871,8 @@ extern "C" int native_ioa2_audio_publish_into(const struct NativeIOA2Config *cfg
     gSlew.cum_extra[0] = resolved.zts_slew_cum_extra[0];
     gSlew.cum_extra[1] = resolved.zts_slew_cum_extra[1];
     gSlew.cum_extra[2] = resolved.zts_slew_cum_extra[2];
+    gQuickSlew = {};
+    gQuickSlew.quick = resolved.speaker_quick_start;
     gHasActuator = false;
     gActuatorOps = {};
     if (resolved.enable_actuator && resolved.actuator_ops && resolved.actuator_ops->start) {

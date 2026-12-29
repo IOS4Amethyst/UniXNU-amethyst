@@ -4,15 +4,15 @@ import subprocess, tempfile
 from pathlib import Path
 text = (Path(__file__).resolve().parents[1] / 'package/audio/AmethystAudioProbe.cpp').read_text()
 start = text.index('void fill(int16_t *dst, uint64_t n) {'); end = text.index('\n}\n', start) + 3
-marks = next(l for l in text.split('\n') if l.startswith('constexpr int16_t kReadLeft'))
+marks = '\n'.join(l for l in text.split('\n') if l.startswith(('constexpr int16_t kReadLeft', 'constexpr uint32_t kEarlyFrames', 'constexpr int64_t kJumpTo', 'constexpr int64_t kEarly', 'int16_t gEarly')))
 MAIN = r'''
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-constexpr uint32_t kPeriodFrames = 480, kChannels = 2, NATIVE_IOA2_RING_FRAMES = 8192;
+constexpr uint32_t kPeriodFrames = 480, kChannels = 2, NATIVE_IOA2_RING_FRAMES = 8192, NATIVE_IOA2_QUICK_SHORT = 2048, NATIVE_IOA2_QUICK_STEP = 2880, NATIVE_IOA2_QUICK_PAST = 9056;
 @MARKS@
 struct NativeIOA2SharedState {uint32_t speaker_running, speaker_volume; int16_t *speaker_ring;};
-struct {bool guardOff, tone, wrote; uint32_t toneAtten, toneAt, atten, mode, lag, unwritten; uint64_t first, base; NativeIOA2SharedState *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
+struct {bool guardOff, tone, wrote, begun, early; int64_t earlyFrom, earlyTo; uint32_t toneAtten, toneAt, atten, mode, lag, unwritten; uint64_t first, base; NativeIOA2SharedState *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
 int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[35];
 uint32_t native_ioa2_volume_q15(uint32_t) {return 32768;} uint32_t guard_gain(uint32_t q, uint32_t) {return q;} void limiter_run(int *, int16_t *, uint32_t) {}
 uint64_t nowMs() {return 1234;}
@@ -21,7 +21,7 @@ uint64_t nowMs() {return 1234;}
 static int16_t ring[8192 * 2]; static int16_t val(uint64_t t) {return (int16_t)(1 + t % 30000);}
 static void put(uint64_t at, uint32_t n) {for (uint32_t i = 0; i < n; ++i) {ring[(at + i) % 8192 * 2] = val(at + i); ring[(at + i) % 8192 * 2 + 1] = (int16_t)-val(at + i);}}
 int main() {
-    NativeIOA2SharedState s{1, 100, ring}; gAudio.ioa2 = &s; gAudio.lag = 2400; gAudio.first = 3;
+    NativeIOA2SharedState s{1, 100, ring}; gAudio.ioa2 = &s; gAudio.begun = true; gAudio.lag = 2400; gAudio.first = 3;
     int16_t out[960]; uint64_t written = 0;
     for (uint64_t n = 3; n < 400; ++n) {                       // the reader takes (n-3)*480-2400; iOS writes 512 at a time, 600 ahead
         const int64_t read = (int64_t)(n - 3) * 480 - 2400;

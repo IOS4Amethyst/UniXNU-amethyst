@@ -68,6 +68,11 @@ static const uint8_t *entry(const uint8_t *der, uint32_t n, const char *name) {
             return der + i + 6 + k;
     return nullptr;
 }
+static uint32_t passcodes() {                                     // the configuration's count of passcode changes
+    uint8_t conf[256]; uint32_t n = sizeof conf; assert(!data(31, nullptr, 0, conf, &n));
+    for (uint32_t i = 0; i + 8 <= n; ++i) if (!memcmp(conf + i, "\x0c\x03" "cpg\x02\x01", 7)) return conf[i + 7];
+    abort();
+}
 static uint64_t P(const void *p) {return reinterpret_cast<uintptr_t>(p);}
 // The arguments keybagd uses: kChangeSecretAcm in input 11, no key encryption key.
 static uint32_t change(const void *o, uint64_t on, const void *p, uint64_t n, uint64_t flags = 4) {
@@ -111,7 +116,7 @@ int main() {
     state(false, false, 0);
     assert(told(""));                                             // nothing changed so far
     // Set it: from an empty context, then the plain digits are the passcode and the handle's bytes are not.
-    assert(!change(empty, typed)); state(true, false, 0); assert(told("L"));
+    assert(passcodes() == 0 && !change(empty, typed) && passcodes() == 1); state(true, false, 0); assert(told("L"));
     lock(); state(true, true, 0); assert(told("L")); lock(); lockState(); assert(told(""));
     assert(unlock(typed.h, 16, 0) == WRONG); state(true, true, 1); assert(told(""));
     assert(!unlock("1234", 4, 0)); state(true, false, 0); assert(told("L"));
@@ -130,17 +135,17 @@ int main() {
     Ctx next = context("567890");
     assert(change(context("0000"), next) == WRONG && change(empty, next) == WRONG && change(unknown, next) == BAD && change(typed, unknown) == BAD);
     assert(!verify("1234", 4, 0, nullptr));
-    assert(!change(typed, next) && verify(typed) == WRONG && !verify(next) && !verify("567890", 6, 0, nullptr));
+    assert(passcodes() == 1 && !change(typed, next) && passcodes() == 2 && verify(typed) == WRONG && !verify(next) && !verify("567890", 6, 0, nullptr));
     // With the plain codes, as older callers do; a code of NULs is no request to remove the passcode.
     assert(change("567890", 6, "\0\0", 2, 0) == BAD && !verify(next) && !change("567890", 6, "1111\0", 5, 0) && !verify(context("1111")));
     // Restart with a passcode: known once the bag is read, and the first unlock is announced as such, once.
     events.clear();
     { std::string s0((const char *)test_get_slot(0), 4096), s1((const char *)test_get_slot(1), 4096);
       assert(!native_aks_keybag_load_slots((const uint8_t *)s0.data(), (const uint8_t *)s1.data())); }
-    assert(events.empty() && !(lockState() & 4) && told("L"));
+    assert(events.empty() && !(lockState() & 4) && told("L") && passcodes() == 3);
     assert(!unlock("1111", 4, 0) && told("FL")); lock(); assert(!unlock("1111", 4, 0) && told("LL"));
     // Remove it.
-    assert(change(next, empty) == WRONG && change(context("1111"), empty) == 0); state(false, false, 0); assert(told("L"));
+    assert(change(next, empty) == WRONG && change(context("1111"), empty) == 0 && passcodes() == 4); state(false, false, 0); assert(told("L"));
     assert(!verify(empty, &(mark = context())) && satisfied(mark));
     // keybagd asks who the primary user is and compares with the configuration; anything missing or different fails the change.
     uint8_t who[256], conf[256]; uint32_t whoN = sizeof who, confN = sizeof conf, small = 40;

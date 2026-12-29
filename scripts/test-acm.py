@@ -121,11 +121,14 @@ assert set_data(h2, 1, b'plain') == 0 and passcode(h2) == (0, b'plain')
 # only the keystore's mark satisfies a policy, for the passcode only, for five minutes, until a new code is typed
 assert not policy(h, 'DeviceOwnerAuthentication') and mark(bytes(16)) == INVALID and mark(h) == 0
 assert policy(h, 'DeviceOwnerAuthentication') and not policy(handles[1], 'DeviceOwnerAuthentication')
+# Changing the passcode or turning it off: the checked passcode is enough for exactly this name, and only for the context it was checked for.
+assert policy(h, 'BiometricRatchetAuthentication') and not policy(handles[1], 'BiometricRatchetAuthentication')
+assert not policy(h, 'BiometricRatchetAuthenticationX') and not policy(h, 'BiometricRatchet')
 for name in ('DeviceOwnerAuthenticationWithBiometrics', 'DeviceOwnerAuthenticationWithWatch', 'TouchIdEnrollment', 'DoublePressAndBio', 'HumanPresence', ''):
     assert not policy(h, name), name
 assert good(0x04, h + struct.pack('<II', 1, 0)) == struct.pack('<I', 1) and good(0x04, h + struct.pack('<II', 3, 0)) == bytes(4)
 now += 300; assert policy(h, 'DeviceOwnerAuthentication')
-now += 1; assert not policy(h, 'DeviceOwnerAuthentication')
+now += 1; assert not policy(h, 'DeviceOwnerAuthentication') and not policy(h, 'BiometricRatchetAuthentication')
 for undo in (lambda: set_data(h, 5, b''), lambda: cmd(0x09, h + struct.pack('<II', 2, 0))[0], lambda: cmd(0x06, h)[0]):
     assert mark(h) == 0 and policy(h, 'DeviceOwnerAuthentication') and undo() == 0 and not policy(h, 'DeviceOwnerAuthentication')
 # nobody outside the keystore can add a passcode credential

@@ -83,7 +83,11 @@ static bool contains(const char *text, size_t len, const char *word) {       /* 
 /* Policies that ask for something else than the passcode stay unsatisfied, whatever was checked. */
 static bool passcode_is_enough(const char *policy, size_t len) {
     static const char *const other[] = {"bio", "touchid", "faceid", "watch", "companion", "humanpresence", "doublepress"};
+    /* Stolen Device Protection's policy, asked whenever the passcode is changed or turned off. It wants a face and an hour's wait only while that
+     * protection is on. Here it cannot be: turning it on needs an enrolled face, and its clock (control request 0x1a) is refused. */
+    static const char ratchet[] = "BiometricRatchetAuthentication";
     if (!len) return false;
+    if (len == sizeof ratchet - 1 && !memcmp(policy, ratchet, len)) return true;
     for (unsigned i = 0; i < sizeof other / sizeof *other; ++i) if (contains(policy, len, other[i])) return false;
     return true;
 }

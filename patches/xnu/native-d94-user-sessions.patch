@@ -1,0 +1,57 @@
+diff -ruN a/bsd/kern/kern_mib.c b/bsd/kern/kern_mib.c
+--- a/bsd/kern/kern_mib.c	2026-12-29 22:15:14.924515084 +1300
++++ b/bsd/kern/kern_mib.c	2026-12-29 22:15:44.035657677 +1300
+@@ -777,10 +777,30 @@
+ 	}
+ }
+ 
++/*
++ * amethyst: usermanagerd skips its user sessions on a phone with temporary storage, and with them the place for the passcode's keyboard type.
++ * /chosen ephemeral-storage has to stay for keybagd. So the daemon alone gets "no", once BootWatchdogPolicy.c has written the session files.
++ * Its two early boot tasks (--init and --switch, two arguments each; the daemon has three) keep the old answer: they look for user volumes and
++ * stop the boot when there are none. Not in a header: the GPU objects are checked against the exported ones.
++ */
++extern volatile uint32_t amethyst_user_sessions;
++volatile uint32_t amethyst_user_sessions;
++extern bool amethyst_wants_sessions(struct proc *);
++bool
++amethyst_wants_sessions(struct proc *p)
++{
++	return amethyst_user_sessions != 0 && p != NULL && p->p_argc != 2 &&
++	       strncmp(p->p_comm, "usermanagerd", sizeof(p->p_comm)) == 0;
++}
++
+ static int
+ sysctl_ephemeral_storage
+ (__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+ {
++	if (amethyst_wants_sessions(req->p)) {
++		const uint32_t no = 0;
++		return SYSCTL_OUT(req, &no, sizeof(no));
++	}
+ 	if (property_existence.ephemeral_storage) {
+ 		return SYSCTL_OUT(req, &ephemeral_storage, sizeof(ephemeral_storage));
+ 	} else {
+diff -ruN a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+--- a/bsd/kern/kern_sysctl.c	2026-12-29 22:15:14.924702729 +1300
++++ b/bsd/kern/kern_sysctl.c	2026-12-29 22:15:14.936303609 +1300
+@@ -2252,9 +2252,19 @@
+ 
+ static uint64_t osvariant_status = 0;
+ 
++/* amethyst: kern_mib.c, usermanagerd reads its storage answer from here first. */
++extern bool amethyst_wants_sessions(struct proc *);
++
+ STATIC int
+ sysctl_osvariant_status(__unused struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+ {
++	if (req->newptr == 0 && amethyst_wants_sessions(req->p)) {
++		uint64_t status = osvariant_status;
++		if (((status >> 14) & 3) == OS_VARIANT_S_YES) {
++			status &= ~(1ULL << 14);        /* libsystem_darwin's is_ephemeral, bits 14 and 15: yes (3) becomes no (2) */
++		}
++		return SYSCTL_OUT(req, &status, sizeof(status));
++	}
+ 	if (req->newptr != 0) {
+ 		/*
+ 		 * Can only ever be set by launchd, and only once.

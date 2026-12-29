@@ -278,7 +278,7 @@ static void um_mobilegestalt(uint8_t *buffer, size_t room) {
 }
 extern "C" uint32_t amethyst_multiuser_config(void) __attribute__((weak_import));   // BootWatchdogPolicy.c
 static void um_thread(void *, wait_result_t) {
-    static const char *const logs[2] = {"/private/var/logs/usermanagerd_init.log", "/private/var/logs/usermanagerd.log"};
+    static const char *const logs[2] = {"/private/var/logs/usermanagerd_init.log.0", "/private/var/logs/usermanagerd.log.0"};
     uint64_t at[2] = {0, 0};
     uint8_t *buffer = static_cast<uint8_t *>(IOMallocData(kUmBuffer));
     if (!buffer) {thread_terminate(current_thread()); return;}

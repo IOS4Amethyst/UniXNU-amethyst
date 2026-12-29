@@ -164,6 +164,12 @@ static const char user_session_body[]=SKIP_PLIST_HEAD "<key>NUMENT</key><integer
   "dHJpbmc+PGtleT5NS0JVc2VyU2Vzc2lvbkxpYmluZm9Ib21lRGlyPC9rZXk+PHN0cmluZz4vdmFyL21vYmlsZTwvc3RyaW5nPjxrZXk+TUtCVXNlclNlc3Np"
   "b25Gb3JlZ3JvdW5kPC9rZXk+PHRydWUvPjxrZXk+TUtCVXNlclNlc3Npb25pc1ByaW1hcnk8L2tleT48dHJ1ZS8+PC9kaWN0PjwvYXJyYXk+PC9wbGlzdD4K"
  "</data>" SKIP_PLIST_TAIL;
+// usermanagerd's list of personas. The daemon aborts without this file once it loads its sessions; a list without users is its own "first creation"
+// case and leaves things as they are (no persona on this phone).
+#define USER_PERSONA_FILE USER_SESSION_DIR "/persona.kb"
+static const char user_persona_body[]=SKIP_PLIST_HEAD "<key>UsePersonaManifestVersion</key><integer>1</integer>"
+ "<key>UsePersonaGenerationID</key><integer>1</integer><key>UserPersonaDictionary</key><dict/>" SKIP_PLIST_TAIL;
+extern volatile uint32_t amethyst_user_sessions;   // kern_mib.c (native-d94-user-sessions.patch)
 extern int native_aks_keybag_enabled(void);
 extern void commpage_update_multiuser_config(uint32_t);
 volatile int amethyst_user_session_status=-1;   // -1 off, 0 file there, else the first error; us= in the [keystore] row
@@ -177,7 +183,10 @@ static void amethyst_user_session(proc_t p,uint64_t scratch) {
  (void)skip_setup_mkdir(p,scratch,"/private/var/logs",0);
  int error=skip_setup_mkdir(p,scratch,USER_SESSION_DIR,0);
  if(!error)error=skip_setup_write(p,scratch,USER_SESSION_FILE,user_session_body,0,0);
+ if(!error)error=skip_setup_write(p,scratch,USER_PERSONA_FILE,user_persona_body,0,0);
  amethyst_user_session_status=error;
+ // Only with both files there may the daemon load them: until now it skipped its sessions, because this phone's storage is called temporary.
+ if(!error)amethyst_user_sessions=1;
 }
 
 // One comma-separated label at *c into the policy as a disabled key; advances *c past it.

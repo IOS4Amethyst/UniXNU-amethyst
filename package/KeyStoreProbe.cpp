@@ -190,12 +190,21 @@ void native_aks_call(uint32_t selector, int32_t result) {
     }
     aks_publish();
 }
+// The keystore's lock state changed: Apple's keystore tells its listeners with these messages; the argument is the bag's handle, 0 = the device's.
+static volatile uint32_t aks_events, aks_event_last;
+void native_aks_state_event(uint32_t message) {
+    IOService *service = reinterpret_cast<IOService *>(native_keyevents_service);   // never freed
+    if (!service) return;
+    __atomic_add_fetch(&aks_events, 1u, __ATOMIC_RELAXED);
+    aks_event_last = message;
+    (void)service->messageClients(message, nullptr);
+}
 // The [keystore] row (BootLog.c): selector:calls, and for refused calls /number(last result).
 int amethyst_keystore_row(char *row, size_t size) {
     if (!native_aks_calls) return 0;
     int n = snprintf(row, size, "[keystore] opens=%u calls=%u", native_aks_opens, native_aks_calls);
     if (native_aks_keybag_enabled() > 0 && n > 0 && size_t(n) < size)
-        n += snprintf(row + n, size - n, " bag=%x writes=%u/%u", (uint32_t)aks_keybag_load, aks_keybag_writes, aks_keybag_write_failed);
+        n += snprintf(row + n, size - n, " bag=%x writes=%u/%u ev=%u(%x)", (uint32_t)aks_keybag_load, aks_keybag_writes, aks_keybag_write_failed, aks_events, aks_event_last);
     for (unsigned sel = 0; sel < kAksSelectors && n > 0 && size_t(n) + 40 < size; ++sel) {
         if (!aks_count[sel]) continue;
         n += snprintf(row + n, size - n, " %u:%u", sel, aks_count[sel]);

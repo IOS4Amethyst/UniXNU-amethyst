@@ -8,6 +8,7 @@ from pathlib import Path
 core, acm = Path(sys.argv[1]).resolve(), Path(__file__).resolve().parent.parent / 'package/acm'
 MAIN = r'''
 #undef NDEBUG
+#include <string>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,9 @@ static AcmStore store;
 static uint64_t now = 100;
 static bool ready = true;
 static bool rnd(void *p, size_t n) {for (size_t i = 0; i < n; ++i) static_cast<uint8_t *>(p)[i] = (uint8_t)rand(); return true;}
+static std::string events;                                      // L = lock state changed, F = first unlock
+extern "C" void native_aks_state_event(uint32_t m) {assert(m == 0xe3ffd00d || m == 0xe3ffd00f); events += m == 0xe3ffd00d ? 'L' : 'F';}
+static bool told(const char *want) {const bool ok = events == want; if (!ok) fprintf(stderr, "events %s, want %s\n", events.c_str(), want); events.clear(); return ok;}
 extern "C" bool native_aks_acm_ready(void) {return ready;}
 extern "C" bool native_aks_acm_passcode(const uint8_t h[16], uint8_t *out, size_t cap, size_t *len) {return !acm_store_passcode(&store, h, out, cap, len);}
 extern "C" bool native_aks_acm_mark_verified(const uint8_t h[16]) {return !acm_store_mark_verified(&store, now, h);}
@@ -105,11 +109,12 @@ int main() {
     assert(change(empty, unknown) == BAD && change(unknown, typed) == BAD && change(empty.h, 16, typed.h, 15) == BAD && change(empty.h, 16, twice, 32) == BAD);
     ready = false; assert(change(empty, typed) == UNSUP && !(lockState() >> 22 & 1)); ready = true;
     state(false, false, 0);
+    assert(told(""));                                             // nothing changed so far
     // Set it: from an empty context, then the plain digits are the passcode and the handle's bytes are not.
-    assert(!change(empty, typed)); state(true, false, 0);
-    lock(); state(true, true, 0);
-    assert(unlock(typed.h, 16, 0) == WRONG); state(true, true, 1);
-    assert(!unlock("1234", 4, 0)); state(true, false, 0);
+    assert(!change(empty, typed)); state(true, false, 0); assert(told("L"));
+    lock(); state(true, true, 0); assert(told("L")); lock(); lockState(); assert(told(""));
+    assert(unlock(typed.h, 16, 0) == WRONG); state(true, true, 1); assert(told(""));
+    assert(!unlock("1234", 4, 0)); state(true, false, 0); assert(told("L"));
     // Unlock by handle; an unknown or an empty one is no guess.
     lock();
     assert(unlock(unknown.h, 16, 1) == BAD && unlock(typed.h, 8, 1) == BAD && unlock(context().h, 16, 1) == LOCKED); state(true, true, 0);
@@ -128,8 +133,14 @@ int main() {
     assert(!change(typed, next) && verify(typed) == WRONG && !verify(next) && !verify("567890", 6, 0, nullptr));
     // With the plain codes, as older callers do; a code of NULs is no request to remove the passcode.
     assert(change("567890", 6, "\0\0", 2, 0) == BAD && !verify(next) && !change("567890", 6, "1111\0", 5, 0) && !verify(context("1111")));
+    // Restart with a passcode: known once the bag is read, and the first unlock is announced as such, once.
+    events.clear();
+    { std::string s0((const char *)test_get_slot(0), 4096), s1((const char *)test_get_slot(1), 4096);
+      assert(!native_aks_keybag_load_slots((const uint8_t *)s0.data(), (const uint8_t *)s1.data())); }
+    assert(events.empty() && !(lockState() & 4) && told("L"));
+    assert(!unlock("1111", 4, 0) && told("FL")); lock(); assert(!unlock("1111", 4, 0) && told("LL"));
     // Remove it.
-    assert(change(next, empty) == WRONG && change(context("1111"), empty) == 0); state(false, false, 0);
+    assert(change(next, empty) == WRONG && change(context("1111"), empty) == 0); state(false, false, 0); assert(told("L"));
     assert(!verify(empty, &(mark = context())) && satisfied(mark));
     // keybagd asks who the primary user is and compares with the configuration; anything missing or different fails the change.
     uint8_t who[256], conf[256]; uint32_t whoN = sizeof who, confN = sizeof conf, small = 40;

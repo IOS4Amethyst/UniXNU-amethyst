@@ -218,7 +218,7 @@ int amethyst_keystore_row(char *row, size_t size) {
 // Diagnosis (/chosen amethyst-um-diag=1, test images only): what usermanagerd did with the user session. Fresh images keep Data in RAM, so its own
 // log is gone after the boot. A thread copies the lines of its two logs (each text at most three times) and its session file into memory, and the
 // [um log] and [um kb] rows show them piece by piece, over and over; the number is the offset, for putting the pieces together again.
-static constexpr size_t kUmText = 24 * 1024, kUmFile = 6 * 1024, kUmRead = 4096;
+static constexpr size_t kUmText = 24 * 1024, kUmFile = 6 * 1024, kUmRead = 4096, kUmBuffer = 64 * 1024;
 static char *um_text;
 static uint8_t *um_file;
 static volatile uint32_t um_text_used, um_file_used, um_file_size, um_file_changes;
@@ -259,10 +259,28 @@ static bool um_line_wanted(const uint8_t *line, size_t n) {
     }
     return false;
 }
+// The answer to HasSEP that MobileGestalt keeps for all processes: question 420 (0x1a4) in CacheData, a data object of 0x1947 bytes with 8 bytes per
+// question, then from 0x1678 one byte each that says whether the answer is there (libMobileGestalt of 24A446).
+static volatile int um_has_sep = -1;               // -1 no file, -2 no such data, -3 not answered, else the answer
+static void um_mobilegestalt(uint8_t *buffer, size_t room) {
+    size_t got = 0;
+    uint64_t size = 0;
+    if (um_read("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist", 0,
+                buffer, room, &got, &size)) {um_has_sep = -1; return;}
+    static const uint8_t mark[4] = {0x4f, 0x11, 0x19, 0x47};
+    for (size_t i = 0; i + 4 + 0x1947 <= got; ++i) {
+        if (memcmp(buffer + i, mark, 4)) continue;
+        const uint8_t *data = buffer + i + 4;
+        um_has_sep = data[0x1678 + 420] == 1 ? data[420 * 8] : -3;
+        return;
+    }
+    um_has_sep = -2;
+}
+extern "C" uint32_t amethyst_multiuser_config(void) __attribute__((weak_import));   // BootWatchdogPolicy.c
 static void um_thread(void *, wait_result_t) {
     static const char *const logs[2] = {"/private/var/logs/usermanagerd_init.log", "/private/var/logs/usermanagerd.log"};
     uint64_t at[2] = {0, 0};
-    uint8_t *buffer = static_cast<uint8_t *>(IOMallocData(kUmFile));
+    uint8_t *buffer = static_cast<uint8_t *>(IOMallocData(kUmBuffer));
     if (!buffer) {thread_terminate(current_thread()); return;}
     for (;; IOSleep(2000)) {
         if (!aks_data_ready()) continue;
@@ -290,6 +308,7 @@ static void um_thread(void *, wait_result_t) {
                 if (!start) break;                                            // no whole line yet
             }
         }
+        um_mobilegestalt(buffer, kUmBuffer);
         const int err = um_read("/private/var/keybags/usersession.kb", 0, buffer, kUmFile, &got, &size);
         um_file_error = err;
         if (!err && (got != um_file_used || memcmp(buffer, um_file, got))) {
@@ -311,7 +330,8 @@ static void um_start(void) {
 int amethyst_um_row(unsigned index, char *row, size_t size) {
     static uint32_t text_at, file_at;
     if (!um_text || !um_file || size < 400) return 0;
-    if (!index) return snprintf(row, size, "[um] log=%d text=%u file=%d size=%u changes=%u", um_log_error, um_text_used, um_file_error, um_file_size, um_file_changes);
+    if (!index) return snprintf(row, size, "[um] log=%d text=%u file=%d size=%u changes=%u user=%x hassep=%d", um_log_error, um_text_used, um_file_error,
+                                um_file_size, um_file_changes, amethyst_multiuser_config ? amethyst_multiuser_config() : ~0u, um_has_sep);
     if (index <= 4) {
         const uint32_t used = __atomic_load_n(&um_text_used, __ATOMIC_ACQUIRE);
         if (text_at >= used) {text_at = 0; if (index > 1) return 0;}

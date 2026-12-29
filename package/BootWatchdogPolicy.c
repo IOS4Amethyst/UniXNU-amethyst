@@ -8,6 +8,7 @@
 #include <sys/fcntl.h>
 #include <sys/stat.h>
 #include <pexpert/pexpert.h>
+#include <arm/cpu_capabilities.h>   // the comm page address of multiuser_config
 
 static const char policy_head[] =
  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -166,10 +167,14 @@ static const char user_session_body[]=SKIP_PLIST_HEAD "<key>NUMENT</key><integer
 extern int native_aks_keybag_enabled(void);
 extern void commpage_update_multiuser_config(uint32_t);
 volatile int amethyst_user_session_status=-1;   // -1 off, 0 file there, else the first error; us= in the [keystore] row
+// What UserManagement's currentUser reads; usermanagerd can change it.
+uint32_t amethyst_multiuser_config(void) {return *(volatile uint32_t *)(_COMM_PAGE_MULTIUSER_CONFIG+_COMM_PAGE_RW_OFFSET);}
 static void amethyst_user_session(proc_t p,uint64_t scratch) {
  if(native_aks_keybag_enabled()<=0)return;
  // The user in front, without the multi-user bit: UserManagement takes an ID of 500 or less as "no user".
  commpage_update_multiuser_config(USER_SESSION_UID);
+ // usermanagerd's own log: a fresh Data has no such folder, and the daemon does not make it.
+ (void)skip_setup_mkdir(p,scratch,"/private/var/logs",0);
  int error=skip_setup_mkdir(p,scratch,USER_SESSION_DIR,0);
  if(!error)error=skip_setup_write(p,scratch,USER_SESSION_FILE,user_session_body,0,0);
  amethyst_user_session_status=error;

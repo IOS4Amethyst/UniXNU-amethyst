@@ -29,6 +29,7 @@
 #include <pexpert/pexpert.h>
 #include <libkern/OSReturn.h>
 #include "AmethystDisplayAudit.h"
+#include "AmethystMemoryAudit.h"
 extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __attribute__((weak_import));
 
 // [0] stage (1 mapped, 2 test done, 3 service started, 4 service published, negative: the step that failed), [1] HW_VERSION, [2] DSI_CTRL,
@@ -47,6 +48,7 @@ extern "C" {volatile uint32_t amethyst_screen_offs; volatile uint64_t amethyst_s
 // 5 s; frames per second measured over a second at each.
 static struct amethyst_audit gAudits[4];
 static uint32_t gAuditFps[4];
+static struct amethyst_memory gMemory[4];   // the [memory0..3] rows, taken with gAudits
 static int32_t gAuditState;     // 1 running, 2 done, negative: failed
 // Where the audit is (kaud133 gave no rows and no reason): 1 mapping, 2 waiting, 3 reading, 4 counting frames; and how often it woke up.
 static volatile uint32_t gAuditStep, gAuditTurns;
@@ -183,12 +185,18 @@ int dcsShort(uint8_t command) {
 }
 }  // namespace
 
-// The [display0..3] and [display off] rows (BootLog.c).
+// The [display0..3], [display off], [display audit] and [memory0..3] rows (BootLog.c): speed low/mean/high.
 extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size) {
     if (index == 4 && gRest[0])
         return snprintf(row, size, "[display off] level=%u stops=%u starts=%u stuck=%u/%u failed=%x retries=%u blank=%u us=%u clocks=%x", gRest[0], gRest[1],
                         gRest[2], gRest[3], gRest[4], gRest[5], gRest[6], gRest[7], gRest[8], gRest[9]);
     if (index == 5) return snprintf(row, size, "[display audit] state=%d step=%u turns=%u", gAuditState, gAuditStep, gAuditTurns);
+    if (index >= 6 && index < 10) {
+        const struct amethyst_memory *m = &gMemory[index - 6];
+        if (!__atomic_load_n(&m->taken, __ATOMIC_ACQUIRE)) return 0;
+        return snprintf(row, size, "[memory%u] off=%u s=%u mhz=%u/%u/%u n=%u aosd=%u cxsd=%u ddr=%u modes=%u lpm=%u/%u/%u/%u", index - 6, m->screen_off, m->seconds,
+                        m->low, m->mean, m->high, m->reads, m->aosd, m->cxsd, m->ddr, m->modes, m->lpm[0], m->lpm[1], m->lpm[2], m->lpm[3]);
+    }
     if (index >= 4) return 0;
     const int32_t state = __atomic_load_n(&gAuditState, __ATOMIC_ACQUIRE);
     if (state < 0) return index ? 0 : snprintf(row, size, "[display] failed %d", state);
@@ -253,12 +261,18 @@ volatile uint32_t *gAudit[3];
 
 uint32_t auditRead(void *, uint32_t block, uint32_t offset) {return gAudit[block][offset / 4];}
 
+volatile uint32_t *gMemoryClock, *gSleepStats;
+
+uint32_t sleepStat(void *, uint32_t offset) {return gSleepStats[offset / 4];}
+
 // Reads only, four times per boot, then the thread ends.
 void displayAudit() {
     gAuditStep = 1;
     gAudit[0] = gClocks;
     gAudit[1] = mapRegisters(0xae36000, 0x1000);
     gAudit[2] = gDsi;
+    gMemoryClock = mapRegisters(0x240ba000, 0x1000);
+    gSleepStats = mapRegisters(0xc3f0000, 0x400);
     if (!gAudit[0] || !gAudit[1]) {__atomic_store_n(&gAuditState, -12, __ATOMIC_RELEASE); return;}
     __atomic_store_n(&gAuditState, 1, __ATOMIC_RELEASE);
     static const struct {bool off; uint32_t seconds;} when[4] = {{false, 5}, {true, 10}, {true, 60}, {false, 5}};
@@ -283,6 +297,15 @@ void displayAudit() {
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
             gAuditFps[slot] = ns ? uint32_t(uint64_t(frames) * 1000000000ull / ns) : 0;
+        }
+        if (gMemoryClock && gSleepStats) {
+            struct amethyst_memory m = {};
+            uint32_t sum = 0;
+            for (unsigned i = 0; i < 50; ++i) {amethyst_memory_speed(&m, gMemoryClock[AMETHYST_MEMORY_PERIOD / 4], &sum); IOSleep(20);}
+            amethyst_memory_counts(&m, sleepStat, nullptr);
+            m.screen_off = off; m.seconds = same;
+            gMemory[slot] = m;
+            __atomic_store_n(&gMemory[slot].taken, 1u, __ATOMIC_RELEASE);
         }
         a.screen_off = off;
         a.seconds = same;

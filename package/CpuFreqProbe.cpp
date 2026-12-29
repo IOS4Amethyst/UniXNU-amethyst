@@ -63,6 +63,7 @@ volatile uint32_t native_cpufreq_throttle[9];
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 extern volatile uint32_t amethyst_thermal_limits[8] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));   // 1 while the panel sleeps (AmethystPanel.cpp)
 void amethyst_thermal_probe(void) __attribute__((weak_import));
 uint64_t sheng_cpu_idle_mach(int cpu);
 }
@@ -245,6 +246,7 @@ void governorThread(void *, wait_result_t) {
         const bool framing = t < frameEnd;
         if (framing) native_cpufreq_frame[1] = native_cpufreq_frame[1] + 1;
         const bool boost = t < boostEnd;
+        const bool screenOff = &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
         uint64_t busy[3] = {};   // per mille of the busiest CPU
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = sheng_cpu_idle_mach((int)c), di = idle - lastIdle[c];
@@ -289,7 +291,7 @@ void governorThread(void *, wait_result_t) {
             if (d > 0) {
                 quiet[d] = busy[d] < 100 ? quiet[d] + 1 : 0;
                 if (boost) want = l.count - 1;
-                else if (quiet[d] < 12)
+                else if (quiet[d] < 12 && !screenOff)     // nobody waits for the first frame of a burst with the screen off
                     while (want + 1 < l.count && l.khz[want] * 2 < l.khz[l.count - 1]) ++want;
             }
             const unsigned top = thermalTop(d);

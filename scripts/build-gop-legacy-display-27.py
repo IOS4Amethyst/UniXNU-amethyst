@@ -793,6 +793,14 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
      AES_OUT / 'NativeAES.o', AES_OUT / 'NativeAES.late.o'])
 compile_cpp(ROOT / 'kits' / KIT / 'AmethystAes.cpp', OUT / 'AmethystAes.o', touch_cpp_kept)
 input_objects += [AES_OUT / 'NativeAES.late.o', AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', OUT / 'AmethystAes.o']
+# The credential manager stand-in (package/acm; /chosen amethyst-acm=1). Its classes register late, like the keystore's.
+ACM = ROOT / 'kits' / KIT / 'acm'
+compile_c(ACM / 'AcmStore.c', OUT / 'AcmStore.o', touch_c_kept)
+for stem in ('AmethystAcm', 'AcmStart'):
+    compile_cpp(ACM / (stem + '.cpp'), OUT / (stem + '.o'), ('-mgeneral-regs-only',) + touch_cpp_kept)
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystAcm.cpp',
+     OUT / 'AmethystAcm.o', OUT / 'AmethystAcm.late.o'])
+input_objects += [OUT / 'AcmStore.o', OUT / 'AmethystAcm.late.o', OUT / 'AcmStart.o']
 keyevents_late = keyevents / 'NativeKeyStoreEvents.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp',
      keyevents / 'NativeKeyStoreEvents.o', keyevents_late])

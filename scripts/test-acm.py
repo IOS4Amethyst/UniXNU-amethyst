@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""The credential manager's store (package/acm/AcmStore.c) on the host, driven through ctypes with the requests iOS 27.0.1 sends.
+Passcodes are encrypted here with the cryptography package, not with the code under test. Uses address and undefined sanitizers when
+CC can (python then needs libasan preloaded: this script restarts itself with it)."""
+import ctypes, os, struct, subprocess, sys, tempfile
+from pathlib import Path
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+here = Path(__file__).resolve().parent.parent / 'package/acm'
+CC = os.environ.get('CC', 'cc')
+asan = subprocess.run([CC, '-print-file-name=libasan.so'], capture_output=True, text=True).stdout.strip()
+if '/' in asan and 'libasan' not in os.environ.get('LD_PRELOAD', ''):
+    os.execve(sys.executable, [sys.executable, *sys.argv], dict(os.environ, LD_PRELOAD=asan, ASAN_OPTIONS='detect_leaks=0'))
+work = tempfile.TemporaryDirectory()
+lib = Path(work.name) / 'acm.so'
+subprocess.run([CC, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-DACM_HOST_TEST', '-shared', '-fPIC', '-I', here,
+                *(['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if '/' in asan else []), here / 'AcmStore.c', '-o', lib], check=True)
+acm = ctypes.CDLL(str(lib))
+RANDOM = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t)
+random_ok = True
+@RANDOM
+def random(dst, n):
+    if random_ok: ctypes.memmove(dst, os.urandom(n), n)
+    return random_ok
+
+store = ctypes.create_string_buffer(1 << 20)      # larger than AcmStore, checked below
+acm.acm_store_init(store, random)
+now = 1000
+def cmd(op, payload=b'', room=4096):
+    data = struct.pack('<IB3x', 1, op) + payload
+    src = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)         # exact size: reading past it is an error
+    out = (ctypes.c_uint8 * max(room, 1))()
+    size = ctypes.c_size_t(room)
+    rc = acm.acm_store_command(store, ctypes.c_uint64(now), src, ctypes.c_size_t(len(data)), out if room else None, ctypes.byref(size))
+    assert size.value <= room and (rc == 0 or size.value == 0)
+    return rc, bytes(out[:size.value])
+def good(*a, **k):
+    rc, out = cmd(*a, **k)
+    assert rc == 0, rc
+    return out
+def new(op=0x24): return good(op)[:16]
+def param(version=2): return struct.pack('<III', 1, 0x0e, 1) + bytes([version])
+def set_data(h, kind, data, params=b''): return cmd(0x28, h + struct.pack('<II', kind, len(data)) + data + params)[0]
+def get_data(h, kind, size_only=0, room=4096): return cmd(0x29, h + struct.pack('<IB', kind, size_only), room)
+def passcode(h, cap=128):
+    out, n = (ctypes.c_uint8 * cap)(), ctypes.c_size_t(99)
+    rc = acm.acm_store_passcode(store, h, out, ctypes.c_size_t(cap), ctypes.byref(n))
+    return rc, bytes(out[:n.value])
+def mark(h): return acm.acm_store_mark_verified(store, ctypes.c_uint64(now), h)
+def policy(h, name): 
+    out = good(0x03, h + name.encode() + b'\0' + bytes(8))
+    satisfied, kind, state, _, size = struct.unpack_from('<5I', out)
+    assert len(out) == 24 and kind == 1 and size == 4 and (state == 2) == bool(satisfied)
+    return satisfied
+def encrypt(h, seed, text):
+    key = HKDF(hashes.SHA256(), 32, salt=h, info=b'acm_transport').derive(seed)
+    iv = os.urandom(16)
+    return b'\2' + iv + AESGCM(key).encrypt(iv, text, None)
+
+INVALID, NO_MEMORY, NOTHING, OVERFLOW = -3, -4, -7, -16
+UNSUPPORTED, DENIED = 0xe00002c7 - (1 << 32), 0xe00002e2 - (1 << 32)
+# handles: random, all different, the three ways to make one, the two ways to open one
+handles = [new() for _ in range(20)]
+assert len(set(handles)) == 20 and len({h[:8] for h in handles}) == 20
+assert len(good(0x01)) == 17 and len(good(0x34)) == 21
+h = handles[0]
+assert good(0x25, h) == bytes([1, 0, 0, 0, 0, 1, 0, 0, 0]) and good(0x12, h) == bytes([1, 0, 0, 0, 0])
+assert cmd(0x25, bytes(16))[0] == INVALID and cmd(0x13, h)[0] == 0 and cmd(0x25, h[:15])[0] == INVALID
+# an empty context means an empty passcode; an unknown one is refused
+assert passcode(h) == (0, b'') and passcode(bytes(16))[0] == INVALID
+# typed codes: types 5 (not readable) and 7, encrypted with the context's seed
+rc, seed = get_data(h, 13)
+assert rc == 0 and len(seed) == 32 and get_data(h, 13)[1] == seed and get_data(handles[1], 13)[1] != seed
+assert get_data(h, 13, 1)[1] == struct.pack('<I', 32) and get_data(h, 13, room=31)[0] == OVERFLOW
+assert set_data(h, 13, bytes(32)) == DENIED and get_data(h, 13)[1] == seed
+for kind in (5, 7):
+    for text in (b'1', b'1234', b'123456', 'påsscode'.encode(), b'x' * 128):
+        blob = encrypt(h, seed, text)
+        assert set_data(h, kind, blob, param()) == 0 and passcode(h) == (0, text)
+        assert get_data(h, kind) == ((0, blob) if kind == 7 else (DENIED, b''))
+    assert get_data(h, 12 - kind)[0] == (DENIED if kind == 7 else NOTHING)      # the other type was cleared
+    # damaged, for another context, unknown encoding: refused, never taken as the passcode itself
+    bad = bytearray(encrypt(h, seed, b'1234')); bad[20] ^= 1
+    assert set_data(h, kind, bytes(bad), param()) == 0 and passcode(h) == (INVALID, b'')
+    assert set_data(h, kind, encrypt(handles[1], seed, b'1234'), param()) == 0 and passcode(h) == (INVALID, b'')
+    assert set_data(h, kind, b'1234', param(9)) == INVALID
+    assert set_data(h, kind, b'') == 0 and passcode(h) == (0, b'')              # setCredential:nil
+    assert set_data(h, kind, encrypt(h, seed, b'y' * 128), param()) == 0 and passcode(h, 127)[0] == INVALID
+assert set_data(h, 7, b'') == 0 and get_data(h, 7)[0] == NOTHING and get_data(h, 7 | 1 << 16)[0] == NOTHING
+h2 = new()
+assert set_data(h2, 5, encrypt(h2, bytes(32), b'1234'), param()) == 0 and passcode(h2)[0] == INVALID    # no seed was asked for
+assert set_data(h2, 1, b'plain') == 0 and passcode(h2) == (0, b'plain')
+# only the keystore's mark satisfies a policy, for the passcode only, for five minutes, until a new code is typed
+assert not policy(h, 'DeviceOwnerAuthentication') and mark(bytes(16)) == INVALID and mark(h) == 0
+assert policy(h, 'DeviceOwnerAuthentication') and not policy(handles[1], 'DeviceOwnerAuthentication')
+for name in ('DeviceOwnerAuthenticationWithBiometrics', 'DeviceOwnerAuthenticationWithWatch', 'TouchIdEnrollment', 'DoublePressAndBio', 'HumanPresence', ''):
+    assert not policy(h, name), name
+assert good(0x04, h + struct.pack('<II', 1, 0)) == struct.pack('<I', 1) and good(0x04, h + struct.pack('<II', 3, 0)) == bytes(4)
+now += 300; assert policy(h, 'DeviceOwnerAuthentication')
+now += 1; assert not policy(h, 'DeviceOwnerAuthentication')
+for undo in (lambda: set_data(h, 5, b''), lambda: cmd(0x09, h + struct.pack('<II', 2, 0))[0], lambda: cmd(0x06, h)[0]):
+    assert mark(h) == 0 and policy(h, 'DeviceOwnerAuthentication') and undo() == 0 and not policy(h, 'DeviceOwnerAuthentication')
+# nobody outside the keystore can add a passcode credential
+for op in (0x05, 0x0f):
+    assert cmd(op, h + struct.pack('<I', 2) + bytes(0x88))[0] == UNSUPPORTED and not policy(h, 'DeviceOwnerAuthentication')
+# the ratchet's status: not armed; nothing else of the secure processor
+status = h + struct.pack('<5I', 0, 12, 1, 2, 0)
+out = good(0x33, status, room=0x400)
+assert out == struct.pack('<I', 0x200) + bytes(0x200) and cmd(0x33, status, room=0x203)[0] == OVERFLOW
+assert cmd(0x33, h + struct.pack('<5I', 0, 12, 1, 3, 0))[0] == UNSUPPORTED and cmd(0x33, status + b'\0')[0] == UNSUPPORTED
+# environment, feature question, unknown commands, short and wild requests
+assert cmd(0x19, struct.pack('<I', 5))[0] == NOTHING and cmd(0x2c, struct.pack('<I', 5) + b'abc')[0] == 0 and good(0x19, struct.pack('<I', 5)) == b'abc'
+assert cmd(0x2c, struct.pack('<I', 5) + bytes(129))[0] == OVERFLOW and good(0x16, b'\0') == b'\0'
+for op in (0, 0x07, 0x1a, 0x2e, 0x32, 0x35, 0x3f, 0x40, 0xff): assert cmd(op, h + bytes(16))[0] == UNSUPPORTED
+assert set_data(h, 20, bytes(257)) == OVERFLOW and cmd(0x28, h + struct.pack('<II', 7, 0xffffffff) + b'12')[0] == INVALID
+assert cmd(0x28, h + struct.pack('<II', 20, 1) + b'x' + struct.pack('<III', 1, 14, 0xffffffff))[0] == INVALID
+import random as rnd
+rnd.seed(1)
+for _ in range(30000):
+    body = bytearray((h if rnd.random() < .8 else b'') + bytes(rnd.choice((0, 1, 2, 7, 12, 14, 255, rnd.randrange(256))) for _ in range(rnd.randrange(60))))
+    cmd(rnd.randrange(0x41), bytes(body), rnd.choice((0, 1, 4, 21, 600)))
+# contexts: delete, the pool is never full, the oldest unverified one goes first
+acm.acm_store_init(store, random)
+keep = new(); assert mark(keep) == 0
+first = new(); rest = [new() for _ in range(126)]
+assert acm.acm_store_contexts(store) == 128
+good(0x13, first)                                   # used again: no longer the oldest
+extra = new()
+assert acm.acm_store_contexts(store) == 128 and policy(keep, 'DeviceOwnerAuthentication') and cmd(0x13, first)[0] == 0
+assert cmd(0x13, rest[0])[0] == INVALID and cmd(0x13, extra)[0] == 0
+assert cmd(0x02, extra)[0] == 0 and cmd(0x02, extra)[0] == 0 and cmd(0x13, extra)[0] == INVALID and acm.acm_store_contexts(store) == 127
+random_ok = False; assert cmd(0x24)[0] == NO_MEMORY
+row = ctypes.create_string_buffer(400)
+n = acm.acm_store_row(store, row, ctypes.c_size_t(400))
+assert 0 < n < 400 and keep.hex().encode() not in row.value
+for size in (1, 8, 60, 100): acm.acm_store_row(store, ctypes.create_string_buffer(size), ctypes.c_size_t(size))
+print(row.value.decode())
+print('PASS')

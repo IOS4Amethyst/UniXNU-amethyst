@@ -167,6 +167,7 @@ void surveySmmu(void) {
 extern "C" void amethyst_touch_snapshot(void);
 extern "C" void amethyst_buttons_hid_start(void) __attribute__((weak_import));
 extern "C" void amethyst_aes_start(void) __attribute__((weak_import));
+extern "C" void amethyst_acm_start(void) __attribute__((weak_import));     // acm/AcmStart.cpp
 extern "C" void sheng_gpu_power_probe(void) __attribute__((weak_import));
 extern "C" void native_keystore_probe(void) __attribute__((weak_import));   // KeyStoreProbe.cpp (asteroids), V47   // GpuPowerProbe.cpp (asteroids), V42
 extern "C" void sheng_cpufreq_probe(void) __attribute__((weak_import));
@@ -255,6 +256,7 @@ extern "C" void amethyst_touch_snapshot(void) {
     if(sheng_cpufreq_probe)sheng_cpufreq_probe();
     if(sheng_cpufreq_poll)sheng_cpufreq_poll();
     if(amethyst_aes_start)amethyst_aes_start();   // once, AmethystAes.cpp
+    if(amethyst_acm_start)amethyst_acm_start();
     if(amethyst_buttons_hid_start)amethyst_buttons_hid_start();
     if(amethyst_wifi_probe)amethyst_wifi_probe();
     // Wi-Fi (asteroids' Ath11kWifi stack): both return at once without wifi=2+ / wifi=5, or after their first start.

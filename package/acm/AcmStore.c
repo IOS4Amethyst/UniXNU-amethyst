@@ -10,7 +10,7 @@ extern int snprintf(char *, size_t, const char *, ...) __attribute__((format(pri
 #endif
 
 enum {DATA_PLAIN = 1, DATA_SECURE = 5, DATA_READABLE = 7, DATA_SEED = 13, DATA_SEED2 = 14};
-enum {PARAM_ENCODING = 0x0e, ENCODING_V2 = 2, SEED_BYTES = 32};
+enum {PARAM_ENCODING = 0x0e, ENCODING_V2 = 2, SEED_BYTES = 32, V2_EXTRA = 33};
 enum {REQ_PASSCODE_VALIDATED = 1, REQ_SATISFIED = 2, CRED_PASSCODE = 1, CRED_PASSPHRASE = 2};
 
 static uint32_t get32(const uint8_t *p) {return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;}
@@ -107,28 +107,64 @@ static int32_t verify_policy(AcmStore *s, AcmContext *c, uint64_t now, const uin
     return ACM_OK;
 }
 
+/* The parameters after a data request, u32 count and {u32 id, u32 len, bytes}: how the data is (or shall be) encoded. LocalAuthentication always
+ * says it: 2 encrypted, 0 as it is, 0 also with no data at all (Settings' empty old passcode). ManagedConfiguration says nothing: as it is. */
+static bool encoding_of(const uint8_t *in, size_t inSize, size_t at, bool *encoded) {
+    *encoded = false;
+    if (inSize - at < 4) return true;
+    uint32_t count = get32(in + at);
+    for (at += 4; count; --count) {
+        if (inSize - at < 8) return false;
+        const uint32_t id = get32(in + at), n = get32(in + at + 4);
+        at += 8;
+        if (n > inSize - at) return false;
+        if (id == PARAM_ENCODING && n) {
+            if (in[at] && in[at] != ENCODING_V2) return false;
+            *encoded = in[at] == ENCODING_V2;
+        }
+        at += n;
+    }
+    return true;
+}
+
+/* The other direction of acm_decrypt_transport_v2: [2][iv 16][ciphertext][tag 16], AES-256-GCM. out: len + V2_EXTRA bytes. */
+static void encrypt_transport_v2(const uint8_t handle[ACM_HANDLE], const uint8_t seed[SEED_BYTES], const uint8_t iv[16],
+                                 const uint8_t *text, size_t len, uint8_t *out) {
+    static const uint8_t info[14] = {'a', 'c', 'm', '_', 't', 'r', 'a', 'n', 's', 'p', 'o', 'r', 't', 1};
+    uint8_t prk[32], key[32], rk[240], h[16] = {0}, j0[16] = {0}, tag[16] = {0}, block[16] = {0}, ctr[16];
+    acm_hmac_sha256(handle, ACM_HANDLE, seed, SEED_BYTES, NULL, 0, prk);
+    acm_hmac_sha256(prk, sizeof prk, info, sizeof info, NULL, 0, key);
+    acm_aes256_expand_key(key, rk);
+    acm_aes256_encrypt_block(rk, block, h);
+    acm_gcm_ghash_update(j0, h, iv, 16);
+    acm_put_be64(block + 8, 128);
+    acm_gcm_ghash_update(j0, h, block, 16);
+    out[0] = ENCODING_V2;
+    memcpy(out + 1, iv, 16);
+    memcpy(ctr, j0, 16);
+    for (size_t i = 0; i < len; ++i) {
+        if (!(i & 15)) {acm_gcm_inc32(ctr); acm_aes256_encrypt_block(rk, ctr, block);}
+        out[17 + i] = (uint8_t)(text[i] ^ block[i & 15]);
+    }
+    acm_gcm_ghash_update(tag, h, out + 17, len);
+    memset(block, 0, 8);
+    acm_put_be64(block + 8, (uint64_t)len * 8);
+    acm_gcm_ghash_update(tag, h, block, 16);
+    acm_aes256_encrypt_block(rk, j0, block);
+    for (int i = 0; i < 16; ++i) out[17 + len + (size_t)i] = tag[i] ^ block[i];
+    acm_secure_zero(prk, sizeof prk);
+    acm_secure_zero(key, sizeof key);
+    acm_secure_zero(rk, sizeof rk);
+    acm_secure_zero(h, sizeof h);
+    acm_secure_zero(block, sizeof block);
+}
+
 static int32_t set_data(AcmStore *s, AcmContext *c, const uint8_t *in, size_t inSize) {
     if (inSize < 32) return ACM_INVALID;
     const uint32_t type = get32(in + 24), len = get32(in + 28);
     if (len > inSize - 32) return ACM_INVALID;
     bool encoded = false;
-    /* then u32 count and {u32 id, u32 len, bytes} */
-    size_t at = 32 + (size_t)len;
-    if (inSize - at >= 4) {
-        uint32_t count = get32(in + at);
-        for (at += 4; count; --count) {
-            if (inSize - at < 8) return ACM_INVALID;
-            const uint32_t id = get32(in + at), n = get32(in + at + 4);
-            at += 8;
-            if (n > inSize - at) return ACM_INVALID;
-            if (id == PARAM_ENCODING && n) {
-                /* LocalAuthentication always says how: 0 is as it is, also with no data at all (Settings' empty old passcode). */
-                if (in[at] && in[at] != ENCODING_V2) return ACM_INVALID;
-                encoded = in[at] == ENCODING_V2;
-            }
-            at += n;
-        }
-    }
+    if (!encoding_of(in, inSize, 32 + (size_t)len, &encoded)) return ACM_INVALID;
     if (type == DATA_SEED || type == DATA_SEED2) return ACM_DENIED;      /* ours to make */
     if (is_passcode(type)) {
         c->verified = 0;
@@ -142,31 +178,50 @@ static int32_t set_data(AcmStore *s, AcmContext *c, const uint8_t *in, size_t in
     return rc;
 }
 
+/* The key material LocalAuthentication encrypts with: made at the first request, then the same for the context's life. */
+static AcmSlot *seed_of(AcmStore *s, AcmContext *c, uint32_t type) {
+    AcmSlot *slot = slot_of(c, type);
+    if (slot) return slot;
+    uint8_t seed[SEED_BYTES];
+    if (!s->random || !s->random(seed, sizeof seed)) return NULL;
+    const int32_t rc = slot_set(c, type, seed, sizeof seed, false);
+    acm_secure_zero(seed, sizeof seed);
+    return rc ? NULL : slot_of(c, type);
+}
+
 static int32_t get_data(AcmStore *s, AcmContext *c, const uint8_t *in, size_t inSize, uint8_t *out, size_t *outSize, size_t room) {
     if (inSize < 29) return ACM_INVALID;
     const uint32_t type = get32(in + 24) & 0xffff, property = get32(in + 24) >> 16;
     s->lastType = type;
     if (property) return ACM_NOTHING;
     if (type == DATA_SECURE) return ACM_DENIED;
-    AcmSlot *slot = slot_of(c, type);
-    if (!slot && (type == DATA_SEED || type == DATA_SEED2)) {
-        uint8_t seed[SEED_BYTES];
-        if (!s->random || !s->random(seed, sizeof seed)) return ACM_NO_MEMORY;
-        const int32_t rc = slot_set(c, type, seed, sizeof seed, false);
-        acm_secure_zero(seed, sizeof seed);
-        if (rc) return rc;
-        slot = slot_of(c, type);
-    }
-    if (!slot) return ACM_NOTHING;
+    bool encoded;
+    if (!encoding_of(in, inSize, 29, &encoded)) return ACM_INVALID;
+    AcmSlot *slot = type == DATA_SEED || type == DATA_SEED2 ? seed_of(s, c, type) : slot_of(c, type);
+    if (!slot) return type == DATA_SEED || type == DATA_SEED2 ? ACM_NO_MEMORY : ACM_NOTHING;
+    /* The reader says which form it wants, whoever put the passcode in: LocalAuthentication stores it encrypted, profiled reads it as text. */
+    const bool decrypt = slot->encoded && !encoded, encrypt = is_passcode(type) && !slot->encoded && encoded;
+    if (decrypt && slot->len <= V2_EXTRA) return ACM_INVALID;
+    size_t len = decrypt ? slot->len - V2_EXTRA : encrypt ? slot->len + V2_EXTRA : slot->len;
     if (in[28]) {
         if (room < 4) return ACM_INVALID;
-        put32(out, slot->len);
+        put32(out, (uint32_t)len);
         *outSize = 4;
         return ACM_OK;
     }
-    if (room < slot->len) return ACM_OVERFLOW;
-    memcpy(out, slot->bytes, slot->len);
-    *outSize = slot->len;
+    if (room < len) return ACM_OVERFLOW;
+    if (decrypt) {
+        const AcmSlot *seed = slot_of(c, DATA_SEED);
+        if (!seed || !acm_decrypt_transport_v2(c->handle, seed->bytes, slot->bytes, slot->len, out, room, &len)) return ACM_INVALID;
+    } else if (encrypt) {
+        uint8_t iv[16];
+        const AcmSlot *seed = seed_of(s, c, DATA_SEED);
+        if (!seed || !s->random(iv, sizeof iv)) return ACM_NO_MEMORY;
+        encrypt_transport_v2(c->handle, seed->bytes, iv, slot->bytes, slot->len, out);
+    } else {
+        memcpy(out, slot->bytes, len);
+    }
+    *outSize = len;
     return ACM_OK;
 }
 

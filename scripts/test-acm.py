@@ -43,7 +43,7 @@ def good(*a, **k):
 def new(op=0x24): return good(op)[:16]
 def param(version=2): return struct.pack('<III', 1, 0x0e, 1) + bytes([version])
 def set_data(h, kind, data, params=b''): return cmd(0x28, h + struct.pack('<II', kind, len(data)) + data + params)[0]
-def get_data(h, kind, size_only=0, room=4096): return cmd(0x29, h + struct.pack('<IB', kind, size_only), room)
+def get_data(h, kind, size_only=0, room=4096, params=b''): return cmd(0x29, h + struct.pack('<IB', kind, size_only) + params, room)
 def passcode(h, cap=128):
     out, n = (ctypes.c_uint8 * cap)(), ctypes.c_size_t(99)
     rc = acm.acm_store_passcode(store, h, out, ctypes.c_size_t(cap), ctypes.byref(n))
@@ -54,8 +54,12 @@ def policy(h, name):
     satisfied, kind, state, _, size = struct.unpack_from('<5I', out)
     assert len(out) == 24 and kind == 1 and size == 4 and (state == 2) == bool(satisfied)
     return satisfied
+def key_of(h, seed): return HKDF(hashes.SHA256(), 32, salt=h, info=b'acm_transport').derive(seed)
+def decrypt(h, seed, blob):
+    assert blob[0] == 2
+    return AESGCM(key_of(h, seed)).decrypt(blob[1:17], blob[17:], None)
 def encrypt(h, seed, text):
-    key = HKDF(hashes.SHA256(), 32, salt=h, info=b'acm_transport').derive(seed)
+    key = key_of(h, seed)
     iv = os.urandom(16)
     return b'\2' + iv + AESGCM(key).encrypt(iv, text, None)
 
@@ -79,11 +83,28 @@ for kind in (5, 7):
     for text in (b'1', b'1234', b'123456', 'påsscode'.encode(), b'x' * 128):
         blob = encrypt(h, seed, text)
         assert set_data(h, kind, blob, param()) == 0 and passcode(h) == (0, text)
-        assert get_data(h, kind) == ((0, blob) if kind == 7 else (DENIED, b''))
+        assert get_data(h, kind, params=param()) == ((0, blob) if kind == 7 else (DENIED, b''))
+        # profiled reads it as text: no parameters, or encoding 0 (kaud149: it got the encrypted bytes and aborted with 'nil argument')
+        none = struct.pack('<I', 0)
+        for params in (b'', none, param(0)):
+            assert get_data(h, kind, params=params) == ((0, text) if kind == 7 else (DENIED, b''))
+            assert get_data(h, kind, 1, params=params) == ((0, struct.pack('<I', len(text))) if kind == 7 else (DENIED, b''))
+        if kind == 7:
+            assert get_data(h, 7, room=len(text)) == (0, text) and get_data(h, 7, room=len(text) - 1)[0] == OVERFLOW
+            assert get_data(h, 7, 1, params=param())[1] == struct.pack('<I', len(blob)) and get_data(h, 7, params=param(9))[0] == INVALID
+            # stored as text (ManagedConfiguration does), wanted encrypted (LocalAuthentication does)
+            assert set_data(h, 7, text) == 0 and get_data(h, 7) == (0, text) and get_data(h, 7, 1, params=param())[1] == struct.pack('<I', len(text) + 33)
+            one, two = (get_data(h, 7, params=param())[1] for _ in range(2))
+            assert decrypt(h, seed, one) == decrypt(h, seed, two) == text and one != two and passcode(h) == (0, text)
+            assert get_data(h, 7, params=param(), room=len(text) + 32)[0] == OVERFLOW
+            fresh = new(); assert set_data(fresh, 7, text) == 0 and decrypt(fresh, get_data(fresh, 13)[1], get_data(fresh, 7, params=param())[1]) == text
+            made = new(); assert set_data(made, 7, text) == 0
+            blob2 = get_data(made, 7, params=param())[1]; assert decrypt(made, get_data(made, 13)[1], blob2) == text
+            assert cmd(0x02, fresh)[0] == 0 and cmd(0x02, made)[0] == 0 and set_data(h, kind, blob, param()) == 0
     assert get_data(h, 12 - kind)[0] == (DENIED if kind == 7 else NOTHING)      # the other type was cleared
     # damaged, for another context, unknown encoding: refused, never taken as the passcode itself
     bad = bytearray(encrypt(h, seed, b'1234')); bad[20] ^= 1
-    assert set_data(h, kind, bytes(bad), param()) == 0 and passcode(h) == (INVALID, b'')
+    assert set_data(h, kind, bytes(bad), param()) == 0 and passcode(h) == (INVALID, b'') and get_data(h, kind) == (INVALID if kind == 7 else DENIED, b'')
     assert set_data(h, kind, encrypt(handles[1], seed, b'1234'), param()) == 0 and passcode(h) == (INVALID, b'')
     assert set_data(h, kind, b'1234', param(9)) == INVALID and set_data(h, kind, b'1234', param(1)) == INVALID
     # not encoded (0): what -[LACACMHelper setData:type:encoded:error:] sends for an empty passcode; Settings aborts when it is refused

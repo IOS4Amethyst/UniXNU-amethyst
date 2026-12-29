@@ -199,12 +199,13 @@ void native_aks_state_event(uint32_t message) {
     aks_event_last = message;
     (void)service->messageClients(message, nullptr);
 }
+extern "C" volatile int amethyst_user_session_status;   // BootWatchdogPolicy.c: usermanagerd's session file, 0 = there
 // The [keystore] row (BootLog.c): selector:calls, and for refused calls /number(last result).
 int amethyst_keystore_row(char *row, size_t size) {
     if (!native_aks_calls) return 0;
     int n = snprintf(row, size, "[keystore] opens=%u calls=%u", native_aks_opens, native_aks_calls);
     if (native_aks_keybag_enabled() > 0 && n > 0 && size_t(n) < size)
-        n += snprintf(row + n, size - n, " bag=%x writes=%u/%u ev=%u(%x)", (uint32_t)aks_keybag_load, aks_keybag_writes, aks_keybag_write_failed, aks_events, aks_event_last);
+        n += snprintf(row + n, size - n, " bag=%x us=%d writes=%u/%u ev=%u(%x)", (uint32_t)aks_keybag_load, amethyst_user_session_status, aks_keybag_writes, aks_keybag_write_failed, aks_events, aks_event_last);
     for (unsigned sel = 0; sel < kAksSelectors && n > 0 && size_t(n) + 40 < size; ++sel) {
         if (!aks_count[sel]) continue;
         n += snprintf(row + n, size - n, " %u:%u", sel, aks_count[sel]);

@@ -165,7 +165,7 @@ static const char user_session_body[]=SKIP_PLIST_HEAD "<key>NUMENT</key><integer
  "</data>" SKIP_PLIST_TAIL;
 extern int native_aks_keybag_enabled(void);
 extern void commpage_update_multiuser_config(uint32_t);
-volatile int amethyst_user_session_status=-1;   // -1 off, 0 file there, else the first error
+volatile int amethyst_user_session_status=-1;   // -1 off, 0 file there, else the first error; us= in the [keystore] row
 static void amethyst_user_session(proc_t p,uint64_t scratch) {
  if(native_aks_keybag_enabled()<=0)return;
  // The user in front, without the multi-user bit: UserManagement takes an ID of 500 or less as "no user".
@@ -173,7 +173,6 @@ static void amethyst_user_session(proc_t p,uint64_t scratch) {
  int error=skip_setup_mkdir(p,scratch,USER_SESSION_DIR,0);
  if(!error)error=skip_setup_write(p,scratch,USER_SESSION_FILE,user_session_body,0,0);
  amethyst_user_session_status=error;
- printf("amethyst user session: %d\n",error);
 }
 
 // One comma-separated label at *c into the policy as a disabled key; advances *c past it.

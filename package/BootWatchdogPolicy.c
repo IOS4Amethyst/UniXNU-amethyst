@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <pexpert/pexpert.h>
 #include <arm/cpu_capabilities.h>   // the comm page address of multiuser_config
+#include <pexpert/device_tree.h>
 
 static const char policy_head[] =
  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -214,6 +215,40 @@ static int append_job(const char **cursor) {
  *cursor=*e?e+1:e;return 0;
 }
 
+// amethyst /chosen switches (u32, set with scripts/adt-chosen-u32.py): amethyst-auth-jobs=1 leaves the Apple ID/iCloud jobs
+// enabled (identityservicesd, familycircled, amsengagementd, adid) so Settings and the account daemons can reach the network;
+// amethyst-fairplay-jobs=1 leaves fairplayd.H2 enabled. Off by default: a missing, zero or wrong-sized property changes nothing,
+// so the shipped sheng-lite policy stays byte-identical. read_chosen_u32 returns 0 when absent/invalid.
+static int read_chosen_u32(const char *name) {
+ DTEntry chosen=NULL;const void *value=NULL;unsigned size=0;uint32_t u=0;
+ if(SecureDTLookupEntry(NULL,"/chosen",&chosen)==kSuccess &&
+    SecureDTGetProperty(chosen,name,&value,&size)==kSuccess && value!=NULL && size==sizeof(uint32_t)) {
+  memcpy(&u,value,sizeof(u));
+ }
+ return (int)u;
+}
+// The labels amethyst-auth-jobs=1 drops from lite_jobs (the Apple ID / iCloud account daemons).
+static int is_auth_job(const char *c,size_t n) {
+ static const char *const names[]={"com.apple.identityservicesd","com.apple.familycircled","com.apple.amsengagementd","com.apple.adid"};
+ for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i)
+  if(strlen(names[i])==n && memcmp(names[i],c,n)==0)return 1;
+ return 0;
+}
+// The one label amethyst-fairplay-jobs=1 drops (fairplayd.H2; the A2 it is on the iPad is not in lite_jobs).
+static int is_fairplay_job(const char *c,size_t n) {
+ static const char name[]="com.apple.fairplayd.H2";
+ return strlen(name)==n && memcmp(name,c,n)==0;
+}
+// append_job for the lite list, skipping the labels the /chosen switches leave enabled.
+static int append_lite_job(const char **cursor,int omit_auth,int omit_fairplay) {
+ const char *c=*cursor,*e=c;while(*e && *e!=',')++e;
+ size_t n=(size_t)(e-c);
+ if(n && ((omit_auth && is_auth_job(c,n)) || (omit_fairplay && is_fairplay_job(c,n)))) {
+  *cursor=*e?e+1:e;return 0;
+ }
+ return append_job(cursor);
+}
+
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  proc_t p=process;
  int enabled=0,error=0,fd=-1;int32_t result=0;
@@ -241,7 +276,10 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(!enabled && !jobs[0] && !lite)return 0;
  policy[0]=0;strlcat(policy,policy_head,sizeof(policy));
  if(enabled)strlcat(policy,policy_watchdogd,sizeof(policy));
- if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
+ // amethyst /chosen switches: leave auth / fairplayd.H2 jobs enabled in the lite list when set, else the policy is unchanged.
+ int omit_auth=read_chosen_u32("amethyst-auth-jobs")!=0;
+ int omit_fairplay=read_chosen_u32("amethyst-fairplay-jobs")!=0;
+ if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_lite_job(&c,omit_auth,omit_fairplay)))return error;}
  if(lite==2) {
   const char *icon_agent="com.apple.iconservices.iconservicesagent";
   if((error=append_job(&icon_agent)))return error;

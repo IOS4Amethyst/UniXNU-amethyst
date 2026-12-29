@@ -74,7 +74,7 @@ static void cpu_top_store(struct cpu_top_prev *table, uint64_t tid, uint64_t cpu
 // "S" rows: pid, thread, then pc, lr and the callers' return addresses. Shared cache addresses are without the slide, as `ipsw dyld a2s`
 // takes them. Only reads: the registers saved at the thread's last entry into the kernel (it may run on meanwhile, then the stack is only
 // roughly right) and its frame chain through its own map. This worker may wait for a page; the log writer never does.
-static unsigned cpu_top_stack(thread_t thread, int pid, char (*rows)[120], unsigned n) {
+static unsigned cpu_top_stack(thread_t thread, int pid, char (*rows)[120], unsigned n, char tag) {
   const uint64_t mask = (1ull << 39) - 1;
   uint64_t frames[20]; unsigned count = 0;
   task_t task = get_threadtask(thread);
@@ -94,11 +94,32 @@ static unsigned cpu_top_stack(thread_t thread, int pid, char (*rows)[120], unsig
   }
   vm_map_deallocate(map);
   for (unsigned i = 0; i < count && n < CpuTopRows; ) {
-    unsigned at = (unsigned)snprintf(rows[n], 120, "S %d t%llu", pid, (unsigned long long)thread->thread_id);
+    unsigned at = (unsigned)snprintf(rows[n], 120, "%c %d t%llu", tag, pid, (unsigned long long)thread->thread_id);
     for (unsigned k = 0; k < 10 && i < count; ++k, ++i)
       if (at < 109) at += (unsigned)snprintf(rows[n] + at, 120 - at, " %llx",
           (unsigned long long)(frames[i] >= 0x180000000ull && frames[i] - slide >= 0x180000000ull ? frames[i] - slide : frames[i]));
     ++n;
+  }
+  return n;
+}
+// "R" rows, only with the screen off: the user thread that is put on a core most often, caught while it runs. An "S" row of such a
+// thread shows only where it waits (its run loop); what it does between two waits is in the registers of its other kernel entries. For
+// 150 ms this worker looks every 50 us and keeps up to three stacks it has not reported before. At most ten times a boot, 20 s apart.
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+static unsigned cpu_top_burst(thread_t thread, int pid, char (*rows)[120], unsigned n) {
+  static uint64_t seen[32]; static unsigned known;
+  unsigned kept = 0;
+  for (unsigned look = 0; look < 3000 && kept < 3 && known < 32; ++look, delay(50)) {
+    if (!thread->active || !thread->machine.upcb) break;
+    const uint64_t pc = get_saved_state_pc(thread->machine.upcb), lr = get_saved_state_lr(thread->machine.upcb),
+                   key = (pc * 31 + lr) * 31 + get_saved_state_fp(thread->machine.upcb);
+    unsigned i = 0;
+    while (i < known && seen[i] != key) ++i;
+    if (i < known) continue;
+    seen[known++] = key;
+    if (thread->state & TH_WAIT) continue;           // where it waits: known from now on, not reported
+    n = cpu_top_stack(thread, pid, rows, n, 'R');
+    ++kept;
   }
   return n;
 }
@@ -154,9 +175,22 @@ static void cpu_top_pass(uint64_t window) {
     if (user++ == want) break;
   }
   if (sampled) thread_reference(sampled);
+  static unsigned bursts, burst_wait;
+  thread_t busy = THREAD_NULL; int busy_pid = 0;
+  if (burst_wait) --burst_wait;
+  else if (window && bursts < 10 && &native_legacy_panel_off && native_legacy_panel_off) {
+    uint64_t span = 0; absolutetime_to_nanoseconds(window, &span); span /= NSEC_PER_MSEC;
+    const struct cpu_top_waker *w = cpu_top_wakers;
+    while (w < cpu_top_wakers + CpuTopWakers && w->pid <= 0) ++w;
+    if (w < cpu_top_wakers + CpuTopWakers && w->runs * 1000ull >= 100 * (span ? span : 1))
+      queue_iterate(&threads, thread, thread_t, threads) if (thread->thread_id == w->tid) {
+        busy = thread; busy_pid = w->pid; thread_reference(busy); ++bursts; burst_wait = 10;
+        break;
+      }
+  }
   lck_mtx_unlock(&tasks_threads_lock);
   cpu_top_side ^= 1;
-  if (!window) return;
+  if (!window) return;   // nothing was sampled either
   // The processes with the most time, then their names (proc_name takes the proc list lock: outside tasks_threads_lock).
   struct {int pid; uint64_t delta, faults;} procs[CpuTopProcs];
   memset(procs, 0, sizeof procs);
@@ -185,6 +219,10 @@ static void cpu_top_pass(uint64_t window) {
       snprintf(rows[n++], 120, "P %3llu.%llu%% %d %.19s", (unsigned long long)(procs[i].delta * 100 / window),
                (unsigned long long)(procs[i].delta * 1000 / window % 10), procs[i].pid, a);
   }
+  if (busy) {            // first, so the stacks are not cut off at the end of the table
+    n = cpu_top_burst(busy, busy_pid, rows, n);
+    thread_deallocate(busy);
+  }
   // "F" row: page faults since the start of each of these processes; two passes give the rate.
   if (n < CpuTopRows) {
     unsigned at = (unsigned)snprintf(rows[n], 120, "F");
@@ -206,7 +244,7 @@ static void cpu_top_pass(uint64_t window) {
              (unsigned long long)b->tid, (unsigned long long)b->at);
   }
   if (sampled) {
-    n = cpu_top_stack(sampled, sampled_pid, rows, n);
+    n = cpu_top_stack(sampled, sampled_pid, rows, n, 'S');
     thread_deallocate(sampled);
   }
   cpu_top_count[side] = n;

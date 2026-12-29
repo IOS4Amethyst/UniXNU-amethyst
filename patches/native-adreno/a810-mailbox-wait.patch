@@ -1,0 +1,57 @@
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -96,6 +96,9 @@
+ IOBufferMemoryDescriptor *gMailbox=nullptr;
+ volatile uint32_t *gMailboxWords=nullptr;
+ volatile bool gPollerStarted=false;
++/* True once the owner's task was given the mailbox page: only then can a request appear. Written under g.lock; the poller reads it
++ * once without the lock as a hint and again under it. Its address is the poller's sleep event (as in UniXNU's newer driver). */
++bool gMailboxMapped=false;
+ }
+ class AGXDeviceUserClient;
+ /* The render server's connection serves the mailbox; it is retained while set (under g.lock), so the poller never runs on a freed object. */
+@@ -284,6 +287,13 @@
+     thread_set_thread_name(current_thread(),"sheng-gpu-mailbox");
+     uint32_t last=0;
+     for(;;) {
++        /* A request is a store into the shared page, so nothing can signal it; the page being mapped can. Without this wait the
++         * thread ran 750 times a second for the whole life of the phone, also with the screen off (kaud162). */
++        if(!gMailboxMapped) {
++            IOLockLock(g.lock);
++            while(!gMailboxMapped)IOLockSleep(g.lock,&gMailboxMapped,THREAD_UNINT);
++            IOLockUnlock(g.lock);
++        }
+         IOSleep(1);
+         if(!gMailboxOwner || !gMailboxWords)continue;
+         const uint32_t request=gMailboxWords[1];
+@@ -386,7 +396,7 @@
+             }
+         }
+         if(gMailboxOwner)gMailboxOwner->release();
+-        retain();gMailboxOwner=this;
++        retain();gMailboxOwner=this;gMailboxMapped=false;
+     }
+     IOLockUnlock(g.lock);
+     if(core)delete core;
+@@ -433,7 +443,7 @@
+     IOLockLock(g.lock);
+     IOReturn status=kIOReturnSuccess;
+     AGXDeviceUserClient *mailbox=nullptr;
+-    if(gMailboxOwner==this) {mailbox=gMailboxOwner;gMailboxOwner=nullptr;}
++    if(gMailboxOwner==this) {mailbox=gMailboxOwner;gMailboxOwner=nullptr;gMailboxMapped=false;}
+     if(live_) {
+         const uint64_t peak=core_->windowPeak();
+         status=core_->releaseAll(&g.clock,2000000);
+@@ -480,7 +490,11 @@
+         return kIOReturnSuccess;
+     }
+     if(type==NativeAdrenoMailboxType) {
+-        if(live_ && gMailbox && gMailboxOwner==this) {
++        IOLockLock(g.lock);
++        const bool serve=live_ && gMailbox && gMailboxOwner==this;
++        if(serve) {gMailboxMapped=true;IOLockWakeup(g.lock,&gMailboxMapped,true);}
++        IOLockUnlock(g.lock);
++        if(serve) {
+             gMailbox->retain();
+             *memory=gMailbox;
+             *options=kIOMapAnywhere;   /* ordinary cached memory: both sides are CPUs, so it is coherent */

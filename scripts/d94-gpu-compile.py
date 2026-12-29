@@ -96,7 +96,8 @@ def stage(archive, output, cpu_page_bytes=4096):
     if cpu_page_bytes == 16384:
         # a810-map-here: map GPU buffers through the driver for processes whose sandbox filters the map call.
         # a810-accelerator-class-family: Apple's two service classes, so both the app rule and SpringBoard's profile match.
-        for name in ('a810-16k-cpu-pages.patch', 'a810-map-here.patch', 'a810-accelerator-class-family.patch'):
+        for name in ('a810-16k-cpu-pages.patch', 'a810-map-here.patch', 'a810-accelerator-class-family.patch',
+                     'a810-mailbox-wait.patch'):   # the mailbox thread sleeps until its page is mapped (upstream's fix)
             run(['git', '-C', output / 'NativeAdreno', 'apply', '--whitespace=error', patches / 'native-adreno' / name])
     (output / 'NativeAdreno' / '.amethyst-cpu-page-bytes').write_text(str(cpu_page_bytes) + '\n')
 

@@ -2290,6 +2290,7 @@ static const char *const log_group_arg[LogGroups] = {"log-gpu", "log-display", "
 static uint32_t log_group_on;
 // Tag prefixes by group, the first match wins ("gpu dcvs" before "gpu"); a tag in no list is a system row.
 static const struct {const char *prefix; uint8_t group;} log_tags[] = {
+  {"display off", LogSys}, {"display audit", LogSys}, {"display0", LogSys}, {"display1", LogSys}, {"display2", LogSys}, {"display3", LogSys},   // AmethystPanel.cpp
   {"metal shaders", LogSys}, {"metal table", LogSys},   // the Metal driver's refusals, short and wanted in every log
   {"gpu dcvs", LogPower}, {"gpu", LogGpu}, {"ring", LogGpu}, {"ib]", LogGpu}, {"fence", LogGpu}, {"metal", LogGpu}, {"mfb", LogGpu},
   {"bo ", LogGpu}, {"vm ", LogGpu}, {"import", LogGpu}, {"walk", LogGpu}, {"coherence", LogGpu},

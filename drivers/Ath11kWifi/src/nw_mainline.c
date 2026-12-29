@@ -261,6 +261,19 @@ void nw_wifi_power(int enabled) {
   if (scan_waiting) { scan_waiting = false; scan_ack_pending = true; }
   clear_connection(enabled ? NW_STA_IDLE : NW_STA_OFF); epoch++; lx_shared_spin_unlock(&boundary_lock);
 }
+/* Asked from any thread, applied by the worker. Off is the start: the module comes up without power saving. */
+static unsigned power_save_wanted, power_save_applied;
+volatile int nw_wifi_power_save_result[3];   /* on now, changes, last error */
+void nw_wifi_power_save(int enabled) { __atomic_store_n(&power_save_wanted, enabled ? 1u : 0u, __ATOMIC_RELEASE); }
+static void power_save_run(void) {
+  const unsigned wanted = __atomic_load_n(&power_save_wanted, __ATOMIC_ACQUIRE);
+  if (wanted == power_save_applied) return;
+  power_save_applied = wanted;   /* a refusal is not repeated until the wish changes */
+  const int result = nw_cfg80211_power_save(wanted);
+  if (result) nw_wifi_power_save_result[2] = result; else nw_wifi_power_save_result[0] = wanted;
+  nw_wifi_power_save_result[1] = nw_wifi_power_save_result[1] + 1;
+  lx_log(6, "wifi: power saving %s: %d", wanted ? "on" : "off", result);
+}
 int nw_wifi_bss_count(void) { lx_shared_spin_lock(&boundary_lock); unsigned count = bss_count; lx_shared_spin_unlock(&boundary_lock); return count; }
 int nw_wifi_bss_get(int index, struct nw_bss_info *out) {
   if (!out) return -EINVAL; lx_shared_spin_lock(&boundary_lock);
@@ -349,6 +362,7 @@ static void transmit(void) {
   }
 }
 void nw_mainline_run(void) {
+  power_save_run();
   bool timed_out = false;
   lx_shared_spin_lock(&boundary_lock);
   if (join_waiting && lx_now_ms() >= join_deadline) {

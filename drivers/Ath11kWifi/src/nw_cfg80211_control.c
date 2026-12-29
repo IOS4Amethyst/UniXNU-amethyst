@@ -465,6 +465,21 @@ int nw_cfg80211_set_power(int enabled) {
   if (enabled) radio_enabled = result == 0;
   rtnl_unlock(); return result;
 }
+int nw_cfg80211_power_save(int enabled) {
+  if (!primary) return -ENODEV;
+  struct wireless_dev *wdev = primary->ieee80211_ptr;
+  struct cfg80211_registered_device *rdev = wiphy_to_rdev(wdev->wiphy);
+  if (!rdev->ops->set_power_mgmt) return -EOPNOTSUPP;
+  int result = 0;
+  rtnl_lock(); wiphy_lock(wdev->wiphy);
+  if (wdev->ps != !!enabled) {
+    /* An interface that is down takes the value when it opens (cfg80211's NETDEV_UP). */
+    if (netif_running(primary)) result = rdev_set_power_mgmt(rdev, primary, !!enabled, wdev->ps_timeout);
+    if (!result) wdev->ps = !!enabled;
+  }
+  wiphy_unlock(wdev->wiphy); rtnl_unlock();
+  return result;
+}
 static void ready(struct work_struct *work) {
   (void)work;
   if (primary && observer.ready) observer.ready(primary);

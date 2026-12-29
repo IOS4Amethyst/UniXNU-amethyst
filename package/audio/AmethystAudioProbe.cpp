@@ -126,6 +126,12 @@ constexpr unsigned kMicRuns = 8;
 extern "C" {volatile int32_t amethyst_mic_runs[kMicRuns][4]; volatile uint32_t native_mic_regs[16]; volatile uint8_t amethyst_mic_codec[16];
     volatile int32_t amethyst_mic_tests[6][5]; volatile int32_t amethyst_mic_sweep[14]; volatile uint32_t amethyst_mic_done[5];}
 
+// restAudio: [0] results of the last release (0 good), [1] rests, [2] wakes, [3] the last microphone wake's result, [4] and [5] the last speaker
+// and microphone wake (ms), [6] failed wakes, [7] resting now (1 speaker, 2 microphone). The [rest] row, AmethystPanel.cpp.
+extern "C" {volatile int32_t amethyst_audio_rest[8];}
+extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));   // 1 while the panel sleeps (AmethystPanel.cpp)
+extern "C" bool amethyst_chosen_u32(const char *name, uint32_t *value) __attribute__((weak_import));   // AmethystChosen.cpp
+
 namespace {
 constexpr uint32_t kIntentSize = 512, kIntentCount = 20, kRing = 16, kMessage = 128;
 constexpr uint32_t kPort = 0x2001;                   // our GPR port; every answer comes back to it
@@ -264,8 +270,12 @@ struct Audio {
     bool micReady, capturing, micMuted;
     uint32_t micRun, micEpoch, micFails, capRun, capInFlight;
     uint64_t capNext, capDone, capFirst, unmuteAt, micRetryAt, capLast;
+    // The DSP's clocks given back while the screen is off (restAudio).
+    bool speakerRested, micRested, micVoted;
+    uint64_t quietSince, awakeSince, restRetryAt;
 };
 Audio gAudio;
+bool gRestOn;
 
 // DSP thread: copy and wake, nothing else.
 void dspState(void *, int up) {
@@ -757,6 +767,43 @@ void prmVotes() {
     native_audio_stats[11] = core | clock << 8;
 }
 
+// The votes above and micBringUp's keep the DSP from ever sleeping, and with it the whole chip ([sleep block] rows, kaud145). Linux gives them
+// back when no stream runs. Here: once the screen has been off and nothing played or recorded for kRestMs. They are asked for again before a
+// start, and when the screen comes on. /chosen u32 amethyst-audio-rest=1 switches it on.
+// The LPASS registers (pins, macros, SoundWire) must not be touched in between: a bus error.
+constexpr uint32_t kRestMs = 4000;
+uint32_t prmAsk(uint32_t length, const uint8_t *b, uint32_t opcode) {
+    int32_t s;
+    command(length, b, opcode, &s);
+    return s < 0 ? 0xffu : (uint32_t)s & 0xffu;
+}
+uint32_t micVotes(bool on) {
+    uint8_t b[GPR_MAX_PACKET];
+    const uint32_t opcode = on ? AR_OP_PRM_REQUEST : AR_OP_PRM_RELEASE, hz = on ? 19200000u : 0u;
+    uint32_t r = 0;
+    auto votes = [&] {
+        r |= prmAsk(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_MACRO, on), b, opcode);
+        r |= prmAsk(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_DCODEC, on), b, opcode) << 8;
+    };
+    if (on) votes();
+    r |= prmAsk(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_CLK_VA_CORE_MCLK, hz, 1), b, opcode) << 16;
+    r |= prmAsk(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_CLK_TX_CORE_MCLK, hz, 1), b, opcode) << 24;
+    if (!on) votes();     // the blocks last: the clocks run in them
+    gAudio.micVoted = on;
+    return r;
+}
+bool screenOff() {return &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);}
+bool wakeSpeaker() {
+    if (!gAudio.speakerRested) return true;
+    const uint64_t t0 = nowMs();
+    prmVotes();
+    amethyst_audio_rest[4] = (int32_t)(nowMs() - t0);
+    if (native_audio_stats[11]) {amethyst_audio_rest[6] = amethyst_audio_rest[6] + 1; return false;}
+    gAudio.speakerRested = false;
+    amethyst_audio_rest[2] = amethyst_audio_rest[2] + 1;
+    amethyst_audio_rest[7] = gAudio.micRested ? 2 : 0;
+    return true;
+}
 bool openGraphs() {
     uint8_t b[GPR_MAX_PACKET];
     const ArFormat f = {gAudio.rate, 16, kChannels}, device = {gAudio.rate, gAudio.deviceBits, kChannels};
@@ -960,6 +1007,7 @@ void beginRun() {
 
 void startOutput() {
     if (gAudio.running || nowMs() < gAudio.retryAt) return;
+    if (!wakeSpeaker()) {gAudio.retryAt = nowMs() + 1000; return;}
     lpiPins();
     if (!graphs(AR_OP_GRAPH_PREPARE) || !graphs(AR_OP_GRAPH_START)) {
         // A subgraph whose start failed answers a second start with success and never runs (gpu42-16kaud3: every first start failed, the
@@ -1023,11 +1071,7 @@ bool micBringUp() {
     if (rails != 2) return done(-10);
     native_mic_stats[0] = 10;
     uint8_t b[GPR_MAX_PACKET];
-    auto prm = [&](uint32_t n) {int32_t s; command(n, b, AR_OP_PRM_REQUEST, &s); return s < 0 ? 0xffu : (uint32_t)s & 0xffu;};
-    uint32_t r = prm(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_MACRO, 1));
-    r |= prm(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_DCODEC, 1)) << 8;
-    r |= prm(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_CLK_VA_CORE_MCLK, 19200000, 1)) << 16;
-    r |= prm(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_CLK_TX_CORE_MCLK, 19200000, 1)) << 24;
+    const uint32_t r = micVotes(true);
     native_mic_stats[1] = (int32_t)r;
     if (r) return done(-20);   // the macros' registers must not be touched without the votes and clocks
     native_mic_stats[0] = 20;
@@ -1142,8 +1186,56 @@ void stopInput(int32_t state) {
     native_mic_stats[14] = (int32_t)gAudio.mic.timeouts;
     if (state < 0) {gAudio.micFails++; gAudio.micRetryAt = nowMs() + 5000;}
 }
+// The macros and the codec forget their registers without clocks: a fresh start as at boot, without the graphs, which stay open.
+bool wakeMic() {
+    if (!gAudio.micRested) return true;
+    const uint64_t t0 = nowMs();
+    Mic &m = gAudio.mic;
+    const unsigned dec = m.dec, input = m.input;
+    int rc = micVotes(true) ? -20 : 0;
+    if (!rc) {
+        mic_reset(&m);
+        rc = mic_init(&m);
+        if (!rc && (dec != m.dec || input != m.input)) rc = mic_select(&m, dec, input);
+    }
+    amethyst_audio_rest[5] = (int32_t)(nowMs() - t0);
+    amethyst_audio_rest[3] = rc;
+    if (rc) {micVotes(false); amethyst_audio_rest[6] = amethyst_audio_rest[6] + 1; return false;}
+    gAudio.micRested = false;
+    amethyst_audio_rest[7] = gAudio.speakerRested ? 1 : 0;
+    return true;
+}
+void restAudio() {
+    const uint64_t now = nowMs();
+    if (!screenOff()) {
+        gAudio.quietSince = 0;
+        if (!gAudio.awakeSince) gAudio.awakeSince = now;
+        if (now < gAudio.restRetryAt) return;
+        if (!wakeSpeaker()) {gAudio.restRetryAt = now + 5000; return;}
+        // The microphone takes longer: not in the way of the first sound after the screen comes on.
+        if (gAudio.micRested && gAudio.micReady && !gAudio.running && now - gAudio.awakeSince > 2000 && !wakeMic()) gAudio.restRetryAt = now + 5000;
+        return;
+    }
+    gAudio.awakeSince = 0;
+    if (gAudio.running || gAudio.capturing) {gAudio.quietSince = 0; return;}
+    if (!gAudio.quietSince) gAudio.quietSince = now;
+    if (now - gAudio.quietSince < kRestMs || (gAudio.speakerRested && !gAudio.micVoted)) return;
+    uint32_t r = 0;
+    if (gAudio.micVoted) {gAudio.micRested = true; r = micVotes(false);}
+    if (!gAudio.speakerRested) {
+        gAudio.speakerRested = true;
+        gAudio.coreVote = false;
+        uint8_t b[GPR_MAX_PACKET];
+        r |= prmAsk(ar_prm_clock_attr(b, sizeof b, AR_PRM_IID, ++gAudio.token, gAudio.tdm ? kPrmSenTdmIbit : kPrmSenMi2sIbit, 0, 1), b, AR_OP_PRM_RELEASE);
+        r |= prmAsk(ar_prm_vote(b, sizeof b, AR_PRM_IID, ++gAudio.token, AR_HW_MACRO, 0), b, AR_OP_PRM_RELEASE);
+    }
+    amethyst_audio_rest[0] = (int32_t)r;
+    amethyst_audio_rest[1] = amethyst_audio_rest[1] + 1;
+    amethyst_audio_rest[7] = 1 | (gAudio.micRested ? 2 : 0);
+}
 void startInput() {
     if (gAudio.micFails >= 3 || nowMs() < gAudio.micRetryAt) return;
+    if (!wakeMic()) {gAudio.micRetryAt = nowMs() + 2000; return;}
     gAudio.capRun = (gAudio.capRun + 1) & 0xff;
     gAudio.capNext = gAudio.capDone = gAudio.capFirst = 0;
     gAudio.capInFlight = 0;
@@ -1277,6 +1369,7 @@ void serve(uint32_t ms) {
             } else if (gAudio.running && !gAudio.stopAsked) gAudio.stopAsked = nowMs();
             else if (gAudio.running && nowMs() - gAudio.stopAsked >= kKeepMs) {gAudio.stopAsked = 0; stopOutput();}
             serveMic();
+            if (gRestOn) restAudio();
         }
         ArAnswer a;
         if (nextAnswer(a, gAudio.running || gAudio.capturing ? 20 : gAudio.micReady ? 50 : 200)) handle(a);
@@ -1392,6 +1485,8 @@ void audioThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "amethyst-audio");
     const uint64_t start = gAudio.threadStart = nowMs();
     const bool path = (gAudio.mode & 2) && speakerPath();
+    uint32_t rest = 0;
+    gRestOn = amethyst_chosen_u32 && amethyst_chosen_u32("amethyst-audio-rest", &rest) && rest == 1 && gAudio.prm == 3;
     if (path && gAudio.toneMs) playTone();
     if (path && (gAudio.mode & 8)) gAudio.micReady = micBringUp();
     if (gAudio.micReady && (gAudio.mode & 32)) micTests();

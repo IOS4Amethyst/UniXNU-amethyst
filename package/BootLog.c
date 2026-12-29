@@ -1006,7 +1006,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // [display]: which display hardware runs with the screen on and off (AmethystPanel.cpp; AmethystDisplayAudit.h has the clock order), and [display off] what was stopped.
   if (&amethyst_display_audit_row)
-    for (unsigned i = 0; i < 14; ++i) {char row[420]; if (amethyst_display_audit_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
+    for (unsigned i = 0; i < 15; ++i) {char row[420]; if (amethyst_display_audit_row(i, row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
   if (&amethyst_keystore_row) {char row[420]; if (amethyst_keystore_row(row, sizeof row)) at = put(out, at, cap, row, sizeof row);}
   // [cpu wake], [cpu psci], and with diag=1 [cpuN] and [cpuN timer]: what wakes the cores (ArmCpu.cpp, armcpu_stats_row).
   if (&armcpu_stats_row)
@@ -2292,7 +2292,7 @@ static const char *const log_group_arg[LogGroups] = {"log-gpu", "log-display", "
 static uint32_t log_group_on;
 // Tag prefixes by group, the first match wins ("gpu dcvs" before "gpu"); a tag in no list is a system row.
 static const struct {const char *prefix; uint8_t group;} log_tags[] = {
-  {"display off", LogSys}, {"display audit", LogSys}, {"display0", LogSys}, {"display1", LogSys}, {"display2", LogSys}, {"display3", LogSys}, {"display votes", LogSys},   // AmethystPanel.cpp
+  {"display off", LogSys}, {"display audit", LogSys}, {"display0", LogSys}, {"display1", LogSys}, {"display2", LogSys}, {"display3", LogSys}, {"display votes", LogSys}, {"rest", LogSys},   // AmethystPanel.cpp
   {"metal shaders", LogSys}, {"metal table", LogSys},   // the Metal driver's refusals, short and wanted in every log
   {"gpu dcvs", LogPower}, {"gpu", LogGpu}, {"ring", LogGpu}, {"ib]", LogGpu}, {"fence", LogGpu}, {"metal", LogGpu}, {"mfb", LogGpu},
   {"bo ", LogGpu}, {"vm ", LogGpu}, {"import", LogGpu}, {"walk", LogGpu}, {"coherence", LogGpu},

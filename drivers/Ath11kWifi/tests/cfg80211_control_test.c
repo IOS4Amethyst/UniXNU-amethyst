@@ -109,7 +109,11 @@ static int tx_port(struct wiphy *wiphy, struct net_device *dev, const void *fram
   (void)wiphy; (void)dev; locked(); assert(length == 4 && frame && ether_addr_equal(destination, ap));
   assert(protocol == cpu_to_be16(ETH_P_PAE) && no_encrypt && link == -1); *cookie = 0x123456789abULL; eapols++; return 0;
 }
-static const struct cfg80211_ops operations = { .auth = fake_auth, .assoc = (void *)fake_auth, .deauth = (void *)fake_auth,
+static unsigned power_calls; static int power_result; static bool power_state;
+static int power_mgmt(struct wiphy *wiphy, struct net_device *dev, bool enabled, int timeout) {
+  locked(); assert(wiphy == &rdev->wiphy && dev == primary && timeout == 100); power_calls++; power_state = enabled; return power_result;
+}
+static const struct cfg80211_ops operations = { .set_power_mgmt = power_mgmt, .auth = fake_auth, .assoc = (void *)fake_auth, .deauth = (void *)fake_auth,
   .scan = (void *)fake_auth, .add_key = add_key, .change_station = change_station, .tx_control_port = tx_port };
 static int send_message(void *context, uint64_t session, const void *bytes, size_t length) {
   (void)context; (void)session; struct nw_control_view view; assert(!nw_control_decode(bytes, length, &view));
@@ -268,7 +272,13 @@ int main(void) {
   u64 previous = generation; assert(!nw_cfg80211_begin_attempt() && generation > previous && opens == 2 && stops == 1);
   begin(NW_CONTROL_SET_PORT); nw_control_reply_state(&request, previous, 0);
   nw_control_put_u32(&request, NW_CONTROL_ATTR_AUTHORIZED, 1); assert(exchange() == NW_CONTROL_STALE && ports == 1);
+  /* power saving: once per change, not kept when refused, and while the interface is down only remembered for its next start */
+  wdev.ps_timeout = 100; assert(!wdev.ps && !nw_cfg80211_power_save(0) && !power_calls);
+  power_result = -EIO; assert(nw_cfg80211_power_save(1) == -EIO && power_calls == 1 && !wdev.ps); power_result = 0;
+  assert(!nw_cfg80211_power_save(1) && power_calls == 2 && power_state && wdev.ps && !nw_cfg80211_power_save(1) && power_calls == 2);
+  assert(!nw_cfg80211_power_save(0) && power_calls == 3 && !power_state && !wdev.ps);
   assert(!nw_cfg80211_set_power(0) && stops == 2 && !netif_running(dev));
+  assert(!nw_cfg80211_power_save(1) && power_calls == 3 && wdev.ps && !nw_cfg80211_power_save(0) && !wdev.ps);
   begin(NW_CONTROL_INFO); assert(exchange() == NW_CONTROL_OK && opens == 2 && registrations == 1);
   begin(NW_CONTROL_AUTHENTICATE); bss_attributes(); nw_control_put_u32(&request, NW_CONTROL_ATTR_AUTH_TYPE, 0);
   assert(exchange() == NW_CONTROL_NOT_READY && opens == 2 && auths == 1);

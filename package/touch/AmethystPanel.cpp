@@ -32,6 +32,7 @@
 #include "AmethystMemoryAudit.h"
 #include "AmethystMemoryRest.h"
 #include "AmethystSleepReport.h"
+#include "AmethystRestReport.h"
 #include "AmethystTouchPower.h"
 #include "QcomRpmh.h"
 extern "C" OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __attribute__((weak_import));
@@ -56,6 +57,11 @@ static struct amethyst_memory gMemory[4];   // the [memory0..3] rows, taken with
 static struct amethyst_sleep_report gSleepReport[2];   // [sleep block0..1]: screen off for 10 s and for 60 s
 static struct amethyst_disp_votes gDispVotes;          // [display votes]
 static volatile int32_t gSleepAsk[2];                  // the two messages' results (1: not sent)
+extern "C" const QcomSmem *amethyst_shared_smem(void) __attribute__((weak_import));
+extern "C" volatile int32_t amethyst_audio_rest[8] __attribute__((weak_import));          // AmethystAudioProbe.cpp
+extern "C" volatile int nw_wifi_power_save_result[3] __attribute__((weak_import));        // nw_mainline.c
+#define REST_AUDIO(i) (&amethyst_audio_rest ? amethyst_audio_rest[i] : 0)
+#define REST_WIFI(i) (&nw_wifi_power_save_result ? nw_wifi_power_save_result[i] : 0)
 extern "C" int amethyst_shared_aoss(const char *message) __attribute__((weak_import));   // AmethystWpssRemote.cpp
 static int32_t gAuditState;     // 1 running, 2 done, negative: failed
 // Where the audit is (kaud133 gave no rows and no reason): 1 mapping, 2 waiting, 3 reading, 4 counting frames; and how often it woke up.
@@ -296,6 +302,20 @@ extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size
         if (!__atomic_load_n(&d->taken, __ATOMIC_ACQUIRE)) return 0;
         int n = snprintf(row, size, "[display votes] clk=%x id=%x slots=%x n=%u", d->clock, d->id, d->slots, d->count);
         for (unsigned i = 0; i < d->count && n > 0 && size_t(n) + 20 < size; ++i) n += snprintf(row + n, size - n, " %x=%x", d->address[i], d->data[i]);
+        return n;
+    }
+    if (index == 14) {
+        // Did the audio DSP and the Wi-Fi processor sleep: times entered/seconds asleep since boot, ! while asleep now, - without a counter.
+        static const struct {uint16_t host, item; const char *name;} parts[] = {{2, 606, "adsp"}, {2, 613, "island"}, {13, 605, "wpss"}};
+        int n = snprintf(row, size, "[rest] audio=%d now=%d wakes=%d ms=%d/%d mic=%d failed=%d release=%x wifi=%d/%d/%d", &amethyst_audio_rest ? amethyst_audio_rest[1] : -1,
+                         REST_AUDIO(7), REST_AUDIO(2), REST_AUDIO(4), REST_AUDIO(5), REST_AUDIO(3), REST_AUDIO(6), REST_AUDIO(0), REST_WIFI(0), REST_WIFI(1), REST_WIFI(2));
+        const QcomSmem *smem = amethyst_shared_smem ? amethyst_shared_smem() : nullptr;
+        for (const auto &p : parts) {
+            struct amethyst_subsystem_sleep s;
+            if (n <= 0 || size_t(n) + 48 >= size) break;
+            if (!smem || !amethyst_subsystem_sleep_read(smem, p.host, p.item, mach_absolute_time(), &s)) n += snprintf(row + n, size - n, " %s=-", p.name);
+            else n += snprintf(row + n, size - n, " %s=%u/%u%s", p.name, s.count, s.seconds, s.asleep ? "!" : "");
+        }
         return n;
     }
     if (index >= 4) return 0;

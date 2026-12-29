@@ -2,7 +2,7 @@
 Used by build-ath11k-wifi.py."""
 KEEP = {'_nw_wifi_start', '_nw_wifi_step', '_nw_wifi_stop', '_nw_wifi_stats', '_nw_wifi_set_events', '_nw_wifi_scan', '_nw_wifi_bss_count',
         '_nw_wifi_bss_get', '_nw_wifi_connect', '_nw_wifi_disconnect', '_nw_wifi_tx', '_nw_wifi_status_get', '_nw_wifi_where', '_nw_wifi_wait',
-        '_nw_wifi_power',
+        '_nw_wifi_power', '_nw_wifi_power_save', '_nw_wifi_power_save_result',
         '_nw_wifi_tx_packet', '_nw_wifi_link_state',
         '_nw_wifi_tx_reasons', '_nw_wifi_buffer_stats_get', '_nw_wifi_buffer_pool_configure', '_nw_wifi_buffer_pool_trim',
         '_nw_wifi_irq_mode', '_nw_wifi_irq_pending', '_nw_wifi_wait_ms', '_nw_wifi_poll'}

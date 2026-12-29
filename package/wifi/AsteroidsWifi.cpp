@@ -45,6 +45,8 @@ extern "C" int asteroids_wpss_qrtr_send(const void *packet, uint32_t length);
 extern "C" int asteroids_wpss_smp2p_wlan(uint32_t mask, uint32_t value);
 extern "C" int32_t asteroids_wpss_smp2p_send(unsigned entry, uint32_t message);
 extern "C" int32_t asteroids_wpss_soc_wake_in(void);
+extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));   // 1 while the panel sleeps (AmethystPanel.cpp)
+extern "C" bool amethyst_chosen_u32(const char *name, uint32_t *value) __attribute__((weak_import));   // AmethystChosen.cpp
 extern "C" volatile int asteroids_wifi_quiet;
 extern "C" volatile int32_t asteroids_wpss_dump[4];
 extern "C" volatile int32_t asteroids_wpss_restart[4];   // WpssProbe.cpp: begun, finished, last status, ms from the fatal error
@@ -1059,6 +1061,15 @@ void wifiThread(void *, wait_result_t) {
         applyCpr();
         // After the WPSS died the module is quiesced and no longer stepped: its memory is released and dumped (WpssProbe.cpp), and the
         // chip's registers must not be touched after that.
+        // The chip listens all the time unless told to save power, and keeps the WPSS and with it the whole phone awake ([sleep block] rows,
+        // kaud145). Only with the screen off for 5 s: it adds up to a beacon interval to answers. /chosen u32 amethyst-wifi-rest=1.
+        static uint32_t restOn = 2; static uint64_t offSince;
+        if (restOn == 2) {uint32_t v = 0; restOn = amethyst_chosen_u32 && amethyst_chosen_u32("amethyst-wifi-rest", &v) && v == 1;}
+        if (restOn && powered) {
+            const bool off = &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
+            if (!off) offSince = 0; else if (!offSince) offSince = pNow();
+            nw_wifi_power_save(off && pNow() - offSince >= 5000);
+        }
         const int busy = asteroids_wifi_quiet ? 0 : nw_wifi_step();
         // The receive rings every 5 s once the radio is on (wifi-rings=0: off), their lowest and highest fill sampled every round.
         static unsigned ringLog = 1; static uint64_t nextRings;

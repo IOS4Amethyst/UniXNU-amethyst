@@ -16,18 +16,18 @@
 int nw_wow_recover(struct ath11k *ar);       /* the staged wow.c */
 void lx_irq_raise_all(void);
 static unsigned wanted, hold = NW_DOZE_HOLD_MIN, vectors, seen, delivered;
-static u64 quiet_since, asleep_since, asleep_ms;
+static u64 quiet_since, asleep_since, asleep_ms, ask_again;
 volatile int nw_wifi_doze_result[8];         /* now (1 asleep, negative: not_now), dozes, last error, failures, last reason, seconds asleep, ms to enter, ms to leave */
 
 void nw_wifi_doze(int enabled) { __atomic_store_n(&wanted, enabled ? 1u : 0u, __ATOMIC_RELEASE); }
 void nw_doze_vectors(unsigned bits) { if (nw_doze_state == NW_DOZE_ASLEEP) vectors |= bits; }
 void nw_doze_delivery(int on) { delivered = on; }
-void nw_doze_forget(void) { nw_doze_state = NW_DOZE_AWAKE; vectors = 0; quiet_since = 0; nw_wifi_doze_result[0] = 0; }   /* the WPSS died */
+void nw_doze_forget(void) { lx_irq_hold(0); ask_again = 0; nw_doze_state = NW_DOZE_AWAKE; vectors = 0; quiet_since = 0; nw_wifi_doze_result[0] = 0; }   /* the WPSS died */
 
 static int linked(void) { struct nw_wifi_status s; nw_wifi_status_get(&s); return s.state == NW_STA_UP; }
 static int reason(void) {
   return nw_doze_reason(__atomic_load_n(&wanted, __ATOMIC_ACQUIRE), linked(), vectors, nw_mainline_pending(), nw_wifi_control_pending(), nw_mainline_requested()); }
-int nw_doze_blocks_wait(void) { return reason() != NW_DOZE_STAY; }
+int nw_doze_blocks_wait(void) { return vectors || (lx_now_ms() >= ask_again && reason() != NW_DOZE_STAY); }
 
 /* The one connected station this board has, or NULL when something else is going on. */
 static struct ath11k_vif *station(struct ath11k *ar) {
@@ -74,29 +74,40 @@ static int enter(struct ieee80211_hw *hw) {
     failed(error); error = nw_wow_recover(ar); nw_doze_state = NW_DOZE_AWAKE; lx_irq_raise_all();
     lx_log(4, "wifi: doze refused after %d ms (undone: %d)", nw_wifi_doze_result[6], error); return 0;
   }
-  nw_doze_state = NW_DOZE_ASLEEP; asleep_since = lx_now_ms();
+  nw_doze_state = NW_DOZE_ASLEEP; asleep_since = lx_now_ms(); ask_again = 0;
+  if (!vectors) lx_irq_hold(1);
   nw_wifi_doze_result[0] = 1; nw_wifi_doze_result[1] = nw_wifi_doze_result[1] + 1;
   return 1; }
 
-static void leave(struct ieee80211_hw *hw, int why) {
+/* Until the chip's first interrupt it may still sleep, and a register access then resets the phone (kaud171: the dispatcher's overdue
+ * backstop ran every ring handler right after the wake message). So the hold stays on while the resume waits; when the chip never
+ * answers, nothing is undone or touched: it counts as asleep and is asked again later. Returns 1 when awake. */
+static int leave(struct ieee80211_hw *hw, int why) {
   struct ath11k *ar = hw->priv; const u64 began = lx_now_ms(), slept = began - asleep_since;
   nw_doze_state = NW_DOZE_CHANGING;
+  if (vectors) lx_irq_hold(0);      /* the chip woke us */
   int error = ath11k_wow_op_resume(hw);
-  if (error) { failed(error); const int undone = nw_wow_recover(ar); lx_log(3, "wifi: waking from a doze failed: %d (undone: %d)", error, undone); }
+  if (error && lx_irq_held()) {
+    failed(error); ar->state = ATH11K_STATE_ON; nw_wifi_doze_result[4] = why; nw_wifi_doze_result[7] = (int)(lx_now_ms() - began);
+    nw_doze_state = NW_DOZE_ASLEEP; ask_again = lx_now_ms() + NW_DOZE_ASK_AGAIN;
+    lx_log(3, "wifi: the chip does not wake (%d, reason %d): left alone", error, why); return 0;
+  }
+  lx_irq_hold(0);
+  if (error) { failed(error); lx_log(3, "wifi: waking from a doze failed: %d (undone: %d)", error, nw_wow_recover(ar)); }
   else hold = nw_doze_next_hold(hold, slept);
   nw_doze_state = NW_DOZE_AWAKE; vectors = 0;
   lx_irq_raise_all();      /* every handler looks at its rings once: their interrupts were off */
   asleep_ms += slept; quiet_since = lx_now_ms();
   nw_wifi_doze_result[0] = 0; nw_wifi_doze_result[4] = why; nw_wifi_doze_result[5] = (int)(asleep_ms / 1000);
-  nw_wifi_doze_result[7] = (int)(lx_now_ms() - began); }
+  nw_wifi_doze_result[7] = (int)(lx_now_ms() - began); return 1; }
 
 /* First in nw_wifi_step; nonzero: dozing, nothing else of the module may run in this step. */
 int nw_doze_step(struct ieee80211_hw *hw) {
   if (nw_doze_state == NW_DOZE_ASLEEP) {
     lx_plat->poll();       /* takes the interrupts; nw_wifi_poll starts nothing meanwhile */
     const int why = reason();
-    if (why == NW_DOZE_STAY) return 1;
-    leave(hw, why); return 0;
+    if (why == NW_DOZE_STAY || (!vectors && lx_now_ms() < ask_again)) return 1;
+    return !leave(hw, why);
   }
   const u64 now = lx_now_ms(); const unsigned traffic = nw_mainline_traffic;
   if (traffic != seen || !quiet_since) { seen = traffic; quiet_since = now; }

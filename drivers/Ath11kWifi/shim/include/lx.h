@@ -426,9 +426,10 @@ static inline void put_unaligned_be16(u16 value, void *memory) {
 
 /* io: BAR registers are volatile 32-bit words */
 /* like the real accessors: a write is ordered after the memory writes before it, a read before the reads after it */
-static inline u32 readl(const volatile void *a) { u32 v = *(const volatile u32 *)a; rmb(); return v; }
+extern volatile int lx_mmio_blocked; extern volatile unsigned lx_mmio_refused;   /* the chip sleeps (lx_irq_hold): an access would hang the bus and reset the phone */
+static inline u32 readl(const volatile void *a) { if (__builtin_expect(lx_mmio_blocked, 0)) { lx_mmio_refused = lx_mmio_refused + 1; return 0; } u32 v = *(const volatile u32 *)a; rmb(); return v; }
 extern void (*lx_mmio_trace)(volatile void *a, u32 v);
-static inline void writel(u32 v, volatile void *a) { wmb(); if (lx_mmio_trace) lx_mmio_trace(a, v); *(volatile u32 *)a = v; }
+static inline void writel(u32 v, volatile void *a) { if (__builtin_expect(lx_mmio_blocked, 0)) { lx_mmio_refused = lx_mmio_refused + 1; return; } wmb(); if (lx_mmio_trace) lx_mmio_trace(a, v); *(volatile u32 *)a = v; }
 #define readl_relaxed readl
 #define writel_relaxed writel
 #define iowrite32 writel

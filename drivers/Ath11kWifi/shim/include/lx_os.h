@@ -292,6 +292,8 @@ typedef irqreturn_t (*irq_handler_t)(int, void *);
 int lx_request_irq(unsigned int irq, irq_handler_t h, irq_handler_t thread, unsigned long fl, const char *n, void *id);
 void lx_free_irq(unsigned int irq, void *id);
 void lx_irq_raise(unsigned int irq);
+void lx_irq_hold(int on);        /* on: the dispatcher runs nothing until a new interrupt arrives, and no register is touched before that */
+int lx_irq_held(void);
 #define request_irq(i, h, f, n, d) lx_request_irq(i, h, 0, f, n, d)
 #define request_threaded_irq(i, h, t, f, n, d) lx_request_irq(i, h, t, f, n, d)
 #define free_irq(i, d) lx_free_irq(i, d)

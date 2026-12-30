@@ -374,6 +374,12 @@ void lx_free_irq(unsigned int irq, void *id) { for (int i = 0; i < 64; i++) if (
 void lx_disable_irq(unsigned int irq) { for (int i = 0; i < 64; i++) if (g_irq[i].used && g_irq[i].strict && g_irq[i].irq == irq) g_irq[i].disabled++; }
 void lx_enable_irq(unsigned int irq) { for (int i = 0; i < 64; i++) if (g_irq[i].used && g_irq[i].strict && g_irq[i].irq == irq && g_irq[i].disabled) g_irq[i].disabled--; }
 void lx_irq_raise(unsigned int irq) { for (int i = 0; i < 64; i++) if (g_irq[i].used && g_irq[i].irq == irq) g_irq[i].pending = 1; }
+volatile int lx_mmio_blocked; volatile unsigned lx_mmio_refused;
+static int g_irq_held;
+void lx_irq_hold(int on) {
+  if (on) for (int i = 0; i < 64; i++) g_irq[i].pending = 0;   /* only an interrupt from now on counts; the caller raises them all afterwards */
+  g_irq_held = lx_mmio_blocked = on != 0; }
+int lx_irq_held(void) { return g_irq_held; }
 void lx_irq_polling(int enabled) { g_irq_polling = enabled != 0; }
 /* The vectors (irq numbers base..base+count-1, count <= 32) that have a handler. */
 unsigned int lx_irq_mask(unsigned base, unsigned count) {
@@ -425,6 +431,12 @@ int lx_pump(void) {
   g_depth++;
   where(4, (const void *)lx_plat->poll);
   lx_plat->poll();
+  if (g_irq_held) {
+    int arrived = 0;
+    for (int i = 0; i < 64; i++) arrived |= g_irq[i].used && g_irq[i].pending;
+    if (!arrived) { g_depth--; return 0; }
+    lx_irq_hold(0); g_last_raise = lx_now_ms();
+  }
   /* Poll only until the board attaches real MSI delivery, or after its fallback. */
   { const u64 t = lx_now_ms();
     if (g_irq_polling ? t != g_last_raise : lx_irq_backstop_ms && t - g_last_raise >= lx_irq_backstop_ms) { g_last_raise = t; lx_irq_raise_all(); } }

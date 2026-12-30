@@ -283,6 +283,13 @@ int main(void) {
   lx_irq_polling(1); ticks++; lx_pump();
   assert(irq_calls[0] == 1 && irq_calls[1] == 2 && lx_next_wait_ms(1000) == 1);
   lx_irq_polling(0);
+  { /* a sleeping chip (kaud171): an overdue backstop, old pending interrupts and registers wait for its first new interrupt */
+    u32 reg = 7; const unsigned a = irq_calls[0], b = irq_calls[1]; lx_irq_backstop_ms = 20; lx_irq_raise(1000); lx_irq_hold(1); ticks += 60000;
+    assert(!lx_pump() && irq_calls[0] == a && irq_calls[1] == b && lx_irq_held());
+    writel(9, &reg); assert(reg == 7 && !readl(&reg) && lx_mmio_refused == 2);
+    lx_irq_raise(1001); assert(lx_pump() && irq_calls[0] == a && irq_calls[1] == b + 1 && !lx_irq_held());
+    writel(9, &reg); assert(reg == 9 && readl(&reg) == 9 && lx_mmio_refused == 2);
+    ticks += 20; assert(lx_pump() && irq_calls[0] == a + 1); lx_irq_backstop_ms = 0; }
 
   INIT_WORK(&work, busy_work); INIT_DELAYED_WORK(&timer, timer_work);
   lx_queue_delayed(&timer, 3); assert(lx_next_wait_ms(1000) == 3);

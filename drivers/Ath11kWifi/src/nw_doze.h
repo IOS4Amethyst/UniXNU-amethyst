@@ -6,6 +6,7 @@ enum { NW_DOZE_STAY, NW_DOZE_CHIP, NW_DOZE_SEND, NW_DOZE_CONTROL, NW_DOZE_UNWANT
 #define NW_DOZE_HOLD_MIN 3000u     /* this long without a frame of our own before a doze */
 #define NW_DOZE_HOLD_MAX 60000u
 #define NW_DOZE_FAILURES 3
+#define NW_DOZE_ASK_AGAIN 5000u    /* the chip did not answer the wake message: this long until the next one */
 /* Why a dozing station has to wake; NW_DOZE_STAY: it does not. */
 static inline int nw_doze_reason(int wanted, int linked, unsigned vectors, int sending, int control, int request) {
   return vectors ? NW_DOZE_CHIP : sending ? NW_DOZE_SEND : control ? NW_DOZE_CONTROL : request ? NW_DOZE_REQUEST : !wanted ? NW_DOZE_UNWANTED :

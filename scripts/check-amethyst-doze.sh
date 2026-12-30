@@ -22,8 +22,8 @@ struct lx_platform { void (*poll)(void); }; extern const struct lx_platform *lx_
 #define test_bit(b, w) ((*(w) >> (b)) & 1)
 #define mutex_lock(m) ((void)(m))
 #define mutex_unlock(m) ((void)(m))
-#define lx_log(...) ((void)0)
-u64 lx_now_ms(void); unsigned lx_next_wait_ms(unsigned); void nw_wifi_status_get(struct nw_wifi_status *); int nw_wifi_control_pending(void);
+static inline void lx_log(int l, const char *f, ...) { (void)l; (void)f; }
+void lx_irq_hold(int); int lx_irq_held(void); u64 lx_now_ms(void); unsigned lx_next_wait_ms(unsigned); void nw_wifi_status_get(struct nw_wifi_status *); int nw_wifi_control_pending(void);
 int ath11k_wow_op_suspend(struct ieee80211_hw *, struct cfg80211_wowlan *); int ath11k_wow_op_resume(struct ieee80211_hw *);
 H
 cp src/nw_doze.c src/nw_doze.h src/nw_mainline.h "$T/src/"; mkdir "$T/tests"; cp tests/doze_test.c "$T/tests/"

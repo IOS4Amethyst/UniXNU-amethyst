@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// AmethystCell.cpp itself against a stand-in for the modem driver. argv[1]: 0 switch absent, 1 normal, 2 modem never comes, 3 driver off, 4 radio switched on.
+// AmethystCell.cpp itself against a stand-in for the modem driver. argv[1]: 0 switch absent, 1 normal, 2 modem never comes, 3 driver off, 4 radio switched on, 5 the modem still starts at first.
 #include <stdio.h>
 #include <stdlib.h>
 #include <IOKit/IOLib.h>
@@ -47,6 +47,7 @@ extern "C" int amethyst_modem_send(uint32_t from, uint32_t node, uint32_t port, 
     uint8_t r[] = {2, b[1], b[2], b[3], b[4], 11, 0, 2, 4, 0, 0, 0, 0, 0, 1, 1, 0, 1};
     if (b[3] != 0x2d) r[5] = 7;
     if (mode == 4) r[17] = 0;          // online
+    if (mode == 5 && sends < 3) r[17] = 5;
     client.data(nullptr, from + 1, node, port, r, r[5] + 7u);   // another client's or slot's port: ignored
     client.data(nullptr, 7, node, port, r, r[5] + 7u);
     client.data(nullptr, from, node, port, r, r[5] + 7u);       // answered before the send returns
@@ -60,6 +61,7 @@ int main(int, char **argv) {
     if (!mode) CHECK(!threads && !s[2] && !sends);
     if (mode == 1) CHECK(threads == 1 && s[0] == 2 && s[3] == (int)CELL_ROUNDS && s[4] == 40 && s[5] == 40 && s[7] == 1 && !s[6] && sends == 40);
     if (mode == 4) CHECK(s[0] == 2 && s[7] == 0 && sends == 40);
+    if (mode == 5) CHECK(s[0] == 2 && s[7] == 1 && sends == 42);
     if (mode == 2) CHECK(s[0] == -5 && s[1] == -60 && !sends && ms <= 600500);
     if (mode == 3) CHECK(s[0] == -1 && s[1] == -19 && !sends);
     printf("PASS cell_flow %d\n", mode);

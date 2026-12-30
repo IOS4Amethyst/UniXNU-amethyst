@@ -195,12 +195,19 @@ void cell_data(struct cell_query *q, uint32_t now, uint32_t slot, uint32_t node,
     case CellMode:
         v = ok ? field(body, length, 1, &size) : 0;
         q->mode = v && size == 1 ? v[0] : -1;
-        /* low power, offline, persistent low power, mode-only low power: the radio is off. Anything else ends the questions. */
+        /* low power, offline, persistent low power, mode-only low power: the radio is off. Online without the switch ends the questions. */
+        /* Any other mode is one the modem passes through: nothing else is asked, only the mode again, for a limited time. */
         /* Online (0) is expected with the radio's switch. */
         if (!(q->online && !q->mode) && q->mode != 1 && q->mode != 3 && q->mode != 6 && q->mode != 7) {
-            stop(q, -2);
+            if (!q->mode || ++q->settling > CELL_SETTLE_LIMIT) {
+                stop(q, -2);
+                return;
+            }
+            q->waiting = 0;
+            q->due = now + CELL_SETTLE_MS;
             return;
         }
+        q->settling = 0;
         break;
     case CellCard:
         v = ok ? field(body, length, 0x10, &size) : 0;

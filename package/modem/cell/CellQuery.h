@@ -22,12 +22,15 @@ enum { CellMode, CellCard, CellServing, CellSignal, CellSteps }; /* one round, i
 #define CELL_ROUND_MS 30000u
 #define CELL_ANSWER_MS 5000u
 #define CELL_LATE_LIMIT 3u       /* unanswered in a row: stop */
+#define CELL_SETTLE_LIMIT 15u    /* the modem starts in mode 5 (seen on the phone, 2026-12-30): ask again this often ... */
+#define CELL_SETTLE_MS 2000u     /* ... and this far apart before giving up */
 
 /* state: 0 waiting for the modem, 1 asking, 2 finished; -2 the radio is not off, -3 the link went away, -4 no answers */
 struct cell_query {
     int32_t state, error;                                      /* error: the last QMI error, or -60 for a late answer */
     uint32_t online;                                           /* 1: the radio may be on (its switch is set); 0: then stop asking */
     uint32_t link, step, waiting, due, since, late, transaction;
+    uint32_t settling;                                         /* answers in a row with a mode that is neither off nor online */
     uint32_t rounds, sent, answered, timeouts, bad;
     struct { uint32_t up, node, port; } server[CellServices];
     int32_t mode;                                              /* -1 unknown, 1 low power (libqmi QmiDmsOperatingMode) */

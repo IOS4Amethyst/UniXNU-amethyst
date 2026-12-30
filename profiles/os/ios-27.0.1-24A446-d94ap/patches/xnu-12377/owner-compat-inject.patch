@@ -2,7 +2,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 2467b24..adb7842 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -6897,6 +6897,256 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6897,6 +6897,264 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -194,9 +194,17 @@ index 2467b24..adb7842 100644
 +				bool already_present = false;
 +				for (const char *cur = imgp->ip_endargv; cur < imgp->ip_strendp;) {
 +					size_t slen = strlen(cur);
-+					if (strncmp(cur, prefix, key_len) == 0 &&
-+					    strstr(cur + key_len, want_lib) != NULL) {
-+						already_present = true;
++					if (strncmp(cur, prefix, key_len) == 0) {
++						const char *v = cur + key_len;
++						const size_t vlen = slen - key_len;
++						for (size_t i = 0; i + lib_len <= vlen; i++) {
++							if (strncmp(v + i, want_lib, lib_len) == 0) {
++								already_present = true;
++								break;
++							}
++						}
++					}
++					if (already_present) {
 +						break;
 +					}
 +					cur += slen + 1;

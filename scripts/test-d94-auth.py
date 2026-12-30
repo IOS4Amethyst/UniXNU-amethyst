@@ -95,6 +95,10 @@ assert '(req.out_ptr & (sizeof(uint64_t) - 1)) == 0' in owner_text
 assert 'sizeof(prefix) + lib_len + 1' in owner_text
 assert 'sizeof(prefix) + lib_len + 2' not in owner_text
 assert 'capacity += vlen + (vlen ? 1 : 0);' in owner_text
+# kern_exec.c has no strstr in scope (the kernel build failed on the implicit declaration): the
+# already-present test is a bounded strncmp loop over the value.
+assert 'strstr(' not in owner_text
+assert 'strncmp(v + i, want_lib, lib_len) == 0' in owner_text
 
 # 5. ios-auth-compat-addon-mount.patch: the whole block is gated on the same /chosen property and
 #    each target file is checked before its union mount (no adrenoprobed exposure on default).

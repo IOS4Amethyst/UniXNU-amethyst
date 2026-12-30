@@ -34,6 +34,8 @@ void cell_data_init(struct cell_data_test *t) {
     memset(t, 0, sizeof *t);
     t->app = t->pin = t->registered = -1;
 }
+void cell_data_hold(struct cell_data_test *t) {t->hold = 1;}
+int cell_data_open(const struct cell_data_test *t) {return t->hold && t->state == 1 && t->step == DsTraffic && t->handle;}
 static void end(struct cell_data_test *t, int state) {
     t->state = state;
     t->waiting = 0;
@@ -55,10 +57,21 @@ static void fail(struct cell_data_test *t, uint32_t now, int state) {
     } else end(t, state);
 }
 
+int cell_data_again(struct cell_data_test *t, uint32_t now) {
+    if (!t->hold || !t->link || t->handle || t->state == 0 || t->state == 1 || t->state == DataFailPin) return 0;
+    if (t->state == DataFailRefused) t->apn = 0;
+    t->error = t->call_end = t->verbose_type = t->verbose_reason = 0;
+    t->release = 0;
+    t->state = 1;
+    go(t, now, DsCard);
+    return 1;
+}
+
 void cell_data_link(struct cell_data_test *t, int up) {
     t->link = up != 0;
     if (up) return;
     memset(t->server, 0, sizeof t->server);
+    t->prepared = 0;
     if (t->state == 1) end(t, DataFailLink);
 }
 void cell_data_service(struct cell_data_test *t, uint32_t service, uint32_t node, uint32_t port, int up) {
@@ -69,7 +82,7 @@ void cell_data_service(struct cell_data_test *t, uint32_t service, uint32_t node
             t->server[slot].up = 1;
             t->server[slot].node = node;
             t->server[slot].port = port;
-        } else if (!up && t->server[slot].node == node && t->server[slot].port == port) t->server[slot].up = 0;
+        } else if (!up && t->server[slot].node == node && t->server[slot].port == port) t->server[slot].up = t->prepared = 0;
         return;
     }
 }
@@ -151,7 +164,7 @@ static uint32_t packet(const struct cell_data_test *t, int ping, uint32_t n, uin
     return total;
 }
 void cell_data_packet(struct cell_data_test *t, uint32_t now, uint32_t mux, const uint8_t *p, uint32_t n) {
-    if ((t->step != DsTraffic && t->step != DsStop) || mux != DATA_MUX || !p) return;
+    if (t->hold || (t->step != DsTraffic && t->step != DsStop) || mux != DATA_MUX || !p) return;
     const uint32_t head = n >= 20 ? (p[0] & 15u) * 4 : 0;
     int kind = -1;
     if (n >= 28 && p[0] >> 4 == 4 && head >= 20 && n >= head + 8 && n16(p + 2) == n && !(n16(p + 6) & 0x3fff) && !memcmp(p + 16, t->address, 4) &&
@@ -188,6 +201,15 @@ int cell_data_next(struct cell_data_test *t, uint32_t now, int online, int path,
     if (t->step == DsCard && now - t->step_at > DATA_CARD_MS) {fail(t, now, DataFailCard); return 0;}
     if (t->step == DsServing && now - t->step_at > DATA_NETWORK_MS) {fail(t, now, DataFailNetwork); return 0;}
     memset(o, 0, sizeof *o);
+    if (t->hold && t->release && !t->handle && t->step < DsStart) {   /* Wi-Fi came back first */
+        t->step = DsDone;
+        end(t, 2);
+        return 0;
+    }
+    if (t->step == DsTraffic && t->hold) {
+        if (t->release) go(t, now, DsStop);
+        return 0;
+    }
     if (t->step == DsTraffic) {
         if (t->questions == DATA_PINGS && t->pings == DATA_PINGS) {go(t, now, DsStop); return 0;}
         const int ping = t->questions > t->pings;
@@ -314,7 +336,7 @@ void cell_data_message(struct cell_data_test *t, uint32_t now, uint32_t slot, ui
     case DsServing:
         v = ok ? field(body, n, 1, 5, 0) : 0;
         t->registered = v ? v[0] : -1;
-        if (v && v[0] == 1 && v[2] == 1) {go(t, now, DsPort); return;}   /* registered at home, packet service attached */
+        if (v && v[0] == 1 && v[2] == 1) {go(t, now, t->prepared ? DsStart : DsPort); return;}   /* registered at home, packet service attached */
         t->due = now + 3000;
         return;
     case DsStart:
@@ -328,8 +350,10 @@ void cell_data_message(struct cell_data_test *t, uint32_t now, uint32_t slot, ui
         v = field(body, n, 0x29, 4, 0);
         t->mtu = v ? u32(v) : 0;
         if (!address(body, n, 0x1e, t->address) || !address(body, n, 0x15, t->dns)) {fail(t, now, DataFailSettings); return;}
+        if (!address(body, n, 0x16, t->dns2)) memset(t->dns2, 0, 4);
         go(t, now, DsTraffic);
         return;
+    case DsFamily: t->prepared = 1; go(t, now, DsStart); return;
     default: go(t, now, t->step + 1); return;
     }
 }

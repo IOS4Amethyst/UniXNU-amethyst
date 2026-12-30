@@ -1033,6 +1033,33 @@ extern "C" unsigned sheng_wifi_rx_rows(char rows[][120], unsigned max) {
   return n;
 }
 
+// For the mobile data interface (modem/cell/AmethystCellNet.cpp): whether Wi-Fi is joined, and the registry entries by which the network
+// configuration finds a second interface. It gives any new one that is not hidden DHCP by itself.
+extern "C" int amethyst_wifi_joined(void) {
+  if (!gIf) return 0;
+  nw_wifi_status st; visible_status(st);
+  return st.state == NW_STA_UP;
+}
+#if !SHENG_WIFI_ETHERNET
+extern "C" int amethyst_net_publish(const char *name, const uint8_t mac[6]) {
+  IOService *platform = IOService::getPlatform(), *controller = OSTypeAlloc(IOService);
+  IONetworkInterface *wired = OSTypeAlloc(IONetworkInterface);
+  if (!platform || !controller || !wired || !controller->init() || !wired->init()) { OSSafeReleaseNULL(controller); OSSafeReleaseNULL(wired); return 0; }
+  if (OSData *address = OSData::withBytes(mac, 6)) { controller->setProperty("IOMACAddress", address); address->release(); }
+  controller->setProperty("IOBuiltin", true);
+  controller = publish(controller, platform, "AmethystCellController");
+  if (!controller) { wired->release(); return 0; }
+  wired->setProperty("IOInterfaceName", name); wired->setProperty("BSD Name", name); wired->setProperty("IOInterfaceNamePrefix", "en");
+  if (OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(IFT_ETHER), 32)) { wired->setProperty("IOInterfaceType", n); n->release(); }
+  if (OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(name[2] - '0'), 32)) { wired->setProperty("IOInterfaceUnit", n); n->release(); }
+  wired->setProperty("IOBuiltin", true); wired->setProperty("IOPrimaryInterface", false);
+  const bool made = publish(wired, controller, "AmethystCell") != nullptr;
+  if (made) wired->release();
+  controller->release();
+  return made;
+}
+#endif
+
 // Called once the module has a station interface and a hardware address.
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]) {
   if (gIf) return;

@@ -32,7 +32,8 @@ struct cell_data_test {
     int32_t app, pin, registered;
     uint8_t aid_length, aid[32];
     uint32_t handle, mtu;
-    uint8_t address[4], dns[4];   /* network order */
+    uint8_t address[4], dns[4], dns2[4];   /* network order; dns2 may be 0 */
+    uint32_t hold, release, prepared;      /* stay connected without test packets until release; the data port is set up */
     uint32_t questions, pings, answers, echoes, foreign, rtt_ms, packet_at[2];
 };
 struct cell_data_out {
@@ -44,6 +45,10 @@ struct cell_data_out {
 int cell_data_allowed(uint32_t service, const uint8_t *body, uint32_t length);
 void cell_data_init(struct cell_data_test *t);
 void cell_data_link(struct cell_data_test *t, int up);
+/* After init: a session for AmethystCellNet.cpp instead of the test. It is up while cell_data_open() is 1; setting t->release ends it. */
+void cell_data_hold(struct cell_data_test *t);
+int cell_data_open(const struct cell_data_test *t);
+int cell_data_again(struct cell_data_test *t, uint32_t now);   /* a finished or failed session starts over: 1 done, 0 not possible now */
 void cell_data_service(struct cell_data_test *t, uint32_t service, uint32_t node, uint32_t port, int up);
 /* online: the radio is on; path: the IPA's data channels run. 1: send out, then report the result with cell_data_sent. */
 int cell_data_next(struct cell_data_test *t, uint32_t now, int online, int path, struct cell_data_out *out);

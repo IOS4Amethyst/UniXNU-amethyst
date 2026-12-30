@@ -600,7 +600,10 @@ if (MODEM_DIR / 'AmethystModem.cpp').is_file():
     # One mobile data test (nothing runs without /chosen amethyst-data).
     compile_cpp(MODEM_DIR / 'cell/AmethystData.cpp', OUT / 'AmethystData.o', ('-I', str(IPA_KIT)) + cell_flags + touch_cpp_kept)
     compile_c(MODEM_DIR / 'cell/CellData.c', OUT / 'CellData.o', cell_flags + touch_c_kept)
-    touch_objects += [OUT / 'AmethystData.o', OUT / 'CellData.o']
+    # The same session held for iOS as en8 (nothing runs without /chosen amethyst-cellnet).
+    compile_cpp(MODEM_DIR / 'cell/AmethystCellNet.cpp', OUT / 'AmethystCellNet.o', ('-I', str(IPA_KIT)) + cell_flags + touch_cpp_kept)
+    compile_c(MODEM_DIR / 'cell/CellNet.c', OUT / 'CellNet.o', cell_flags + touch_c_kept)
+    touch_objects += [OUT / 'AmethystData.o', OUT / 'CellData.o', OUT / 'AmethystCellNet.o', OUT / 'CellNet.o']
 compile_c(WIFI_KIT / 'AsteroidsWifiFiles.c', OUT / 'AsteroidsWifiFiles.bsd.o', wifi_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))
 touch_objects.append(OUT / 'AsteroidsWifiFiles.bsd.o')
 wifi_env = dict(os.environ, NW_KERNEL_TRIPLE=TRIPLE, NW_LLVM_BIN=str(llvm_wifi),

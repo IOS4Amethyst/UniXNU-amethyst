@@ -173,6 +173,7 @@ extern volatile int32_t amethyst_wpss_remote_stats[12] __attribute__((weak_impor
 extern volatile int32_t native_cell_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_modem_stats[24] __attribute__((weak_import));
 extern volatile int32_t native_data_stats[18] __attribute__((weak_import));
+extern volatile int32_t native_net_stats[19] __attribute__((weak_import));
 extern char native_modem_text[100] __attribute__((weak_import));
 extern uint32_t native_ufs_protected_state(void) __attribute__((weak_import));
 extern volatile int32_t native_ipa_stats[45] __attribute__((weak_import));
@@ -1736,6 +1737,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     char row[224];
     snprintf(row, sizeof row, "[data] st=%d step=%d err=%d end=%d why=%d/%d apn=%d app=%d act=%d reg=%d mtu=%d dns=%d/%d ping=%d/%d other=%d ms=%d", d[1], d[2],
              d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[13], d[12], d[15], d[14], d[16], d[17]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // Mobile data for iOS (modem/cell/AmethystCellNet.cpp, /chosen amethyst-cellnet): see native_net_stats there. Counts only.
+  if (&native_net_stats && native_net_stats[0]) {
+    volatile int32_t *n = native_net_stats;
+    char row[256];
+    snprintf(row, sizeof row, "[net] cap=%d want=%d wifi=%d link=%d if=%d dhcp=%d/%d/%d arp=%d out=%d in=%d kb=%d bad=%d/%d drop=%d/%d/%d up=%d fail=%d", n[0], n[1],
+             n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16], n[17], n[18]);
     at = put(out, at, cap, row, sizeof row);
   }
   // The IPA (modem/ipa/AmethystIpa.cpp, /chosen amethyst-ipa): see native_ipa_stats there. st=0 err=0: still waiting for the modem.

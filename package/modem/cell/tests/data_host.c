@@ -184,6 +184,25 @@ int main(void) {
     reset(); reply_packets = 0; run_(200000); CHECK(t.state == 2 && packets == 16 && !t.answers && !t.echoes && stops == 1);
     reset(); run_(9000); CHECK(t.state == 1); cell_data_link(&t, 0); CHECK(t.state == DataFailLink && !cell_data_next(&t, now, 1, 1, &o));
 
+    /* held for iOS: no packets of our own, up until released, up again without setting the port up twice */
+    static const uint8_t none[4], dropped[12] = "\4\1\0\x22\0\5\0\1\2\0\1";
+    reset(); cell_data_hold(&t); CHECK(!cell_data_again(&t, now)); run_(300000);
+    CHECK(cell_data_open(&t) && !packets && starts == 1 && !stops && up && !memcmp(t.dns2, none, 4) && !cell_data_again(&t, now) && times(0x1a2) == 1);
+    t.release = 1; run_(5000); CHECK(t.state == 2 && stops == 1 && !up && !cell_data_open(&t));
+    starts = 0; CHECK(cell_data_again(&t, now) && !t.release); run_(60000); CHECK(cell_data_open(&t) && times(0x1a2) == 1 && times(0x2f20) == 1 && times(0x14d) == 1 && up);
+    /* dropped by the network, then again; another client of the modem's service needs the port set up again */
+    up = 0; cell_data_message(&t, now, DataWds, 7, 24, dropped, 12); CHECK(t.state == DataFailDropped && !cell_data_open(&t) && !t.handle);
+    cell_data_service(&t, 1, 7, 24, 0); cell_data_service(&t, 1, 7, 24, 1);
+    starts = 0; CHECK(cell_data_again(&t, now)); run_(60000); CHECK(cell_data_open(&t) && times(0x1a2) == 2);
+    /* released before it was up: no call is made */
+    reset(); cell_data_hold(&t); registered = -100000; run_(5000); t.release = 1; run_(9000); CHECK(t.state == 2 && !starts && !stops);
+    /* both names refused, then the first one again; never after a PIN; not while the modem is away */
+    reset(); cell_data_hold(&t); refuse_starts = 2; run_(200000); CHECK(t.state == DataFailRefused && t.apn == 1); starts = refuse_starts = 0;
+    CHECK(cell_data_again(&t, now) && !t.apn); run_(60000); CHECK(cell_data_open(&t));
+    cell_data_link(&t, 0); CHECK(t.state == DataFailLink && !t.prepared && !cell_data_again(&t, now) && !cell_data_open(&t));
+    reset(); cell_data_hold(&t); app = 2; pin = 1; run_(200000); CHECK(t.state == DataFailPin && !cell_data_again(&t, now));
+    reset(); run_(200000); CHECK(t.state == 2 && !cell_data_again(&t, now) && !cell_data_open(&t));   /* the test runs once */
+
     /* a card status cut short at every place, in a block of exactly that size */
     for (unsigned cut = 0; cut <= 55; ++cut) for (unsigned aid = 0; aid < 256; aid += 5) {
         reset();

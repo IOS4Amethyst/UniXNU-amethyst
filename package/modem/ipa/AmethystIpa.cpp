@@ -24,8 +24,8 @@ extern "C" {
 // [8] IDR2, [9] sCR0, [10] bank | slot << 8 | asid << 16, [11] item 497 address, [12] its first word, [13] IP0 address, [14] its unit,
 // [15] flavor, [16] SRAM size word, [17] GSI status, [18] channels | events << 8, [19] the modem's SMP2P bits, [20] QMI: subscriber 1,
 // INIT_DRIVER 2, uC ready 4, indication 8, configured 16, installed 32, acknowledged 64, [21] rules, [22] packets in, [23] bad, [24] out,
-// [25] messages lost or refused, [26-43] the first six discarded frames (aipa::bad_frame)
-extern "C" {volatile int32_t native_ipa_stats[26 + 3 * AipaBadFrames];}
+// [25] messages lost or refused, [26-43] the first six discarded frames (aipa::bad_frame), [44] empty ones
+extern "C" {volatile int32_t native_ipa_stats[27 + 3 * AipaBadFrames];}
 
 namespace {
 constexpr uint64_t kCmdDb = 0x81c60000;   // AmethystWpssRemote.cpp
@@ -236,6 +236,7 @@ void row() {
     v[21] = (int32_t)c.filters.count; v[22] = (int32_t)c.rx_packets; v[23] = (int32_t)c.rx_bad; v[24] = (int32_t)c.tx_head;
     v[25] = (int32_t)(gLost + c.bad_messages);
     for (unsigned i = 0; i < 3 * AipaBadFrames; ++i) v[26 + i] = (int32_t)c.bad_frame[i / 3][i % 3];
+    v[26 + 3 * AipaBadFrames] = (int32_t)c.rx_empty;
     gState = c.error ? -1 : c.open ? 1 : 0;
 }
 bool step(int number, int rc) {

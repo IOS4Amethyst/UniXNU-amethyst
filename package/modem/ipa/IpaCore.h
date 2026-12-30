@@ -53,7 +53,7 @@ struct aipa {
     /* data */
     int open;
     uint64_t tx_head, tx_tail, rx_head, rx_tail;
-    uint32_t tx_since, checked_ms, rx_packets, rx_bad;
+    uint32_t tx_since, checked_ms, rx_packets, rx_bad, rx_empty;
     /* The first frames thrown away: [0] the QMAP header, [1] bytes left in the buffer << 16 | the next two bytes, [2] the two after
      * those << 16 | an IPv4 packet's protocol << 8 | why (AipaBad*). Headers and lengths only: no address, no contents. */
     uint32_t bad_frame[AipaBadFrames][3];

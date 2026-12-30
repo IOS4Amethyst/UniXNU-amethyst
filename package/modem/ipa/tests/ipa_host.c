@@ -292,6 +292,15 @@ static void good_path(void)
     memcpy(next, cut, 4); memcpy(next + 4, ip, 28);
     rx(24);
     CHECK(aipa_poll(&core, AipaWan) == 0 && packets == 1400 && core.rx_bad == 1);
+    next = arena + 0x20000 + 65536 * (done[9] % 16);
+    memset(next, 0, 8);
+    rx(4);
+    CHECK(aipa_poll(&core, AipaWan) == 0 && packets == 1400 && core.rx_bad == 1 && core.rx_empty == 1);
+    next = arena + 0x20000 + 65536 * (done[9] % 16); /* the next packet still arrives */
+    memcpy(next, (const uint8_t[]){ 0, 1, 0, 28 }, 4); memcpy(next + 4, ip, 28);
+    rx(32);
+    CHECK(aipa_poll(&core, AipaWan) == 0 && packets == 1401 && core.rx_empty == 1);
+    packets = 1400;
     CHECK(core.bad_frame[0][0] == 0x0001001c && core.bad_frame[0][1] == (24u << 16 | (uint32_t)ip[0] << 8 | ip[1]));
     CHECK(core.bad_frame[0][2] == (28u << 16 | (uint32_t)ip[9] << 8 | AipaBadHeader) && !core.bad_frame[1][0]);
     static const uint8_t command[12] = { 0x80, 1, 0, 8, 0x0b, 0x01, 0, 0, 1, 2, 3, 4 }; /* a QMAP command: noted, not delivered; its body is not kept */

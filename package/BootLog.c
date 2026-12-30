@@ -175,7 +175,7 @@ extern volatile int32_t native_modem_stats[24] __attribute__((weak_import));
 extern volatile int32_t native_data_stats[18] __attribute__((weak_import));
 extern char native_modem_text[100] __attribute__((weak_import));
 extern uint32_t native_ufs_protected_state(void) __attribute__((weak_import));
-extern volatile int32_t native_ipa_stats[44] __attribute__((weak_import));
+extern volatile int32_t native_ipa_stats[45] __attribute__((weak_import));
 extern volatile uint32_t native_dpu_stats[20] __attribute__((weak_import));
 extern volatile uint32_t native_touch_jitter[3] __attribute__((weak_import));
 extern volatile uint32_t native_touch_hold[14] __attribute__((weak_import));
@@ -1745,8 +1745,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, "[ipa] st=%d err=%d lim=%d at=%x/%x/%x id=%x/%x/%x cr0=%x pick=%x smem=%x/%x ip0=%x/%x", p[0], p[1], p[2], p[3], p[4], p[5],
              p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13], p[14]);
     at = put(out, at, cap, row, sizeof row);
-    snprintf(row, sizeof row, "[ipa] hw=%x/%x gsi=%x/%x smp2p=%x qmi=%x rules=%d rx=%d/%d tx=%d lost=%d", p[15], p[16], p[17], p[18], p[19], p[20], p[21],
-             p[22], p[23], p[24], p[25]);
+    snprintf(row, sizeof row, "[ipa] hw=%x/%x gsi=%x/%x smp2p=%x qmi=%x rules=%d rx=%d/%d/%d tx=%d lost=%d", p[15], p[16], p[17], p[18], p[19], p[20], p[21],
+             p[22], p[23], p[44], p[24], p[25]);
     at = put(out, at, cap, row, sizeof row);
     if (p[23]) {
       size_t used = (size_t)snprintf(row, sizeof row, "[ipa bad]");

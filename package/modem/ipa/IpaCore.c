@@ -377,6 +377,8 @@ static void discard(struct aipa *a, const uint8_t *p, uint32_t n, uint32_t why)
 }
 static void deliver(struct aipa *a, const uint8_t *p, uint32_t n)
 {
+    /* The phone sends a buffer of four zero bytes now and then (one per ping in the 2026-12-31 test): an empty frame, not a damaged one. */
+    if (n == 4 && !(p[0] | p[1] | p[2] | p[3])) { ++a->rx_empty; return; }
     while (n >= 4) {
         const uint32_t length = (uint32_t)(p[2] << 8 | p[3]), pad = p[0] & 63u, mux = p[1];
         if (!length || length > n - 4 || pad >= length || (p[0] & 0xc0)) break; /* commands and the v5 header were not asked for */

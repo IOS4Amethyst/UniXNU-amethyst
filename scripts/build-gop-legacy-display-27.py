@@ -471,19 +471,25 @@ def object_vtable(data, found, name, count):
     return [entries.get(va + 16 + i * 8) for i in range(count)]
 
 
-hid_raw = hid_obj.read_bytes()
-hid_found = object_symbols(hid_raw)
+# The motion sensors' HID devices (package/sensors/AmethystSensorHid.cpp): the same class, the same checks.
+SENSOR_KIT = ROOT / 'kits' / KIT / 'sensors'
+sensor_hid_obj = OUT / 'AmethystSensorHid.o'
+compile_cpp(SENSOR_KIT / 'AmethystSensorHid.cpp', sensor_hid_obj, hid_flags)
+hid_objects = [(raw_, object_symbols(raw_)) for raw_ in (hid_obj.read_bytes(), sensor_hid_obj.read_bytes())]
 hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
 by_diversity = {}
 for i, (_, d_) in enumerate(hid_slots):
     by_diversity.setdefault(d_, []).append(i)
-hid_vtables = [n for n, _, k in hid_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
+# (class name, its object): the IOHIDDevice subclasses; the orientation client is an IOUserClient of this kernel and has none of these slots.
+hid_vtables = [(n, raw_, found_) for raw_, found_ in hid_objects for n, _, k in found_
+               if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n and n != '__ZTV20AmethystOrientClient']
+require(sorted(n for n, _, _ in hid_vtables) == ['__ZTV14NativeHidInput', '__ZTV17AmethystSensorHid'], f'HID classes: {[n for n, _, _ in hid_vtables]}')
 slot_of = {}
-for vt_name in hid_vtables:
+for vt_name, hid_raw, hid_found in hid_vtables:
     for i, entry in enumerate(object_vtable(hid_raw, hid_found, vt_name, len(hid_slots))):
         if entry and '11IOHIDDevice' in entry[0]:
             require(slot_of.setdefault(entry[0], i) == i, f'{entry[0]}: one slot in every owned vtable')
-for name in sorted({n for n, _, k in hid_found if k == 1 and ('11IOHIDDevice' in n)} - set(hid_bindings)):
+for name in sorted({n for _, found_ in hid_objects for n, _, k in found_ if k == 1 and ('11IOHIDDevice' in n)} - set(hid_bindings)):
     if name in slot_of:
         slot = slot_of[name]
     else:
@@ -492,7 +498,7 @@ for name in sorted({n for n, _, k in hid_found if k == 1 and ('11IOHIDDevice' in
         slot = matches[0]
     require(slot not in hid_pure, f'{name}: not an abstract original slot')
     hid_bindings[name] = hid_slots[slot][0] + slide
-for vt_name in hid_vtables:
+for vt_name, hid_raw, hid_found in hid_vtables:
     entries = object_vtable(hid_raw, hid_found, vt_name, len(hid_slots))
     require(all(entries), f'{vt_name}: at least the {len(hid_slots)} IOHIDDevice entries')
     for i, (name, word) in enumerate(entries):
@@ -515,7 +521,10 @@ for stem in ('hid-bindings', 'hid-addresses'):
 hid_late = OUT / 'NativeHidInput.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
      hid_obj, hid_late])
-print(f'HID: {len(hid_bindings)} original IOHIDDevice bindings, vtables {hid_vtables} match the original diversities')
+sensor_hid_late = OUT / 'AmethystSensorHid.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystSensorHid.cpp',
+     sensor_hid_obj, sensor_hid_late])
+print(f'HID: {len(hid_bindings)} original IOHIDDevice bindings, vtables {[n for n, _, _ in hid_vtables]} match the original diversities')
 touch_flags = ('-I', str(TOUCH), '-I', str(GENI))
 # iPadOS 17 compile-touch.py: keep the recipe's own -Wno- suppressions (XNU/IOKit header warnings), our sources stay -Werror.
 touch_cpp_kept = tuple(a for a in r['arguments'] if a.startswith('-Wno-'))
@@ -560,10 +569,9 @@ for stem in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomSmem', 'QcomSmp2p', 'Activi
     compile_c(WIFI_KIT / (stem + '.c'), OUT / (stem + '.o'), wifi_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
 # The sensors on the audio DSP (package/sensors; nothing runs without /chosen amethyst-sensors).
-SENSOR_KIT = ROOT / 'kits' / KIT / 'sensors'
 sensor_flags = ('-I', str(SENSOR_KIT / 'upstream')) + wifi_flags
 compile_cpp(SENSOR_KIT / 'AmethystSensors.cpp', OUT / 'AmethystSensors.o', sensor_flags + touch_cpp_kept)
-touch_objects.append(OUT / 'AmethystSensors.o')
+touch_objects += [OUT / 'AmethystSensors.o', sensor_hid_late]
 for stem in ('SensorsCore', 'SensorsSsc', 'SensorsPb', 'SensorsFixed', 'SensorsOrient', 'SensorsCompassStub', 'SensorsRpc', 'SensorsPack'):
     compile_c(SENSOR_KIT / 'upstream' / (stem + '.c'), OUT / (stem + '.o'), sensor_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))

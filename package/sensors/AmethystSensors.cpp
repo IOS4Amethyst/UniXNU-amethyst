@@ -6,16 +6,24 @@
 //   hub client    QMI service 400 on the DSP's packet router (wifi/ShengQrtr.c): which sensors there are, their data sheet, their samples.
 //
 // Off without /chosen amethyst-sensors (u32), bits: 1 file service, 2 ask the hub for its sensors (no samples), 4 list every data type too,
-// 8 take samples for the first two minutes (counts, and every 5 s one line with gravity, brightness and near/far). iOS gets nothing yet.
+// 8 take samples for the first two minutes (counts, and every 5 s one line with gravity, brightness and near/far),
+// 16 give iOS the orientation of the phone (automatic rotation), 32 the accelerometer, gyroscope and compass for apps (AmethystSensorHid.cpp).
+// With the screen off the orientation is not worked out, so the accelerometer rests then.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOService.h>
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
+#include <libkern/c++/OSKext.h>
+#include <mach/kmod.h>
+#include "AmethystSensorHid.h"
+#include "SensorHidReports.h"
 #include "ShengAdsp.h"
 #include "SmmuBypass.h"
 #include "SmmuTableLock.h"
+extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 #include "SensorsCore.h"
 #include "SensorsRpc.h"
@@ -30,7 +38,12 @@ volatile int32_t native_sensor_stats[21] __attribute__((used));
 char *native_sensor_lines;                 // 512 lines of 112 bytes, a ring
 volatile uint32_t native_sensor_lines_n;
 void amethyst_sensors_start(void);
+void amethyst_sensors_screen(void);
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+OSReturn OSKextRegisterBoardClasses(const char *, void (*)(void)) __attribute__((weak_import));
+kern_return_t OSKextLoadKextWithIdentifier(const char *);
 }
+static_assert((int)SHR_ACCEL == PaganiSensorAccel && (int)SHR_GYRO == PaganiSensorGyro && (int)SHR_MAG == PaganiSensorMag, "one numbering");
 
 namespace {
 constexpr uint64_t kSmmu = 0x15000000ull, kSmmuBytes = 0xd0000ull;
@@ -204,9 +217,12 @@ int hubSend(void *, unsigned connection, uint32_t node, uint32_t port, const uin
 }
 SnsSample gLast[PaganiSensorKinds];        // only the hub thread touches these
 uint32_t gSamples[PaganiSensorKinds];
+uint32_t gHid;                             // bit per SHR_ device iOS has
+volatile uint32_t gDemand[SHR_ORIENT];     // the interval iOS wants, us; 0 none
 uint64_t gTestStart, gTestLine;
 void hubSample(void *, const SnsSample *s) {
     if (s->kind >= PaganiSensorKinds) return;
+    if ((gHid & 1u << s->kind) && s->kind <= PaganiSensorMag && gDemand[s->kind]) amethyst_sensor_hid_motion(s->kind, s->value);
     gLast[s->kind] = *s;
     ++gSamples[s->kind];
 }
@@ -229,7 +245,59 @@ void sampleTest(int up) {
     trace(nullptr, line);
 }
 void hubFound(void *, unsigned) {}
-void hubOrientation(void *, int) {}
+void hubOrientation(void *, int state) {
+    static uint32_t logged;
+    char line[40];
+    if (logged++ < 40) {snprintf(line, sizeof line, "[sensors] orientation %d", state); trace(nullptr, line);}
+    if (gHid & 1u << SHR_ORIENT) amethyst_sensor_hid_orientation(state);
+}
+// What iOS wants, handed to the hub; every 10 s a row about it.
+void serveIos() {
+    if (!gHid) return;
+    gHub->cfg.orient = (gHid & 1u << SHR_ORIENT) && !(&native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE));
+    if (!(gMode & 8)) for (unsigned k = 0; k < SHR_ORIENT; ++k) sns_core_demand(gHub, k, __atomic_load_n(&gDemand[k], __ATOMIC_ACQUIRE));
+    static uint64_t next;
+    static char last[kLineBytes];
+    const uint64_t t = nowMs(nullptr);
+    if (t < next) return;
+    next = t + 10000;
+    char line[kLineBytes];
+    amethyst_sensor_hid_row(line, sizeof line);
+    if (!strncmp(line, last, sizeof last)) return;
+    strlcpy(last, line, sizeof last);
+    trace(nullptr, line);
+}
+// The devices iOS finds. Before iOS starts looking, so without waiting for the hub.
+void startHid(uint32_t wanted) {
+    const OSSymbol *name = OSSymbol::withCString("IOHIDDevice");
+    const OSMetaClass *meta = name && !OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily") ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+    OSSafeReleaseNULL(name);
+    if (!meta || meta->getClassSize() != 208 || !OSKextRegisterBoardClasses) {trace(nullptr, "[sens-hid] no HID family"); return;}
+    if (const OSReturn rc = OSKextRegisterBoardClasses(g_kernel_kmod_info.name, amethyst_sensor_hid_static_init)) {
+        char line[60];
+        snprintf(line, sizeof line, "[sens-hid] classes %#x", rc);
+        trace(nullptr, line);
+        return;
+    }
+    OSDictionary *match = IOService::serviceMatching("IOHIDResource");
+    IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ull) : nullptr;
+    OSSafeReleaseNULL(match);
+    if (!resource) {trace(nullptr, "[sens-hid] no HID resource"); return;}
+    uint32_t up = 0;
+    for (unsigned k = 0; k < SHR_KINDS; ++k) {
+        if (!(wanted & 1u << k)) continue;
+        IOService *device = amethyst_sensor_hid_allocate(k);
+        const bool attached = device && device->init() && device->attach(resource);
+        if (attached && device->start(resource)) {up |= 1u << k; continue;}      // lives until reboot
+        if (attached) device->detach(resource);
+        OSSafeReleaseNULL(device);
+    }
+    resource->release();
+    char line[60];
+    snprintf(line, sizeof line, "[sens-hid] devices %x of %x", up, wanted);
+    trace(nullptr, line);
+    gHid = up;
+}
 void hubCompass(void *, uint64_t, const uint8_t *, int32_t) {}
 void hubThread(void *, wait_result_t) {
     Message *m = static_cast<Message *>(IOMallocZeroData(sizeof(Message)));
@@ -258,6 +326,7 @@ void hubThread(void *, wait_result_t) {
             sns_core_server(gHub, up, node, port, instance, links);
         }
         sampleTest(up);
+        serveIos();
         sns_core_tick(gHub);
         PaganiSensorsStatus s = {};
         sns_core_status(gHub, &s);
@@ -272,7 +341,7 @@ bool startHub() {
     static const SnsOps ops = {nullptr, nowMs, hubSend, trace, hubSample, hubFound, hubOrientation, hubCompass};
     static const char *const types[] = {"accel", "gyro", "mag", "ambient_light", "proximity"};
     static SnsConfig config;
-    config.mode = gMode & 8 ? 3 : 2;
+    config.mode = gMode & 56 ? 3 : 2;
     config.als_permille = 1000;
     config.list = (gMode & 4) != 0;
     config.log = 1;
@@ -295,9 +364,24 @@ bool startHub() {
 extern "C" void amethyst_sensors_start(void) {
     static volatile uint32_t once;
     if (__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
-    if (!amethyst_chosen_u32("amethyst-sensors", &gMode) || !(gMode &= 15)) return;
+    if (!amethyst_chosen_u32("amethyst-sensors", &gMode) || !(gMode &= 63)) return;
     native_sensor_stats[0] = (int32_t)gMode;
     native_sensor_lines = static_cast<char *>(IOMallocZeroData(kLines * kLineBytes));
     if ((gMode & 1) && !startRpc()) native_sensor_stats[11] = -12;
-    if ((gMode & 14) && !startHub()) native_sensor_stats[2] = -12;
+    if (gMode & 48) startHid((gMode & 16 ? 1u << SHR_ORIENT : 0) | (gMode & 32 ? 7u : 0));
+    if ((gMode & 62) && !startHub()) native_sensor_stats[2] = -12;
+}
+// The screen went on or off (touch/AmethystPanel.cpp).
+extern "C" void amethyst_sensors_screen(void) {if (gHub && gHid) wake(gHubEvent);}
+extern "C" void amethyst_sensor_log(const char *line) {trace(nullptr, line);}
+extern "C" void amethyst_sensor_demand(unsigned kind, uint32_t interval_us) {
+    if (kind >= SHR_ORIENT) return;
+    static uint32_t logged;
+    char line[60];
+    if (__atomic_exchange_n(&gDemand[kind], interval_us, __ATOMIC_ACQ_REL) == interval_us) return;
+    if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) < 40) {
+        snprintf(line, sizeof line, "[sens-hid] kind %u every %u us", kind, interval_us);
+        trace(nullptr, line);
+    }
+    if (gHub) wake(gHubEvent);
 }

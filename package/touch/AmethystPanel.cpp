@@ -361,6 +361,7 @@ extern "C" int amethyst_panel_level(uint32_t level) {
 
 // Display off (28) and sleep in (10, then 120 ms), or sleep out (11, then 120 ms) and display on (29, then 10 ms). The waits
 // sleep the calling thread, so this runs on a thread or work loop, never in an interrupt.
+extern "C" void amethyst_sensors_screen(void) __attribute__((weak_import));   // sensors/AmethystSensors.cpp
 extern "C" int amethyst_panel_power(bool on) {
     if (!gDsi) return -1;
     IOLockLock(gLock);
@@ -388,6 +389,7 @@ extern "C" int amethyst_panel_power(bool on) {
         memoryRest();
     }
     IOLockUnlock(gLock);
+    if (&amethyst_sensors_screen) amethyst_sensors_screen();
     if (!rc) native_panel_stats[12] = on ? 1 : 0;
     return rc;
 }

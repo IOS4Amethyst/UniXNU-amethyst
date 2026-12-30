@@ -21,7 +21,11 @@ name: D94 AppleAuthStore userspace
 #   python3 scripts/adt-chosen-u32.py IN.adt OUT.adt amethyst-ios-auth-compat=1 amethyst-ios-store-compat=1
 # and boot with gpu-addon=1. Read the [ios-auth-compat] rows and the [aes]/[aes keys] counters.
 
+# A push of this file to the feature branch runs it (a workflow absent from the default branch cannot be dispatched).
 on:
+  push:
+    branches: [security-services]
+    paths: [.github/workflows/ios27-auth-userspace.yml, scripts/build-amethyst-auth-userspace.py, .github/workflows/ios27-auth-userspace.yml]
   workflow_dispatch:
     inputs:
       xcode:
@@ -58,6 +62,9 @@ jobs:
     timeout-minutes: 240
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode || '26.6' }}.app/Contents/Developer
+      # A push event has no inputs: the documented defaults (sapd on, OS launchd cache on) apply.
+      SAPD: ${{ github.event_name != 'workflow_dispatch' && '1' || (inputs.sapd && '1' || '0') }}
+      OS_LAUNCHD: ${{ github.event_name != 'workflow_dispatch' && '1' || (inputs.os_launchd && '1' || '0') }}
     steps:
       - name: Check out the device repository
         uses: actions/checkout@v4
@@ -95,7 +102,7 @@ jobs:
           persist-credentials: false
 
       - name: Install image tools and the OS launchd cache
-        if: inputs.os_launchd
+        if: env.OS_LAUNCHD == '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -106,7 +113,7 @@ jobs:
           python3 scripts/prepare-d94-build.py --core unixnu-core --device .
 
       - name: The OS launchd cache
-        if: inputs.os_launchd
+        if: env.OS_LAUNCHD == '1'
         working-directory: unixnu-core
         run: |
           python3 - <<'PY'
@@ -134,8 +141,8 @@ jobs:
 
       - name: Build and sign the userspace, merge and sign the cache
         env:
-          UNIXNU_ENABLE_SAPD: ${{ inputs.sapd && '1' || '0' }}
-          LAUNCHD: ${{ inputs.os_launchd && format('{0}/launchd.plist', runner.temp) || '' }}
+          UNIXNU_ENABLE_SAPD: ${{ env.SAPD }}
+          LAUNCHD: ${{ env.OS_LAUNCHD == '1' && format('{0}/launchd.plist', runner.temp) || '' }}
         run: |
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/d94-auth.log") 2>&1

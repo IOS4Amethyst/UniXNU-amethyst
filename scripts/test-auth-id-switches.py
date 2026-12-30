@@ -6,7 +6,8 @@ add-on + trust cache out of addon-trustcache.py's own builders, then runs the he
 subprocess and checks:
 
   - the three /chosen u32 switches (amethyst-ios-auth-compat, amethyst-ios-store-compat,
-    amethyst-auth-jobs) are set to 1 and every other node and property is byte-identical
+    amethyst-auth-jobs) are set to 1, the Jetsam floor property (amethyst-jetsam-floor) to 512 MiB,
+    and every other node and property is byte-identical
   - without --apply the ADT is not written
   - a check against an add-on that has no auth files reports the two missing mount sources
   - --auth-userspace folds lib/, bin/ and xpc/ into the add-on, and the detached signature's CDHash
@@ -100,12 +101,15 @@ def main():
         assert not out.exists(), 'wrote the ADT without --apply'
         assert find(original, 'chosen', 'amethyst-ios-auth-compat') is None
 
-        # 2. --apply sets the three switches to 1 and changes nothing else.
+        # 2. --apply sets the three switches to 1 and changes nothing else; the Jetsam floor property
+        #    gets the MiB value (512), not 1: the kernel reads the u32 as the floor.
         r = run_helper(d / 'in.adt', out, '--apply')
         assert r.returncode == 0, r.stdout + r.stderr
         new = out.read_bytes()
         for name in ('amethyst-ios-auth-compat', 'amethyst-ios-store-compat', 'amethyst-auth-jobs'):
             assert find(new, 'chosen', name) == 1, name
+        assert find(new, 'chosen', 'amethyst-jetsam-floor') == 512, 'jetsam floor value'
+        assert 'amethyst-jetsam-floor' in r.stdout and '512' in r.stdout and 'jetsam floor' in r.stdout, r.stdout
         tree_a, _ = adt.parse(original)
         tree_b, _ = adt.parse(new)
         for a, b in zip(tree_a[1], tree_b[1]):
@@ -113,7 +117,8 @@ def main():
                 continue
             assert a == b, 'a node other than /chosen changed'
         chosen_b = next(c for c in tree_b[1] if adt.node_name(c) == 'chosen')
-        kept = {p[0]: p for p in chosen_b[0] if not p[0].startswith('amethyst-ios') and p[0] != 'amethyst-auth-jobs'}
+        kept = {p[0]: p for p in chosen_b[0] if not p[0].startswith('amethyst-ios')
+                and p[0] not in ('amethyst-auth-jobs', 'amethyst-jetsam-floor')}
         assert kept['random-seed'][1] == bytes(range(32)) and kept['board-id'][1] == b'Mac-amethyst\0'
         assert 'name' in kept
         # Idempotent: applying again gives the same tree.
@@ -222,8 +227,22 @@ def main():
         assert path in mount, path
     assert '/private/var/ngpu/bin/unixnu-anisetted' in mount
     assert 'libunixnu_apple_auth_store.dylib' in text and 'unixnu-anisetted' in text
-    print('PASS: auth-id-switches.py: three /chosen switches set and nothing else changed, add-on fold + '
-          'trust cache entry, missing files and boot-arg checks, switch names match the kernel patches')
+    # The Jetsam floor property is read by the kernel patch amethyst-jetsam-floor.patch: the patch is
+    # in the OS profile series, reads /chosen amethyst-jetsam-floor as a 4-byte u32 and floors both
+    # active and inactive limits below the value (MiB).
+    jetsam = (ROOT / 'profiles/os/ios-27.0.1-24A446-d94ap/patches/xnu-12377/amethyst-jetsam-floor.patch')
+    jetsam_text = jetsam.read_text()
+    assert 'amethyst-jetsam-floor' in jetsam_text and 'chosen' in jetsam_text, 'jetsam patch: property name'
+    assert 'SecureDTGetProperty' in jetsam_text and 'SecureDTLookupEntry' in jetsam_text, 'jetsam patch: DT lookup'
+    assert 'active_limit' in jetsam_text and 'inactive_limit' in jetsam_text, 'jetsam patch: limits'
+    assert 'memstat_set_memlimits_locked' in jetsam_text, 'jetsam patch: anchor'
+    series = (ROOT / 'profiles/os/ios-27.0.1-24A446-d94ap/patches/xnu/series').read_text().splitlines()
+    assert '../xnu-12377/amethyst-jetsam-floor.patch' in series, 'jetsam patch not in the os series'
+    assert 'amethyst-jetsam-floor' in text and '512' in text
+    assert 'JETSAM_FLOOR_MB = 512' in text, 'floor value'
+    print('PASS: auth-id-switches.py: three /chosen switches and the jetsam floor set and nothing else '
+          'changed, add-on fold + trust cache entry, missing files and boot-arg checks, switch names '
+          'match the kernel patches, jetsam floor patch in the OS series')
 
 
 if __name__ == '__main__':

@@ -104,8 +104,23 @@ PATCHES = [ROOT / 'patches/AppleAuthStore/unicorn-int128-typedef.patch',
 for patch_path in PATCHES:
     assert patch_path.is_file(), patch_path
     assert patch_path.stem in wf, f'workflow does not apply {patch_path.name}'
-assert 'for p in unicorn-int128-typedef unicorn-pkg-config-probe; do' in wf, 'workflow patch loop missing'
+assert 'for p in unicorn-int128-typedef unicorn-pkg-config-probe compat-absinthe-sapd; do' in wf, \
+    'workflow patch loop missing'
 assert wf.count('git -C drivers/AppleAuthStore apply') == 2, 'expected --check + apply in the workflow'
+# The compat patch is the third one: the Absinthe-header routing through unixnu-sapd (kaud175 sent
+# no X-MMe-Nas-E at all -> HTTP 400). It is applied after the Unicorn ones to the same checkout.
+compat_patch = ROOT / 'patches/AppleAuthStore/compat-absinthe-sapd.patch'
+assert compat_patch.is_file(), compat_patch
+assert compat_patch.stem in wf, f'workflow does not apply {compat_patch.name}'
+compat_text = compat_patch.read_text()
+assert 'rw_aa_absinthe_sapd_headers' in compat_text, 'compat patch: sapd header builder missing'
+assert 'X-MMe-Nas-Qualify' in compat_text and 'X-MMe-Nas-E' in compat_text, 'compat patch: headers missing'
+assert 'unixnu_sapd_absinthe_sign' in compat_text, 'compat patch: sapd signer route missing'
+assert '-	if (proc == NULL || strcmp(proc, "ind") != 0) {' in compat_text, 'compat patch: ind gate change missing'
+assert '+	if (proc == NULL || !rw_proc_wants_nac_signer_hooks(proc)) {' in compat_text, \
+    'compat patch: signer gate change missing'
+assert 'diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm' in compat_text
+assert 'AAAbsintheHeaders' in compat_text, 'compat patch: diag tag missing'
 int128_patch = PATCHES[0].read_text()
 assert 'defined(__SIZEOF_INT128__)' in int128_patch, 'int128 guard missing'
 assert 'int128.h __int128_t typedef' in int128_patch, 'replace_once label missing'
@@ -135,5 +150,21 @@ if SUBMODULE.is_dir():
             lines = lines + added  # stack the next patch on top
     else:
         print('SKIP: drivers/AppleAuthStore submodule not checked out; Unicorn patch apply check skipped')
+    # The compat patch is anchored to the pin's compat/AppleAuthStoreCompat.mm: every removed line
+    # must be in that file, and the added lines must not be (it is applied to a clean checkout).
+    compat_pin = subprocess.run(['git', '-C', str(SUBMODULE), 'show', 'HEAD:compat/AppleAuthStoreCompat.mm'],
+                                capture_output=True, text=True)
+    if compat_pin.returncode == 0:
+        clines = compat_pin.stdout.splitlines()
+        removed = [line[1:] for line in compat_text.splitlines()
+                   if line.startswith('-') and not line.startswith('---')]
+        assert removed, 'compat patch has no removed lines'
+        assert all(r in clines for r in removed), 'compat-absinthe-sapd.patch does not match the pinned AppleAuthStoreCompat.mm'
+        for marker in ('rw_aa_absinthe_sapd_headers(', 'AAURLSessionContext Absinthe via sapd'):
+            assert not any(marker in line for line in clines), f'{marker} already in the pin'
+    else:
+        print('SKIP: drivers/AppleAuthStore submodule not checked out; compat patch apply check skipped')
+else:
+    print('SKIP: drivers/AppleAuthStore submodule not checked out; compat patch anchor check skipped')
 
 print('PASS: D94 AppleAuthStore staging agrees with the kernel switches and mount names')

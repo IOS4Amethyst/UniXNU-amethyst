@@ -89,7 +89,9 @@ jobs:
           #                                  the !CONFIG_INT128 fallback typedef fails to build
           #   unicorn-pkg-config-probe.patch qemu/configure errors out without pkg-config, so
           #                                  config-host.h has no CONFIG_POSIX and config-target.h is missing
-          for p in unicorn-int128-typedef unicorn-pkg-config-probe; do
+          # and the AppleAuthStore compatibility change (see that patch header):
+          #   compat-absinthe-sapd.patch     Absinthe headers via unixnu-sapd for every Apple Account process
+          for p in unicorn-int128-typedef unicorn-pkg-config-probe compat-absinthe-sapd; do
             git -C drivers/AppleAuthStore apply --check "$GITHUB_WORKSPACE/patches/AppleAuthStore/$p.patch"
             git -C drivers/AppleAuthStore apply "$GITHUB_WORKSPACE/patches/AppleAuthStore/$p.patch"
           done

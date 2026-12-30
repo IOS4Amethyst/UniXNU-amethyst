@@ -1,0 +1,89 @@
+amethyst: optional Jetsam memory-limit floor, off by default (/chosen u32
+amethyst-jetsam-floor = the floor in MiB; 1..8192; 0 or missing = off).
+
+kaud175 (Apple ID): unixnu-sapd (the loopback Absinthe/NAC and Mescal signer at
+127.0.0.1:8099) was killed 107 s after boot:
+
+    memorystatus: unixnu-sapd [60] exceeded mem limit: InactiveHard 6 MB (fatal)
+    183.553 memorystatus: killing_specific_process pid 60 [unixnu-sapd]
+        (per-process-limit 40 106s rf:- type:daemon) 6144KB
+
+and stock iconservicesagent dies the same way ("InactiveHard 15 MB (fatal)"),
+which fuxi saw too. iOS 27's launchd no longer honours the job plist's
+JetsamProperties dict ("The key is no longer respected"); the limits come from
+the sealed OS volume's jetsamproperties database, which cannot be edited, and
+a daemon that is not in it gets the tiny default inactive limit (6 MB here).
+
+memstat_set_memlimits_locked() floors the active and inactive limits of every
+process that would end up below the floor. It is the same idea as
+UniXNU-fuxi's jetsam-min-mb boot arg (patches/xnu/fuxi-jetsam-floor.patch),
+which sits inside #if DEVELOPMENT || DEBUG; this kernel is RELEASE and the boot
+line is full (1,004 of 1,023 bytes), so the value is a /chosen u32 read with
+SecureDTLookupEntry/SecureDTGetProperty like the auth switches.
+
+  - a missing, zero, wrongly sized or out-of-range property changes nothing;
+  - limits that are 0 or -1 (the default/implicit forms) are left alone, only
+    a set limit below the floor is raised;
+  - the value is cached in a static after the first lookup.
+Stages print nothing new; the existing "memorystatus: setting memlimit for"
+debug row shows the floored numbers.
+
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -46,6 +46,7 @@
+ #include <mach/host_priv.h>
+ #include <mach/mach_host.h>
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>	/* amethyst: the /chosen amethyst-jetsam-floor lookup */
+ #include <sys/coalition.h>
+ #include <sys/code_signing.h>
+ #include <sys/kern_event.h>
+@@ -3311,6 +3312,48 @@
+ #endif /* DEVELOPMENT || DEBUG */
+ 
+ 	/*
++	 * amethyst: optional Jetsam memory-limit floor (/chosen u32 amethyst-jetsam-floor, MiB).
++	 *
++	 * kaud175: iOS 27 gives a daemon that is not in the OS jetsamproperties database a tiny
++	 * inactive limit (unixnu-sapd was killed with "exceeded mem limit: InactiveHard 6 MB
++	 * (fatal)" 107 s after boot; stock iconservicesagent dies at 15 MB too). The job plist's
++	 * JetsamProperties dict is no longer honoured (launchd: "the key is no longer respected
++	 * ... use JetsamProperties"), and the sealed OS volume's database cannot be edited.
++	 * This floors the limits of every process that ends up with a smaller one, the same way
++	 * UniXNU-fuxi's jetsam-min-mb boot arg does (fuxi's patch is DEBUG-only, our kernel is
++	 * RELEASE), but read from /chosen because the boot line is already full.
++	 * OFF by default: a missing, zero or wrongly sized property changes nothing.
++	 */
++	{
++		static int32_t amethyst_jetsam_floor_mb = -1;
++		if (amethyst_jetsam_floor_mb < 0) {
++			int32_t floor_mb = 0;
++			DTEntry chosen = NULL;
++			const void *value = NULL;
++			unsigned size = 0;
++			uint32_t u = 0;
++			if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
++			    SecureDTGetProperty(chosen, "amethyst-jetsam-floor", &value, &size) == kSuccess &&
++			    value != NULL && size == sizeof(uint32_t)) {
++				memcpy(&u, value, sizeof(u));
++			}
++			/* A sane cap: the floor is a memory limit in MiB, not a number to typo into. */
++			if (u >= 1u && u <= 8192u) {
++				floor_mb = (int32_t)u;
++			}
++			amethyst_jetsam_floor_mb = floor_mb;
++		}
++		if (amethyst_jetsam_floor_mb > 0) {
++			if (active_limit > 0 && active_limit < amethyst_jetsam_floor_mb) {
++				active_limit = amethyst_jetsam_floor_mb;
++			}
++			if (inactive_limit > 0 && inactive_limit < amethyst_jetsam_floor_mb) {
++				inactive_limit = amethyst_jetsam_floor_mb;
++			}
++		}
++	}
++
++	/*
+ 	 * Work around a bug in JetsamProperties whereby processes may mistakenly receive
+ 	 * ActiveSoftMemoryLimit := -1 by forcing the default task limit to be fatal.
+ 	 */

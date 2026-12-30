@@ -2,8 +2,9 @@
 """Make an amethyst D94 test image Apple-ID ready: flip the /chosen switches, wire the auth add-on files.
 
 Everything is off by default in the kernel (owner-compat-inject.patch, ios-auth-compat-addon-mount.patch,
-BootWatchdogPolicy.c).  A boot test of Apple ID / iCloud / App Store / Apple Music therefore needs three
-/chosen u32 switches plus AppleAuthStore's userspace in the GPU add-on:
+BootWatchdogPolicy.c, amethyst-jetsam-floor.patch).  A boot test of Apple ID / iCloud / App Store /
+Apple Music therefore needs three /chosen u32 switches — plus the Jetsam floor property, which is a
+value rather than a switch — plus AppleAuthStore's userspace in the GPU add-on:
 
   amethyst-ios-auth-compat=1   owner-compat-inject exec + AMFI rules: DYLD_INSERT_LIBRARIES=
                                /usr/lib/libunixnu_apple_auth_store.dylib into the Apple ID / iCloud / APNs
@@ -14,6 +15,12 @@ BootWatchdogPolicy.c).  A boot test of Apple ID / iCloud / App Store / Apple Mus
   amethyst-auth-jobs=1         BootWatchdogPolicy: leave the four Apple ID jobs (identityservicesd,
                                familycircled, amsengagementd, adid) enabled although sheng-lite=1 would
                                disable them, so the daemons can run at all
+  amethyst-jetsam-floor=512    the fourth /chosen u32 is not a switch: the value IS the Jetsam memory
+                               limit floor in MiB (amethyst-jetsam-floor.patch). iOS 27 ignored the job
+                               plist JetsamProperties dict and killed unixnu-sapd at InactiveHard 6 MB
+                               107 s into kaud175 (stock iconservicesagent and wifi.supplicant too); the
+                               sealed OS jetsamproperties database cannot be edited. 0/missing/wrong size
+                               leaves the kernel untouched.
 
 and, on the image side, the auth userspace output of .github/workflows/ios27-auth-userspace.yml
 (lib/libunixnu_apple_auth_store.dylib, bin/unixnu-anisetted, xpc/launchd.plist + .sig) folded into the
@@ -24,7 +31,7 @@ add-on and its trust cache with scripts/bringup-24A446/addon-trustcache.py:
   trusthash ADDON TRUSTCACHE OUT out/auth-userspace/xpc/launchd.plist.sig  (its CDHash into the boot TC)
   replace the add-on and trust cache in payload.fat
   python3 scripts/adt-chosen-u32.py IN.adt OUT.adt amethyst-ios-auth-compat=1 amethyst-ios-store-compat=1
-                                                    amethyst-auth-jobs=1
+                                                    amethyst-auth-jobs=1 amethyst-jetsam-floor=512
   boot with gpu-addon=1 (the mount block lives in native_gpu_addon_prepare) and sheng-lite=1 unchanged
 
 This script does the ADT part and checks that the add-on / trust cache / boot line are consistent with
@@ -43,6 +50,13 @@ PROFILE = ROOT / 'profiles/os/ios-27.0.1-24A446-d94ap/patches/xnu-12377'
 
 # The three switches, and the values the kernel compares against (nonzero u32, 4 bytes).
 SWITCHES = ('amethyst-ios-auth-compat', 'amethyst-ios-store-compat', 'amethyst-auth-jobs')
+# kaud175: the Jetsam memory-limit floor (MiB), amethyst-jetsam-floor.patch. Not a boolean: the u32 value
+# IS the floor. iOS 27 kills unixnu-sapd with "InactiveHard 6 MB (fatal)" 107 s after boot (and stock
+# iconservicesagent at 15 MB) because the job plist's JetsamProperties dict is no longer honoured and the
+# sealed OS volume's jetsamproperties database cannot be edited. 512 MiB also covers iconservicesagent
+# and wifi.supplicant; the kernel ignores a missing, zero or out-of-range (1..8192) value.
+JETSAM_FLOOR_SWITCH = 'amethyst-jetsam-floor'
+JETSAM_FLOOR_MB = 512
 DYLIB = 'libunixnu_apple_auth_store.dylib'
 ANISETTED = 'unixnu-anisetted'
 AUTH_LIB_SOURCE = f'/private/var/ngpu/lib/{DYLIB}'
@@ -191,13 +205,17 @@ def main():
     blob = args.in_adt.read_bytes()
 
     # 1. What the ADT says now: the three switches, and gpu-addon=1 as a boot arg is not in the ADT.
-    before = {name: find_property(blob, 'chosen', name) for name in SWITCHES}
-    missing = [n for n, v in before.items() if not v]
+    #    The Jetsam memory-limit floor is the one /chosen property whose value is not 1 (it is MiB).
+    wanted = [(name, 1) for name in SWITCHES] + [(JETSAM_FLOOR_SWITCH, JETSAM_FLOOR_MB)]
+    names = tuple(n for n, _ in wanted)
+    before = {name: find_property(blob, 'chosen', name) for name in names}
+    missing = [n for n in SWITCHES if not before[n]]
     module = load_adt_chosen()
-    out = module.apply(blob, [(name, 1) for name in SWITCHES])
-    after = {name: find_property(out, 'chosen', name) for name in SWITCHES}
+    out = module.apply(blob, wanted)
+    after = {name: find_property(out, 'chosen', name) for name in names}
     assert all(after[n] == 1 for n in SWITCHES), after
-    # Only the three properties change: every other /chosen property and node is byte-identical.
+    assert after[JETSAM_FLOOR_SWITCH] == JETSAM_FLOOR_MB, after
+    # Only those properties change: every other /chosen property and node is byte-identical.
     tree_before, _ = module.adt.parse(blob)
     tree_after, _ = module.adt.parse(out)
     for a, b in zip(tree_before[1], tree_after[1]):
@@ -205,8 +223,8 @@ def main():
             assert a == b, 'a node other than /chosen changed'
     chosen_before = next(c for c in tree_before[1] if module.adt.node_name(c) == 'chosen')
     chosen_after = next(c for c in tree_after[1] if module.adt.node_name(c) == 'chosen')
-    kept_before = {p[0]: p for p in chosen_before[0] if p[0] not in SWITCHES}
-    kept_after = {p[0]: p for p in chosen_after[0] if p[0] not in SWITCHES}
+    kept_before = {p[0]: p for p in chosen_before[0] if p[0] not in names}
+    kept_after = {p[0]: p for p in chosen_after[0] if p[0] not in names}
     assert kept_before == kept_after, 'a /chosen property other than the switches changed'
 
     # 2. The add-on / trust cache / boot line the test image will use.
@@ -235,11 +253,14 @@ def main():
             problems.append('sheng-lite=1 is not a boot arg: amethyst-auth-jobs=1 only filters that list')
 
     print('switches:', ', '.join(f'{n}={before[n]} -> 1' for n in SWITCHES))
+    print(f'jetsam floor: {JETSAM_FLOOR_SWITCH}={before[JETSAM_FLOOR_SWITCH]} -> {JETSAM_FLOOR_MB} (MiB, amethyst-jetsam-floor.patch)')
     if missing:
         print('absent before:', ', '.join(missing))
     print(f'what the kernel will do: DYLD_INSERT_LIBRARIES -> /usr/lib/{DYLIB} in the Apple ID and store daemon sets;'
           f'\n  mount {AUTH_LIB_SOURCE} over /usr/lib and {AUTH_BIN_SOURCE} over /usr/libexec,'
-          ' gated on gpu-addon=1')
+          ' gated on gpu-addon=1;'
+          f'\n  floor active/inactive jetsam limits below {JETSAM_FLOOR_MB} MiB'
+          ' (unixnu-sapd died at InactiveHard 6 MB on kaud175)')
     if problems:
         print('PROBLEMS:')
         for p in problems:

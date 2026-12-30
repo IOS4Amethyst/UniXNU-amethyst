@@ -1,0 +1,151 @@
+From: UniXNU-amethyst <amethyst@unixnu.com>
+Subject: [PATCH] compat: Absinthe headers via unixnu-sapd for every Apple Account process
+
+kaud175: the Apple ID sign-in POST setup.icloud.com/setup/signin/v2/login was
+answered HTTP 400 (reason 3005) because Preferences sent no X-MMe-Nas-E at all.
+The diag log (akd_gsa_diag.log) shows the wire: AATokenExchWire ep=signin_v2_login
+nas=0 nas_e=0, and the console:
+  unixnu_auth[Preferences]: AAURLSessionContext skip local Absinthe (omit X-MMe-Nas-E) x6
+
+Two compat gates produced that:
+
+  hook_aa_absinthe_hdrs short-circuited to completion(nil, nil) whenever the
+  loopback nac_signer.conf bridge (bridge_enabled) was off. That bridge is a
+  development switch, not the on-device NAC engine: the engine is unixnu-sapd
+  on 127.0.0.1:8099 (/absinthe-sign). The only reachable path to sapd was
+  -[AAAbsintheSigner signatureForData:completion:], and
+  rw_aa_absinthe_signer_should_skip_local only let that path run for `ind`, so
+  Preferences, appleaccountd and accountsd never asked sapd for anything.
+
+Here the skip decision in hook_aa_absinthe_hdrs asks sapd for the NAC signature
+instead of always answering nil: rw_aa_absinthe_sapd_headers() takes the raw
+signature unixnu_sapd_absinthe_sign() got from /absinthe-sign and base64
+encodes it the way AppleAccount's own callback does for X-MMe-Nas-Qualify (the
+OS's _additionalAbsintheHeadersForData: consumes raw NSData from
+AAAbsintheSigner and base64 encodes it), returning
+{ X-MMe-Nas-Qualify: b64, X-MMe-Nas-E: b64 }. The completion block is copied
+and called on the global queue, as the old nil path did, so it never deadlocks
+with the caller's dispatch_sync on _signingQueue. When sapd is down or in
+backoff the hook still answers completion(nil, nil): no poison X-MMe-Nas-E, no
+60 s stall in the in-process NAC (fails -42184).
+
+rw_aa_absinthe_signer_should_skip_local is widened from `proc == "ind"` to
+rw_proc_wants_nac_signer_hooks(proc) (Preferences, appleaccountd, accountsd,
+ind): when the OS's in-process path does call -[AAAbsintheSigner
+signatureForData:completion:], those processes now get the sapd signature
+there too.
+
+Both changes are covered by the existing auth switch (the dylib is only
+injected with amethyst-ios-auth-compat=1 / amethyst-ios-store-compat=1), so no
+new /chosen property is added. The patched code is the same for the hosted and
+the laptop auth-userspace workflows: the workflows apply this patch with
+git apply to the submodule checkout, like the two Unicorn patches.
+
+UniXNU/AppleAuthStore is read only for us (6721554), so the device repository
+carries this patch.
+diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm
+index 51860c7..ae2796b 100644
+--- a/compat/AppleAuthStoreCompat.mm
++++ b/compat/AppleAuthStoreCompat.mm
+@@ -2217,6 +2217,14 @@ rw_aa_should_skip_absinthe_ex(bool anisette_enabled, bool has_completion, bool n
+  * sig == nil (0x10001ed68: cbz x1, 0x10001ed9c). When no loopback NAC bridge
+  * is active, short-circuiting local Absinthe in ind avoids in-process NAC
+  * _KxmB0CKvgWt -42184 / AAError -4403 errors.
++ *
++ * amethyst (kaud175): the in-process NAC fails with -42184 in *every* Apple
++ * Account process, not only ind (Preferences built the signin_v2_login body
++ * and sent no X-MMe-Nas-E at all -> HTTP 400). When sapd is up on loopback
++ * (127.0.0.1:8099, the on-device NAC engine) the same short-circuit now hands
++ * the signer's callers a real signature instead of nil, so ind, Preferences,
++ * appleaccountd and accountsd alike get a signature the OS itself base64
++ * encodes into X-MMe-Nas-Qualify / X-MMe-Nas-E.
+  */
+ static inline __attribute__((unused)) bool
+ rw_aa_absinthe_signer_should_skip_local(
+@@ -2225,7 +2233,7 @@ rw_aa_absinthe_signer_should_skip_local(
+     bool has_completion,
+     bool nac_bridge_active)
+ {
+-	if (proc == NULL || strcmp(proc, "ind") != 0) {
++	if (proc == NULL || !rw_proc_wants_nac_signer_hooks(proc)) {
+ 		return false;
+ 	}
+ 	return rw_aa_should_skip_absinthe_ex(anisette_enabled, has_completion, nac_bridge_active);
+@@ -10272,8 +10280,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
+  * When loopback nac_signer.conf bridge is explicitly active in Preferences/appleaccountd,
+  * allow execution to proceed into hooked -[AAAbsintheSigner signatureForData:completion:].
+  */
++/*
++ * amethyst: route AppleAccount's Absinthe signing through unixnu-sapd (127.0.0.1:8099 /absinthe-sign).
++ *
++ * kaud175: Preferences (appleaccountd / accountsd alike) never got X-MMe-Nas-E: hook_aa_absinthe_hdrs
++ * short-circuited to cb(nil, nil) because the loopback nac_signer.conf bridge was not enabled, and
++ * the sapd path was only reachable from -[AAAbsintheSigner signatureForData:completion:], which the
++ * Absinthe signer skip gate let through for "ind" only. Nothing in Preferences ever connects to 8099.
++ * Here sapd's raw signature is base64 encoded the way AppleAccount's own callback does it:
++ *   X-MMe-Nas-Qualify = base64(sig)   (what the OS puts there when its in-process NAC succeeds)
++ *   X-MMe-Nas-E       = base64(sig)   (the header setup.icloud.com/setup/signin/v2/login requires;
++ *                                     without it HTTP 400 reason=3005)
++ * The completion dictionary is the one the OS callback would hand back; on a nil sapd answer (sapd
++ * down, backoff open) the hook behaves exactly as before: asynchronous cb(nil, nil), no poison
++ * header, no deadlock with the caller's dispatch_sync on _signingQueue.
++ */
++static NSDictionary *
++rw_aa_absinthe_sapd_headers(NSData *data)
++{
++	if (![data isKindOfClass:[NSData class]] || data.length == 0u) {
++		return nil;
++	}
++	NSData *sig = unixnu_sapd_absinthe_sign(data);
++	if (sig == nil || sig.length == 0u || sig.length > 16384u) {
++		return nil;
++	}
++	NSString *b64 = [sig base64EncodedStringWithOptions:0];
++	if (b64 == nil || b64.length == 0u) {
++		return nil;
++	}
++	return @{ @"X-MMe-Nas-Qualify": b64, @"X-MMe-Nas-E": b64 };
++}
++
+ static void (*orig_aa_absinthe_hdrs)(id, SEL, id, id, void (^)(NSDictionary *, NSError *));
+ static uint32_t g_aa_absinthe_log_cnt = 0;
++static uint32_t g_aa_absinthe_sapd_log_cnt = 0;
+ 
+ static void
+ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(NSDictionary *, NSError *))
+@@ -10285,6 +10326,35 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+ 		nac_bridge_active = nac_conf.bridge_enabled;
+ 	}
+ 	if (rw_aa_should_skip_absinthe_ex(rw_anisette_configured_url() != nil, completion != nil, nac_bridge_active)) {
++		/*
++		 * amethyst: instead of the old always-nil answer, ask unixnu-sapd for the NAC signature. It is a
++		 * loopback HTTP call (no NSURLSession, no main thread), so it runs on the global queue beside the
++		 * completion, exactly like the skip path did.
++		 */
++		if (completion != nil && rw_proc_wants_nac_signer_hooks(g_proc) &&
++		    [data isKindOfClass:[NSData class]] && [(NSData *)data length] > 0u &&
++		    [(NSData *)data length] <= RW_NAC_SIGNER_MAX_BODY_BYTES) {
++			void (^cb)(NSDictionary *, NSError *) = [completion copy];
++			NSData *bodyCopy = [data copy];
++			dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
++				@autoreleasepool {
++					NSDictionary *hdrs = rw_aa_absinthe_sapd_headers(bodyCopy);
++					if (hdrs != nil) {
++						if (__atomic_fetch_add(&g_aa_absinthe_sapd_log_cnt, 1, __ATOMIC_RELAXED) < 8) {
++							rw_log("unixnu_auth[%s]: AAURLSessionContext Absinthe via sapd (in_len=%lu hdrs=%lu)\n",
++							    g_proc, (unsigned long)bodyCopy.length, (unsigned long)hdrs.count);
++						}
++						rw_aa_login_diag_append("AAAbsintheHeaders", "absinthe_sign",
++						    1L, (long)bodyCopy.length, 1);
++					} else {
++						rw_aa_login_diag_append("AAAbsintheHeaders", "absinthe_sign",
++						    0L, (long)bodyCopy.length, 0);
++					}
++					cb(hdrs, nil);
++				}
++			});
++			return;
++		}
+ 		if (__atomic_fetch_add(&g_aa_absinthe_log_cnt, 1, __ATOMIC_RELAXED) < 4) {
+ 			rw_log("unixnu_auth[%s]: AAURLSessionContext skip local Absinthe (omit X-MMe-Nas-E)\n",
+ 			    g_proc);

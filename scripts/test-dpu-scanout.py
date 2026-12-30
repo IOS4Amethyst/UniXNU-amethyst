@@ -36,6 +36,7 @@ static int pollState=1;static bool settles=true,offers=true,fencesKnown=true;sta
 static std::vector<int> order;   // 1xx plane shows xx, 2 retired, 3 offered, 4 CPU copy
 extern "C" {
 bool native_board_scan_flip(unsigned where,uint32_t,uint32_t){++boardFlips;shown=where;order.push_back(100+int(where));return true;}
+bool native_board_scan_flip_packed(uint32_t,const uint32_t *){++boardFlips;shown=2;order.push_back(102);return true;}
 int native_board_scan_poll(void){return pollState;} bool native_board_scan_settle(void){return settles;}
 void native_board_scan_fail(unsigned why){failedWhy=why;shown=0;order.push_back(100);}
 void native_board_scan_vsync_on(bool on){vOn=on;} void native_board_scan_vsync_lost(void){vLost=true;vOn=false;}
@@ -53,7 +54,7 @@ struct Display {
     int shownSlot=-1,pendingSlot=-1;uint32_t *mdp=nullptr;static constexpr uint32_t kCtlFlush=0,kBootIova=0,kBootStride=0,kVig[2]={0,0};
     const OriginalLegacySwapRequest *fenceFor=nullptr,*latchRequest=nullptr,*gpuRequest=nullptr,*head=nullptr;
     IOTimerEventSource fence,latch,vsync,*fenceTimer=&fence,*latchTimer=&latch,*vsyncTimer=&vsync;
-    struct {uint32_t iova=0x10000000;} directSlots[4];int slotAnswer=0,kicks=0;bool half=false;
+    struct {uint32_t iova=0x10000000;IOMemoryDescriptor *packed=nullptr;uint32_t layout[3]={};} directSlots[4];int slotAnswer=0,kicks=0;bool half=false;
     uint64_t traceId(const void *){return 0;} void stat(unsigned){} void note(unsigned,int,const void *){} void noteFlipDelay(const void *){}
     static unsigned halfOfferFormat(){return 1;}
     bool vsyncWanted() const {return wanted;}

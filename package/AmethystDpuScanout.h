@@ -6,6 +6,9 @@
 //   2  vsync from the display interrupt instead of the work loop timer
 //   4  the GPU copy goes to a frame buffer of our own with the GPU's 5120 byte rows; the plane is pointed at it
 //   8  the plane is pointed at the compositor's surfaces, no copy
+// /chosen "amethyst-scan-packed" = 1 (with 8): the compositor draws compressed pictures, which the GPU fills and the display reads with less memory
+// traffic. The GPU driver asks which surfaces are on screen (amethyst_scan_link) and links a compressed companion to each; the plane then shows the
+// companion. The surface itself is not drawn any more, so nothing else may be shown for it.
 // Every step first requires the boot loader's set-up to be the expected one. Any failure puts the plane back on the boot loader's frame
 // buffer and leaves the copy path in charge until the next boot. Log row: [scan] (BootLog.c).
 #pragma once
@@ -25,6 +28,8 @@ extern "C" {
 // [14] SCTLR before, [15..18] first fault FSR, FAR low, FAR high, FSYNR0, [19] flips, [20] back to the boot frame buffer, [21] underruns
 // at the start, [22] vsync attach result, [23] frames that gave up on the GPU fence, [24] longest latch (us), [25] slots mapped.
 volatile uint32_t native_board_scan[26];
+volatile uint32_t native_board_packed[16];      // see native_board_scan_packed_stats
+bool amethyst_chosen_u32(const char *name, uint32_t *value) __attribute__((weak_import));
 volatile uint32_t native_board_scan_raw[16];   // the four pipes' address, size, stride, format
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 }
@@ -58,6 +63,14 @@ static bool gKnown, gStarted;   // the plane's set-up was recognised; start() ra
 static volatile uint32_t gOn;
 static uint64_t gWideBytes;
 static IOSimpleLock *gFlipLock;   // a flip against the screen going off or on (native_board_scan_pause)
+// Compressed companions, by the first page of the surface they stand for. The driver frees a companion through the GPU client, which calls
+// amethyst_scan_unlink first; the display holds its own reference and wiring to what it shows.
+struct Link {uint64_t anchor; IOMemoryDescriptor *memory; Packed layout;};
+constexpr unsigned kLinks = 16;
+static Link gLinks[kLinks];
+static volatile uint64_t gSlotAnchor[kSlots];
+static IOLock *gLinkLock;
+static uint32_t gHeight, gWidth;
 static void (*volatile gVsyncTo)(void *);
 static void *volatile gVsyncContext;
 
@@ -163,6 +176,16 @@ static void start(uint64_t bootPa, uint32_t width, uint32_t height, uint32_t boo
         const Why smmu = startTranslation();
         if (smmu == Fine) gOn = gOn | ModeFlip;
         else refuse(smmu);
+        uint32_t packed = 0;
+        if (smmu == Fine && amethyst_chosen_u32 && amethyst_chosen_u32("amethyst-scan-packed", &packed) && packed == 1) {
+            native_board_packed[0] = 1;
+            gLinkLock = IOLockAlloc();
+            gWidth = width; gHeight = height;
+            const Why ready = gLinkLock ? gCore.preparePacked() : NoMemory;
+            native_board_packed[1] = ready;
+            native_board_packed[2] = gCore.decoderVersion;
+            for (int i = 0; i < 3; ++i) native_board_packed[3 + i] = gCore.decoderBefore[i];
+        }
     }
     if (mode & ModeVsync) gOn = gOn | ModeVsync;   // attached by native_board_scan_vsync
     report();
@@ -177,14 +200,88 @@ uint32_t native_board_scan_map(unsigned slot, const uint64_t *pages, unsigned co
     return iova;
 }
 // where: 0 the boot frame buffer, 1 our wide one, 2 a mapped surface.
-bool native_board_scan_flip(unsigned where, uint32_t iova, uint32_t stride) {
+static bool boardFlip(unsigned where, uint32_t iova, uint32_t stride, amethyst_scan::Packed packed) {
     using namespace amethyst_scan;
     if (!gKnown || (where == 1 && !(gOn & ModeWide)) || (where == 2 && !(gOn & ModeFlip))) return false;
     const IOInterruptState irq = IOSimpleLockLockDisableInterrupt(gFlipLock);
     if (where == 0) {gCore.flipBoot(); native_board_scan[20] = native_board_scan[20] + 1;}
-    else {gCore.flip(where == 1 ? uint32_t(kWide) : iova, where == 1 ? kWideStride : stride); native_board_scan[19] = native_board_scan[19] + 1;}
+    else {gCore.flip(where == 1 ? uint32_t(kWide) : iova, where == 1 ? kWideStride : stride, where == 2 ? packed : Packed{}); native_board_scan[19] = native_board_scan[19] + 1;}
     IOSimpleLockUnlockEnableInterrupt(gFlipLock, irq);
     return true;
+}
+bool native_board_scan_flip(unsigned where, uint32_t iova, uint32_t stride) {return boardFlip(where, iova, stride, {});}
+bool native_board_scan_flip_packed(uint32_t iova, const uint32_t layout[3]) {return boardFlip(2, iova, 0, {layout[0], layout[1], layout[2]});}
+bool native_board_scan_packed_ready(void) {
+    using namespace amethyst_scan;
+    native_board_packed[6] = native_board_packed[6] + 1;
+    return gOn & ModeFlip && gCore.packedReady;
+}
+// The surface a display slot holds now.
+void native_board_scan_slot(unsigned slot, uint64_t anchor) {if (slot < amethyst_scan::kSlots) __atomic_store_n(&amethyst_scan::gSlotAnchor[slot], anchor, __ATOMIC_RELEASE);}
+// From the GPU client. Without a companion: is this surface shown by the display? With one: it holds the picture from now on.
+int amethyst_scan_link(uint64_t anchor, IOMemoryDescriptor *companion, uint64_t bytes, const uint32_t *layout) {
+    using namespace amethyst_scan;
+    if (!(gOn & ModeFlip) || !gCore.packedReady) return kIOReturnUnsupported;
+    if (!anchor) return kIOReturnBadArgument;
+    if (!companion) {
+        native_board_packed[7] = native_board_packed[7] + 1;
+        for (unsigned i = 0; i < kSlots; ++i) if (__atomic_load_n(&gSlotAnchor[i], __ATOMIC_ACQUIRE) == anchor) return kIOReturnSuccess;
+        return kIOReturnNotFound;
+    }
+    const Packed p = {layout[0], layout[1], layout[2]};
+    if (!p.pixels || p.pixels & 4095 || p.pitch < gWidth * 4 || p.pitch > 0xffff || p.pitch & 255 || !p.flags || p.flags > 0xffff || layout[3] > bytes
+        || bytes > kSlotBytes || uint64_t(p.pixels) + uint64_t(p.pitch) * gHeight > layout[3] || uint64_t(p.flags) * ((gHeight + 3) / 4) > p.pixels) {
+        native_board_packed[9] = native_board_packed[9] + 1;
+        return kIOReturnBadArgument;
+    }
+    int free = -1;
+    IOReturn rc = kIOReturnNoSpace;
+    IOMemoryDescriptor *old = nullptr;
+    IOLockLock(gLinkLock);
+    for (unsigned i = 0; i < kLinks; ++i) {
+        if (!gLinks[i].memory) {if (free < 0) free = int(i);}
+        else if (gLinks[i].anchor == anchor) {free = int(i); break;}
+    }
+    if (free >= 0) {
+        companion->retain();
+        old = gLinks[free].memory;
+        gLinks[free] = {anchor, companion, p};
+        native_board_packed[8] = native_board_packed[8] + 1;
+        rc = kIOReturnSuccess;
+    }
+    IOLockUnlock(gLinkLock);
+    OSSafeReleaseNULL(old);
+    return rc;
+}
+void amethyst_scan_unlink(IOMemoryDescriptor *companion) {
+    using namespace amethyst_scan;
+    if (!gLinkLock || !companion) return;
+    unsigned found = 0;
+    IOLockLock(gLinkLock);
+    for (Link &link : gLinks) if (link.memory == companion) {link = {}; ++found;}
+    IOLockUnlock(gLinkLock);
+    for (unsigned i = 0; i < found; ++i) companion->release();      // the caller holds its own reference
+    if (found) native_board_packed[10] = native_board_packed[10] + found;
+}
+// The companion of a surface, with a reference for the caller.
+IOMemoryDescriptor *native_board_scan_companion(uint64_t anchor, uint32_t layout[3]) {
+    using namespace amethyst_scan;
+    if (!gLinkLock || !gCore.packedReady) return nullptr;
+    IOMemoryDescriptor *memory = nullptr;
+    IOLockLock(gLinkLock);
+    for (const Link &link : gLinks) if (link.memory && link.anchor == anchor) {
+        memory = link.memory; memory->retain();
+        layout[0] = link.layout.pixels; layout[1] = link.layout.pitch; layout[2] = link.layout.flags;
+        break;
+    }
+    IOLockUnlock(gLinkLock);
+    return memory;
+}
+// native_board_packed: [0] asked for, [1] refusal (amethyst_scan::Why), [2] decoder version, [3..5] the decoder before, [6] times the driver asked
+// whether it is on, [7] questions, [8] links, [9] refused links, [10] unlinked; here [11] flips, [12] flips after a decoder error, [13] the last error.
+void native_board_scan_packed_stats(void) {
+    using namespace amethyst_scan;
+    native_board_packed[11] = gCore.packedFlips; native_board_packed[12] = gCore.packedErrors; native_board_packed[13] = gCore.packedError;
 }
 // 1 on screen, 0 not yet, -1 the display faults on it.
 int native_board_scan_poll(void) {return amethyst_scan::gKnown ? amethyst_scan::gCore.poll() : -1;}

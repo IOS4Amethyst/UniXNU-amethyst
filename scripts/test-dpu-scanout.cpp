@@ -188,6 +188,28 @@ int main() {
         b.c.hold(); CHECK(b.c.stopTiming()); b.f.neverStarts = true; b.c.release(); CHECK(!b.c.startTiming());
         b.f.neverStarts = false; CHECK(b.c.startTiming());                                                            // the second try
     }
+    {   // A compressed picture: its registers, and the boot loader's again for a linear one; also through a dark screen.
+        Bench b; const uint32_t v = kPipes[0].base;
+        for (unsigned i = 0; i < kPlaneRegCount; ++i) if (kPlaneRegs[i] != kFormat) b.f.m[v + kPlaneRegs[i]] = 0x1000 + i;
+        b.f.m[v + kOpMode] = 0x200; b.f.m[kDecVersion] = 0x40030001; b.f.m[kDecStatic] = 7;
+        CHECK(b.look() == Fine && b.on() == Fine && b.c.preparePacked() == Fine);
+        CHECK(b.f.m[kDecStatic] == 0x101e && b.f.m[kDecControl] == 2 && b.f.m[kDecPrediction] == 1 && b.c.decoderBefore[0] == 7);
+        std::map<uint32_t, uint32_t> before = b.f.m;
+        std::vector<uint64_t> one(3400);
+        for (size_t i = 0; i < one.size(); ++i) one[i] = 0x900000000ull + i * 4096;
+        const uint32_t a = b.c.map(0, one.data(), 3400);
+        const Packed p = {0x10000, 5120, 128};
+        b.c.flip(a, 0, p); CHECK(b.c.settle() && b.f.shownPa == one[16] && b.f.screenStride == 5120);
+        CHECK(b.f.m[v + kSrc2] == a && b.f.m[v + kStride1] == 128 && b.f.m[v + kFormat] == ((0x237ffu & ~(3u << 9)) | 3u << 9 | 2u << 30));
+        CHECK(b.f.m[v + kOpMode] == 0x80000201 && b.f.m[v + 0x108] == (kH << 16 | kW) && b.f.m[v + 0x124] == 0 && b.f.m[v + kFetchConfig] == 0x40087);
+        b.f.m[v + kPackedError] = 5; b.c.flip(a, 0, p); CHECK(b.c.packedErrors == 1 && b.c.packedError == 5 && b.c.packedFlips == 2);
+        b.c.flipBoot(); CHECK(b.c.settle() && b.f.shownPa == kBoot);
+        for (uint32_t r : kPlaneRegs) CHECK(b.f.m[v + r] == before[v + r]);
+        b.c.hold(); CHECK(b.c.stopTiming()); b.c.flip(a, 0, p); b.f.m[kDecStatic] = 0; b.c.release();
+        CHECK(b.c.startTiming() && b.c.settle() && b.f.shownPa == one[16] && b.f.m[kDecStatic] == 0x101e);
+        b.c.hold(); CHECK(b.c.stopTiming()); b.c.flip(uint32_t(kBoot), kBootStride); b.c.release(); CHECK(b.c.startTiming() && b.f.shownPa == kBoot && b.f.m[v + kFormat] == before[v + kFormat]);
+        Bench n; n.look(); CHECK(n.c.preparePacked() == PackedDecoder); const uint32_t w = n.f.writes; n.c.flip(a, 0, p); CHECK(n.f.writes == w);
+    }
     {   // Vsync: counted, cleared, masked when not wanted; a line held by someone else is refused, a storm ends.
         Bench b; b.f.m[kIrqEnable] = 0xff; b.f.advance(kFrameUs); CHECK(b.c.quietLine() == Fine); CHECK(b.f.m[kIrqEnable] == 0);
         b.c.vsync(true); CHECK(!(b.f.rd(kMdssIrqStatus))); b.f.advance(kFrameUs); CHECK(b.f.rd(kMdssIrqStatus) == 1);

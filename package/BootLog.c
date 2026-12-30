@@ -196,6 +196,8 @@ extern volatile uint32_t native_gpu_dcvs_log_count __attribute__((weak_import));
 extern volatile uint32_t native_gop_wait_reasons[4] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_direct[13] __attribute__((weak_import));
 extern volatile uint32_t native_board_scan[26] __attribute__((weak_import));       // AmethystDpuScanout.h
+extern volatile uint32_t native_board_packed[16] __attribute__((weak_import));
+void native_board_scan_packed_stats(void) __attribute__((weak_import));
 extern volatile uint32_t native_board_scan_raw[16] __attribute__((weak_import));
 extern void native_board_scan_vsync_stats(uint32_t *vsyncs, uint32_t *strays) __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
@@ -1609,6 +1611,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     }
     snprintf(row + n, sizeof row - (size_t)n, " | vsync irq=%u stray=%u attach=%d", vsyncs, strays, (int)b[22]);
     at = put(out, at, cap, row, sizeof row);
+    if (&native_board_packed && native_board_packed[0] && native_board_scan_packed_stats) {   // see there
+      const volatile uint32_t *p = native_board_packed;
+      native_board_scan_packed_stats();
+      snprintf(row, sizeof row, "[scan packed] why=%u dec=%x was=%x/%x/%x asked=%u ques=%u links=%u/%u gone=%u flips=%u bad=%u/%x", p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+               p[8], p[9], p[10], p[11], p[12], p[13]);
+      at = put(out, at, cap, row, sizeof row);
+    }
     if (b[2] && &native_board_scan_raw) {
       const volatile uint32_t *r = native_board_scan_raw;
       snprintf(row, sizeof row, "[scan pipes] vig0 %x/%x/%x/%x dma0 %x/%x/%x/%x dma1 %x/%x/%x/%x dma2 %x/%x/%x/%x", r[0], r[1], r[2], r[3], r[4], r[5],

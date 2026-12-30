@@ -1,0 +1,61 @@
+--- a/NativeAdreno/NativeAdrenoUserClient.cpp
++++ b/NativeAdreno/NativeAdrenoUserClient.cpp
+@@ -779,6 +779,9 @@
+ extern "C" {volatile uint32_t native_adreno_tiletime[16];}
+ /* T60: the client's passes by size with the autotune's draws and samples passed (SetMetadata tagged FRAG, 16 words). */
+ extern "C" {volatile uint32_t native_adreno_fragstats[16];}
++/* amethyst: which imported surfaces the display shows, and the compressed picture that belongs to one (AmethystDpuScanout.h). The requests are
++ * upstream's: "DPUQ" asks about a surface; "UBWC", the companion's handle, then pixel offset, pixel pitch, flag pitch and size. */
++extern "C" int amethyst_scan_link(uint64_t anchor,IOMemoryDescriptor *companion,uint64_t bytes,const uint32_t *layout) __attribute__((weak_import));
+ IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *request)
+ {
+     if(!request)return kIOReturnBadArgument;
+@@ -810,6 +813,19 @@
+     if(request->reserved || request->bytes>NativeAdrenoAbiMetadataBytes)return kIOReturnBadArgument;
+     Entry *entry=find(request->handle);
+     if(!entry || entry->unreleasable)return kIOReturnBadArgument;
++    const bool ask=request->bytes==4 && !memcmp(request->text,"DPUQ",4),link=request->bytes==28 && !memcmp(request->text,"UBWC",4);
++    if(entry->imported && (ask || link)) {
++        if(!amethyst_scan_link)return kIOReturnUnsupported;
++        if(!entry->memory.spanCount())return kIOReturnBadArgument;
++        const uint64_t anchor=entry->memory.spans()[0].physical;
++        if(ask)return amethyst_scan_link(anchor,nullptr,0,nullptr);
++        uint64_t handle=0;uint32_t layout[4]={};
++        memcpy(&handle,request->text+4,sizeof(handle));memcpy(layout,request->text+12,sizeof(layout));
++        Entry *companion=find(handle);
++        if(!companion || companion==entry || companion->unreleasable || !companion->imported || companion->memory.readOnly() || !companion->memory.importedDescriptor())
++            return kIOReturnBadArgument;
++        return amethyst_scan_link(anchor,companion->memory.importedDescriptor(),companion->memory.bytes(),layout);
++    }
+     if(request->bytes)memcpy(entry->metadata,request->text,request->bytes);
+     entry->metadata_bytes=request->bytes;
+     return kIOReturnSuccess;
+--- a/NativeAdreno/NativeAdrenoMemory.cpp
++++ b/NativeAdreno/NativeAdrenoMemory.cpp
+@@ -467,6 +467,8 @@
+ /* Frees of an owned BO whose first pages a user task still maps: [0] count, [1] the last mapping's page number. */
+ extern "C" {volatile uint32_t native_adreno_free_user_mapped[2];}
+ extern "C" unsigned int native_pmap_user_mappings(ppnum_t,void **,uint64_t *,char *) __attribute__((weak_import));
++/* amethyst: the display forgets a compressed picture (AmethystDpuScanout.h) before its memory goes. */
++extern "C" void amethyst_scan_unlink(IOMemoryDescriptor *) __attribute__((weak_import));
+ IOReturn NativeAdrenoMemory::release()
+ {
+     native_adreno_trace_stage=30;
+@@ -480,6 +482,7 @@
+         write_combined_=false;
+     }
+     if(imported_) {
++        if(amethyst_scan_unlink)amethyst_scan_unlink(imported_);
+         if(map_) {map_->release();map_=nullptr;mapping_=nullptr;}
+         if(prepared_) {
+             IOReturn status=imported_->complete();
+--- a/NativeAdreno/NativeAdrenoMemory.h
++++ b/NativeAdreno/NativeAdrenoMemory.h
+@@ -150,6 +150,7 @@
+      * forgets it. The process address spaces' page tables come from such blocks, reserved cacheable at bring-up. */
+     IOReturn borrow(void *mapping,uint64_t physical,size_t bytes);
+     bool imported() const {return imported_!=nullptr;}
++    IOMemoryDescriptor *importedDescriptor() const {return imported_;}
+     /* Adopts bytes at an existing physical address (the board's reserved GMU pool) instead of
+      * asking the VM: IODeviceMemory::withRange wraps the range and prepare() wires it, exactly the
+      * hand-off upstream sheng's GpuPowerProbe does over NativeAdrenoGmuContextPayloads. The pool is

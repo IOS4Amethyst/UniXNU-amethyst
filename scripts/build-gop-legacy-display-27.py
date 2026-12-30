@@ -850,7 +850,8 @@ for stem in ('aes-bindings', 'aes-addresses'):
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeAES.cpp',
      AES_OUT / 'NativeAES.o', AES_OUT / 'NativeAES.late.o'])
 compile_cpp(ROOT / 'kits' / KIT / 'AmethystAes.cpp', OUT / 'AmethystAes.o', touch_cpp_kept)
-input_objects += [AES_OUT / 'NativeAES.late.o', AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', OUT / 'AmethystAes.o']
+compile_c(ROOT / 'kits' / KIT / 'ScanSysctl.c', OUT / 'ScanSysctl.o', touch_c_kept, ('bsd', 'kern_sysctl.o.json'))
+input_objects += [AES_OUT / 'NativeAES.late.o', AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', OUT / 'AmethystAes.o', OUT / 'ScanSysctl.o']
 # The credential manager stand-in (package/acm; /chosen amethyst-acm=1). Its classes register late, like the keystore's.
 ACM = ROOT / 'kits' / KIT / 'acm'
 compile_c(ACM / 'AcmStore.c', OUT / 'AcmStore.o', touch_c_kept)

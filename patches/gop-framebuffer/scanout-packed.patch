@@ -1,0 +1,114 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -73,6 +73,9 @@
+ uint32_t native_board_scan_mode(void) __attribute__((weak_import));
+ uint32_t native_board_scan_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
+ bool native_board_scan_flip(unsigned where,uint32_t iova,uint32_t stride) __attribute__((weak_import));
++bool native_board_scan_flip_packed(uint32_t iova,const uint32_t layout[3]) __attribute__((weak_import));
++void native_board_scan_slot(unsigned slot,uint64_t anchor) __attribute__((weak_import));
++IOMemoryDescriptor *native_board_scan_companion(uint64_t anchor,uint32_t layout[3]) __attribute__((weak_import));
+ int native_board_scan_poll(void) __attribute__((weak_import));
+ bool native_board_scan_settle(void) __attribute__((weak_import));
+ void native_board_scan_fail(unsigned why) __attribute__((weak_import));
+@@ -262,7 +265,8 @@
+     // Direct scanout state, used on the work loop only. DPU 9.2 inside the MDP block (0xae01000): VIG 0 and 1 at 0x4000 and 0x6000 (source
+     // address 0 at +0x14, stride 0 at +0x24; VIG 1 takes the right half through its own source x), CTL 0 at 0x15000 (flush at +0x18, VIG 0
+     // and 1 are bits 0 and 1). i562: a flush of the two pipes latched within 5.4 ms with no start (the panel refreshes by itself).
+-    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical;};
++    // amethyst: packed is the compressed picture shown in place of the surface (layout: where its pixels start, row bytes of pixels and flags).
++    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical;IOMemoryDescriptor *packed;uint32_t layout[3];};
+     static constexpr unsigned kDirectSlots=4;
+     DirectSlot directSlots[kDirectSlots]={};
+     IOMemoryMap *mdpMap=nullptr;
+@@ -376,11 +380,47 @@
+         mdp[kCtlFlush/4]=0x3;
+         __asm__ volatile("dsb sy" ::: "memory");
+     }
++    // The pages of prepared memory; 0 when they cannot be shown.
++    unsigned gatherPages(IOMemoryDescriptor *memory) {
++        unsigned count=0;
++        for(IOByteCount offset=0;offset<memory->getLength();) {
++            IOByteCount length=0;
++            const addr64_t pa=memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
++            if(!pa || (pa&0xfff) || !length)return 0;
++            for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;
++            offset+=length;
++        }
++        return count;
++    }
++    // amethyst: when the GPU driver has linked a compressed picture to the slot's surface, or taken it back, the slot shows what holds the picture
++    // now. -1: that could not be mapped. A slot on screen or about to be is left as it is.
++    int packSlot(int k) {
++        if(!boardMode || !&native_board_scan_companion)return k;
++        DirectSlot &slot=directSlots[k];
++        uint32_t layout[3]={};
++        IOMemoryDescriptor *now=native_board_scan_companion(slot.physical,layout);
++        if(now==slot.packed || k==shownSlot || k==pendingSlot){OSSafeReleaseNULL(now);return k;}
++        IOMemoryDescriptor *show=now?now:slot.memory;
++        unsigned count=0;
++        if(now && (now->getLength()>8192ull*4096 || now->prepare()!=kIOReturnSuccess)){OSSafeReleaseNULL(now);native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
++        count=gatherPages(show);
++        const uint32_t iova=count?native_board_scan_map(unsigned(k),directPages,count):0;
++        if(slot.packed){slot.packed->complete();slot.packed->release();}
++        slot.packed=now;slot.iova=iova;memcpy(slot.layout,layout,sizeof(layout));
++        if(iova)return k;
++        dropSlot(slot);native_board_scan_slot(unsigned(k),0);native_legacy_direct[2]=native_legacy_direct[2]+1;
++        return -1;
++    }
++    void dropSlot(DirectSlot &slot) {
++        if(slot.packed){slot.packed->complete();slot.packed->release();}
++        slot.memory->complete();slot.memory->release();slot.surface->release();
++        slot={};
++    }
+     // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
+     int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
+         ++directClock;
+         int pick=-1;
+-        for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){directSlots[k].used=directClock;return int(k);}
++        for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){directSlots[k].used=directClock;return packSlot(int(k));}
+         for(unsigned k=0;k<kDirectSlots;++k) {
+             if(int(k)==shownSlot || int(k)==pendingSlot)continue;
+             if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
+@@ -388,24 +428,18 @@
+         if(pick<0)return -1;
+         DirectSlot &slot=directSlots[pick];
+         if(slot.surface) {
+-            slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);
++            dropSlot(slot);
+             native_legacy_direct[6]=native_legacy_direct[6]+1;
+         }
+         if(memory->getLength()>8192ull*4096 || memory->prepare()!=kIOReturnSuccess){native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+-        unsigned count=0;bool ok=true;
+-        for(IOByteCount offset=0;offset<memory->getLength() && ok;) {
+-            IOByteCount length=0;
+-            const addr64_t pa=memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+-            if(!pa || (pa&0xfff) || !length){ok=false;break;}
+-            for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;
+-            offset+=length;
+-        }
+-        const uint32_t iova=!ok?0:boardMode?native_board_scan_map(unsigned(pick),directPages,count):native_ufs_dpu_map(unsigned(pick),directPages,count);
++        const unsigned count=gatherPages(memory);
++        const uint32_t iova=!count?0:boardMode?native_board_scan_map(unsigned(pick),directPages,count):native_ufs_dpu_map(unsigned(pick),directPages,count);
+         if(!iova){memory->complete();slot={};if(boardMode && ++boardMaps>=8)boardFail(32);native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+         surface->retain();memory->retain();
+-        slot={surface,memory,iova,directClock,directPages[0]};
++        slot={surface,memory,iova,directClock,directPages[0],nullptr,{}};
+         native_legacy_direct[1]=native_legacy_direct[1]+1;
+-        return pick;
++        if(boardMode && &native_board_scan_slot)native_board_scan_slot(unsigned(pick),slot.physical);
++        return packSlot(pick);
+     }
+     // A provider's failed query is not completion. Poll without blocking the display work loop;
+     // a slow GPU leaves the previous frame on screen until completion or family cancellation.
+@@ -741,7 +775,10 @@
+             const int slot=boardSkip?-1:directSlot(surface,memory);
+             if(slot>=0) {
+                 native_legacy_swap_stage(1);
+-                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
++                if(boardMode && directSlots[slot].packed) {
++                    shownStride=0;native_board_scan_flip_packed(directSlots[slot].iova,directSlots[slot].layout);boardShown=2;
++                } else flip(directSlots[slot].iova,uint32_t(sourceStride));
++                directBoot=false;
+                 native_legacy_direct[0]=native_legacy_direct[0]+1;
+                 stat(9);note(4,slot,request);noteFlipDelay(request);
+                 shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;

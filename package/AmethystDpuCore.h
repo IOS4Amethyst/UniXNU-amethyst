@@ -20,6 +20,18 @@ struct Pipe {uint32_t base, flush, fetch;};
 constexpr Pipe kPipes[4] = {{kMdp + 0x4000, 1u << 0, 1u << 16}, {kMdp + 0x24000, 1u << 11, 1u << 0},
                             {kMdp + 0x26000, 1u << 12, 1u << 1}, {kMdp + 0x28000, 1u << 24, 1u << 2}};   // VIG 0, DMA 0, 1, 2
 constexpr uint32_t kSrcSize = 0x00, kSrcXy = 0x08, kSrc0 = 0x14, kStride0 = 0x24, kFormat = 0x30, kMultirect = 0x170;
+// Compressed pictures (UBWC 4.0, the GPU's own format). Values as mainline's msm_mdss_6x_setup_ubwc, dpu_hw_sspp_setup_format and
+// ubwc_config.c (milos: UBWC 4.0, swizzle levels 2 and 3), for the bank bit 14 of LPDDR4X, which the GPU must use as well (amethyst-gpu-bank=14).
+// Plane layout as UniXNU-sheng's ShengDpu9Backend.cpp: source 0 the pixels, source 2 the flags.
+constexpr uint32_t kDecVersion = 0x58, kDecStatic = 0x144, kDecControl = 0x150, kDecPrediction = 0x154;
+constexpr uint32_t kDecStaticValue = 6u | 1u << 3 | (14u - 13u) << 4 | 1u << 12, kDecControlValue = 2, kDecPredictionValue = 1;
+constexpr uint32_t kSrc1 = 0x18, kSrc2 = 0x1c, kSrc3 = 0x20, kStride1 = 0x28, kUnpack = 0x34, kOpMode = 0x38, kPackedControl = 0x44, kFetchConfig = 0x48,
+                   kPackedError = 0x138;
+constexpr uint32_t kExtraRegs[] = {0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x120, 0x124, 0x128};   // pixel extension: left/right, top/bottom, size
+constexpr uint32_t kPlaneRegs[] = {kSrc1, kSrc2, kSrc3, kStride1, kFormat, kUnpack, kOpMode, kPackedControl, kFetchConfig,
+                                   0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x120, 0x124, 0x128};
+constexpr unsigned kPlaneRegCount = sizeof kPlaneRegs / sizeof *kPlaneRegs;
+struct Packed {uint32_t pixels, pitch, flags;};   // where the pixels start (the flags are at 0), bytes per row of pixels and of flags; pitch 0: not compressed
 
 // The apps SMMU at 0x15000000 (SMMUv2). Bank registers are relative to the bank's page.
 constexpr uint32_t kSmmuBytes = 0xd0000, kStream = 0x1c00;
@@ -36,6 +48,7 @@ enum Why : uint32_t {
     BadVersion = 1, TimingOff = 2, NoPipe = 3, ManyPipes = 4, PipeShape = 5, PipeFormat = 6, NoCtl = 7, ManyCtls = 8, CtlFetch = 9, CtlBusy = 10,
     SmmuLayout = 20, SmmuStream = 21, SmmuBank = 22, SmmuOn = 23, SmmuNoTables = 24, SmmuIgnored = 25, SmmuTlb = 26, SmmuFault = 27,
     LatchTimeout = 30, RunFault = 31, MapFailed = 32, WideFailed = 33, FenceUnknown = 34,
+    PackedDecoder = 35, PackedIgnored = 36,
     LineBusy = 40, AttachFailed = 41, Storm = 42, NoVsync = 43, NoMemory = 50,
 };
 
@@ -82,10 +95,35 @@ public:
     volatile bool held = false;
     bool waiting = false;
     uint32_t nextIova = 0, nextBytes = 0;
+    Packed nextPacked = {};
     void hold() {held = true;}
     void release() {
         held = false;
-        if (waiting) {waiting = false; flip(nextIova, nextBytes);}
+        if (packedReady && !decoderSet()) setDecoder();      // in case the display lost it with the screen off
+        if (waiting) {waiting = false; flip(nextIova, nextBytes, nextPacked);}
+    }
+    // The decoder for compressed pictures; the linear picture on screen does not use it. Any doubt puts it back.
+    bool packedReady = false;
+    uint32_t decoderVersion = 0, decoderBefore[3] = {}, packedFlips = 0, packedErrors = 0, packedError = 0;
+    bool decoderSet() {return io.rd(kDecStatic) == kDecStaticValue && io.rd(kDecControl) == kDecControlValue && io.rd(kDecPrediction) == kDecPredictionValue;}
+    void setDecoder() {
+        io.wr(kDecStatic, kDecStaticValue); io.wr(kDecControl, kDecControlValue); io.wr(kDecPrediction, kDecPredictionValue);
+        io.barrier();
+    }
+    Why preparePacked() {
+        decoderVersion = io.rd(kDecVersion);
+        if (decoderVersion >> 28 != 4) return PackedDecoder;
+        for (unsigned i = 0; i < kPlaneRegCount; ++i) plane[i] = io.rd(kPipes[pipe].base + kPlaneRegs[i]);
+        const uint32_t at[3] = {kDecStatic, kDecControl, kDecPrediction};
+        for (int i = 0; i < 3; ++i) decoderBefore[i] = io.rd(at[i]);
+        setDecoder();
+        if (!decoderSet()) {
+            for (int i = 0; i < 3; ++i) io.wr(at[i], decoderBefore[i]);
+            io.barrier();
+            return PackedIgnored;
+        }
+        packedReady = true;
+        return Fine;
     }
     // The panel's timing engine. False: it did not stop (it is running again) or its frames do not count.
     bool stopTiming() {
@@ -110,11 +148,33 @@ public:
         return false;
     }
 
-    void flip(uint32_t iova, uint32_t rowBytes) {
-        if (held) {nextIova = iova; nextBytes = rowBytes; waiting = true; return;}
+    void flip(uint32_t iova, uint32_t rowBytes, Packed packed = {}) {
+        if (packed.pitch && !packedReady) return;
+        if (held) {nextIova = iova; nextBytes = rowBytes; nextPacked = packed; waiting = true; return;}
         const uint32_t base = kPipes[pipe].base;
-        io.wr(base + kSrc0, iova);
-        io.wr(base + kStride0, (stride & 0xffff0000u) | (rowBytes & 0xffff));   // the upper half is plane 1's
+        if (packed.pitch) {
+            const uint32_t error = io.rd(base + kPackedError);
+            if (planePacked && error & 0x7fffffffu) {packedErrors = packedErrors + 1; packedError = error;}
+            io.wr(base + kPackedError, 1u << 31);
+            io.wr(base + kSrc0, iova + packed.pixels);
+            io.wr(base + kSrc1, 0); io.wr(base + kSrc2, iova); io.wr(base + kSrc3, 0);
+            io.wr(base + kStride0, packed.pitch); io.wr(base + kStride1, packed.flags);
+            io.wr(base + kFormat, (format & 0x3fffffffu) | 2u << 30);
+            io.wr(base + kUnpack, 0x03010002u);                     // the GPU stores a compressed picture as red, green, blue, alpha
+            io.wr(base + kPackedControl, 1u << 30);
+            io.wr(base + kFetchConfig, 0x87u | (14u - 13u) << 18);
+            for (unsigned i = 0; i < 9; ++i) io.wr(base + kExtraRegs[i], i % 3 == 2 ? size : 0);
+            io.wr(base + kOpMode, plane[6] | 1u | 1u << 31);
+            planePacked = true;
+            packedFlips = packedFlips + 1;
+        } else {
+            if (planePacked) {
+                for (unsigned i = 0; i < kPlaneRegCount; ++i) io.wr(base + kPlaneRegs[i], plane[i]);
+                planePacked = false;
+            }
+            io.wr(base + kSrc0, iova);
+            io.wr(base + kStride0, (stride & 0xffff0000u) | (rowBytes & 0xffff));   // the upper half is plane 1's
+        }
         io.barrier();
         io.wr(ctlBase() + kCtlFlush, kPipes[pipe].flush);
         io.barrier();
@@ -252,6 +312,8 @@ public:
     volatile bool masked = false;
 
 private:
+    uint32_t plane[kPlaneRegCount] = {};   // the boot loader's
+    bool planePacked = false;
     static constexpr uint64_t kAttrs = 1ull << 10 | 1ull << 6;   // access flag, read and write, attribute 0
     uint64_t *table = nullptr;
     uint32_t ctlBase() const {return kCtl + uint32_t(ctl) * kCtlStride;}

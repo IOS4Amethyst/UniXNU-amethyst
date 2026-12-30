@@ -1761,9 +1761,9 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       static uint32_t shown;
       const uint32_t n = native_sensor_lines_n;
       uint32_t i = shown;
-      if (n - i > 64) i = n - 64;
+      if (n - i > 256) i = n - 256;
       for (uint32_t k = 0; i < n && k < 24; ++i, ++k) {
-        snprintf(row, sizeof row, "[sens-log] %u %.110s", i, native_sensor_lines + (i % 64) * 112);
+        snprintf(row, sizeof row, "[sens-log] %u %.110s", i, native_sensor_lines + (i % 256) * 112);
         at = put(out, at, cap, row, sizeof row);
       }
       shown = i;

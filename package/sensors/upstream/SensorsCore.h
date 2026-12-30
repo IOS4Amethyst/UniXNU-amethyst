@@ -118,6 +118,8 @@ typedef struct {
     uint64_t reminder_at;
     SscSuid loc_id;
     unsigned loc_found, loc_requested;
+    SscSuid list_suid[SSC_MAX_SUIDS];        /* amethyst: every SUID of the list, each asked for its name once */
+    unsigned list_count, list_asked;
     uint64_t loc_stop_ms;
     unsigned lookup_sent;                    /* bit per kind (bit PaganiSensorKinds: the list): the request was accepted */
     unsigned lookup_tries;

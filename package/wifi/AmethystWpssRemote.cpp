@@ -42,6 +42,7 @@ void sheng_fw_close(void *handle);
 #include "../modem/ModemShared.h"
 
 // The modem driver (package/modem/AmethystModem.cpp), when the build has it: 1 when it is switched on, and its doorbell (interrupt context).
+extern "C" bool amethyst_chosen_u32(const char *name, uint32_t *value);   // AmethystChosen.cpp
 extern "C" int amethyst_modem_wanted(void) __attribute__((weak_import));
 extern "C" int amethyst_video_wanted(void) __attribute__((weak_import));   // package/video/AmethystVideo.cpp: 1 when its switch needs the rails
 extern "C" void amethyst_modem_doorbell(uint32_t signal) __attribute__((weak_import));
@@ -557,6 +558,11 @@ bool dspStart() {
     if (!lockedAlloc(gPart, kItemOut, QCOM_SMP2P_ITEM_BYTES)) {dspFail(DsSmp2p, -16); return give(false);}
     qcom_smp2p_init_out(&gP2p, reinterpret_cast<volatile uint32_t *>(dspItem(kItemOut, nullptr)), 0, kRemotePid);
     gStopEntry = qcom_smp2p_add_entry(&gP2p, "master-kernel");
+    // The sensor domain watches whether we are awake (Android: qcom,smp2p-sleepstate, bit 12). Only with the sensors switched on.
+    if (uint32_t sensors = 0; amethyst_chosen_u32("amethyst-sensors", &sensors) && sensors) {
+        const int awake = qcom_smp2p_add_entry(&gP2p, "sleepstate");
+        if (awake >= 0) qcom_smp2p_update(&gP2p, awake, 1u << 12, 1u << 12);
+    }
     dspStage(DsSmp2p);
     kickSmp2p();
     dspStage(DsDoorbells);

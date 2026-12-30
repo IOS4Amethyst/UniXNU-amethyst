@@ -38,7 +38,7 @@ constexpr uint64_t kSmmu = 0x15000000ull, kSmmuBytes = 0xd0000ull;
 constexpr uint64_t kArena = 0x9de00000ull;
 static_assert(kArena >= 0x9db00000ull && kArena + SSR_ARENA_BYTES <= 0x9ea00000ull && !(kArena & 0x3fff), "arena outside the compute DSP's memory");
 constexpr uint16_t kStreams[] = {0x1004, 0x1064};   // the sensor domain's (volcano-dsp.dtsi, compute_cb11), context bank 4
-constexpr uint32_t kLines = 64, kLineBytes = 112, kSlots = 64, kSlotBytes = 4096;
+constexpr uint32_t kLines = 256, kLineBytes = 112, kSlots = 64, kSlotBytes = 4096;
 
 struct Message {uint32_t connection, node, port, length; uint8_t data[kSlotBytes];};
 uint32_t gMode;
@@ -59,6 +59,21 @@ uint64_t nowMs(void *) {
 }
 void trace(void *, const char *line) {
     if (!line || !native_sensor_lines) return;
+    // The DSP opens hundreds of settings files, one per group ("…/lsm6dsv_0.json.lsm6dsv_0.accel"): one line per source file, in order.
+    char text[kLineBytes];
+    if (const char *open = strnstr(line, "rpc open", 40)) {
+        static char last[56];
+        const bool write = !strncmp(open, "rpc open-w", 10);
+        const char *base = open + (write ? 11 : 9);
+        for (const char *p = base; *p && *p != ' '; ++p) if (*p == '/') base = p + 1;
+        char name[56];
+        strlcpy(name, base, sizeof name);
+        if (char *json = strnstr(name, ".json", sizeof name)) *json = 0;
+        snprintf(text, sizeof text, "%s %s", write ? "w" : "r", name);
+        if (!strncmp(last, text, sizeof last - 1)) return;
+        strlcpy(last, text, sizeof last);
+        line = text;
+    }
     const uint32_t i = __atomic_fetch_add(&native_sensor_lines_n, 1u, __ATOMIC_RELAXED) % kLines;
     snprintf(native_sensor_lines + i * kLineBytes, kLineBytes, "%.110s", line);
 }

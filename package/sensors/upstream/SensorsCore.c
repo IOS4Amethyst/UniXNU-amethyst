@@ -161,6 +161,7 @@ static void restart(SnsCore *c)
         ssc_attrs_clear(&s->attrs);
     }
     c->loc_found = c->loc_requested = 0;
+    c->list_count = c->list_asked = 0;
     c->lookup_sent = 0;
     c->lookup_tries = 0;
     c->lookup_retry_at = 0;
@@ -334,6 +335,11 @@ static void lookup_event(SnsCore *c, unsigned conn, const SscEvent *e)
                 c->loc_found = 1;
             }
             list_line(c, &se);
+            for (unsigned i = 0; i < se.count; ++i) {   /* amethyst */
+                unsigned at = 0;
+                while (at < c->list_count && !ssc_suid_equal(&c->list_suid[at], &se.suid[i])) ++at;
+                if (at == c->list_count && at < SSC_MAX_SUIDS) c->list_suid[c->list_count++] = se.suid[i];
+            }
             return;
         }
         int matched = 0;
@@ -391,6 +397,10 @@ static void lookup_step(SnsCore *c, uint64_t t)
     if (c->cfg.list && !(c->lookup_sent & kListBit) && !c->conn[SNS_CONN_LIST].pending && t >= c->lookup_retry_at) {
         const uint32_t n = ssc_build_suid_req(req, sizeof req, c->cfg.list == 2 ? "location" : "", 1, 0);
         if (request(c, SNS_CONN_LIST, &ssc_suid_lookup, SSC_MSG_SUID_REQ, req, n, PaganiSensorKinds)) c->lookup_retry_at = t + kSendRetryMs;
+    }
+    if (c->cfg.list == 1 && c->list_asked < c->list_count && !c->conn[SNS_CONN_LIST].pending && t >= c->lookup_retry_at) {   /* amethyst */
+        if (request(c, SNS_CONN_LIST, &c->list_suid[c->list_asked], SSC_MSG_ATTR_REQ, 0, 0, PaganiSensorKinds)) c->lookup_retry_at = t + kSendRetryMs;
+        else c->list_asked++;
     }
     if (c->cfg.list && c->loc_found && !c->loc_requested && !c->conn[SNS_CONN_LIST].pending) {
         c->loc_requested = 1;
@@ -1142,6 +1152,23 @@ static void report(SnsCore *c, unsigned conn, const SscQmi *m)
                 if (c->loc_requested == 1 && a.available == 1 && a.stream_type == 0)
                     c->loc_requested = 2;
             }
+            end(c);
+        }
+        if (r < 0) c->malformed++;
+        return;
+    }
+    if (conn == SNS_CONN_LIST && c->cfg.list == 1 && events.has_suid && !ssc_suid_equal(&events.suid, &ssc_suid_lookup)) {   /* amethyst */
+        while ((r = ssc_events_next(&events, &e)) == 1) {
+            SntText t;
+            SscAttrs a;
+            ssc_attrs_clear(&a);
+            begin(c, &t, "has ");
+            if (e.msg_id == SSC_MSG_ATTR_EVENT && !ssc_parse_attr_event(e.payload, e.length, &a)) {
+                snt_str(&t, a.type);
+                snt_ks(&t, "name", a.name);
+                snt_ks(&t, "vendor", a.vendor);
+                snt_kd(&t, "available", a.available);
+            } else snt_kd(&t, "msg", e.msg_id);
             end(c);
         }
         if (r < 0) c->malformed++;

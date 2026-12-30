@@ -30,7 +30,7 @@ enum {
     kOpenTries = 16,
     kRetryMs = 1000,
     /* The event ring is shared and small (32 KiB, about 250 records): what is missing matters most. Lines per boot: */
-    kBudget = 40, kOpenLines = 32, kMissingLines = 64, kSummaries = 6,
+    kBudget = 40, kOpenLines = 20000 /* amethyst: 32 upstream; AmethystSensors.cpp shortens them */, kMissingLines = 64, kSummaries = 6,
     kSummaryMs = 10000,                /* the DSP quiet this long after some work: one summary line */
     kErrorLength = 64,
     /* ephemeral in-RAM overlay (never touches disk; sized for 311+ compiled sns_registry files) */

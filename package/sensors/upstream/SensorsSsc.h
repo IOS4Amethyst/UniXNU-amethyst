@@ -128,7 +128,7 @@ typedef struct {
 } SscCalEvent;
 int ssc_parse_cal_event(const uint8_t *p, uint32_t n, SscCalEvent *ev);
 
-#define SSC_MAX_SUIDS 8u
+#define SSC_MAX_SUIDS 64u   /* amethyst: 8 upstream; the list of every sensor holds more */
 #define SSC_TYPE_MAX 32u
 typedef struct {
     char data_type[SSC_TYPE_MAX];

@@ -1706,10 +1706,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // DSP's services as service:instance.
   if (&native_qrtr_stats && native_qrtr_stats[0]) {
     char row[200];
-    snprintf(row, sizeof row, "[qrtr] st=%d in=%d data=%d bad=%d out=%d refused=%d loc=%d/%d node=%d svcs=%d up=%d down=%d unrouted=%d req=%x",
+    snprintf(row, sizeof row, "[qrtr] st=%d in=%d data=%d bad=%d out=%d refused=%d loc=%d/%d node=%d svcs=%d up=%d down=%d unrouted=%d req=%x resume=%d",
              native_qrtr_stats[0], native_qrtr_stats[1], native_qrtr_stats[2], native_qrtr_stats[3], native_qrtr_stats[4], native_qrtr_stats[5],
              native_qrtr_stats[6], native_qrtr_stats[7], native_qrtr_stats[8], native_qrtr_stats[9], native_qrtr_stats[10], native_qrtr_stats[11],
-             native_qrtr_stats[12], native_qrtr_stats[13]);
+             native_qrtr_stats[12], native_qrtr_stats[13], native_qrtr_stats[14]);
     at = put(out, at, cap, row, sizeof row);
     if (&native_qrtr_text && native_qrtr_text[0]) {
       snprintf(row, sizeof row, "[qrtr] %.95s", native_qrtr_text);
@@ -1773,9 +1773,9 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       static uint32_t shown;
       const uint32_t n = native_sensor_lines_n;
       uint32_t i = shown;
-      if (n - i > 256) i = n - 256;
+      if (n - i > 512) i = n - 512;
       for (uint32_t k = 0; i < n && k < 24; ++i, ++k) {
-        snprintf(row, sizeof row, "[sens-log] %u %.110s", i, native_sensor_lines + (i % 256) * 112);
+        snprintf(row, sizeof row, "[sens-log] %u %.110s", i, native_sensor_lines + (i % 512) * 112);
         at = put(out, at, cap, row, sizeof row);
       }
       shown = i;

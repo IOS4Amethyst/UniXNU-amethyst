@@ -5,8 +5,8 @@
 //                 answer from one file in the add-on, made from the phone's own settings and calibration. Nothing is ever written to storage.
 //   hub client    QMI service 400 on the DSP's packet router (wifi/ShengQrtr.c): which sensors there are, their data sheet, their samples.
 //
-// Off without /chosen amethyst-sensors (u32), bits: 1 file service, 2 ask the hub for its sensors (no samples), 4 list every data type too.
-// iOS gets nothing from here yet. Never logged: samples other than counts.
+// Off without /chosen amethyst-sensors (u32), bits: 1 file service, 2 ask the hub for its sensors (no samples), 4 list every data type too,
+// 8 take samples for the first two minutes (counts, and every 5 s one line with gravity, brightness and near/far). iOS gets nothing yet.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -27,7 +27,7 @@ bool amethyst_chosen_u32(const char *name, uint32_t *value);
 // [7] refused, [8] reports, [9] malformed, [10] file service stage, [11] its error, [12] calls, [13] files opened, [14] missing, [15] refused calls,
 // [16] unknown calls, [17] KiB read, [18] streams in pass-through (bits), [19] pack KiB or negative error, [20] messages dropped here
 volatile int32_t native_sensor_stats[21] __attribute__((used));
-char *native_sensor_lines;                 // 64 lines of 112 bytes, a ring
+char *native_sensor_lines;                 // 512 lines of 112 bytes, a ring
 volatile uint32_t native_sensor_lines_n;
 void amethyst_sensors_start(void);
 }
@@ -38,7 +38,7 @@ constexpr uint64_t kSmmu = 0x15000000ull, kSmmuBytes = 0xd0000ull;
 constexpr uint64_t kArena = 0x9de00000ull;
 static_assert(kArena >= 0x9db00000ull && kArena + SSR_ARENA_BYTES <= 0x9ea00000ull && !(kArena & 0x3fff), "arena outside the compute DSP's memory");
 constexpr uint16_t kStreams[] = {0x1004, 0x1064};   // the sensor domain's (volcano-dsp.dtsi, compute_cb11), context bank 4
-constexpr uint32_t kLines = 256, kLineBytes = 112, kSlots = 64, kSlotBytes = 4096;
+constexpr uint32_t kLines = 512, kLineBytes = 112, kSlots = 64, kSlotBytes = 4096;
 
 struct Message {uint32_t connection, node, port, length; uint8_t data[kSlotBytes];};
 uint32_t gMode;
@@ -202,7 +202,32 @@ void hubChanged(void *) {wake(gHubEvent);}
 int hubSend(void *, unsigned connection, uint32_t node, uint32_t port, const uint8_t *data, uint32_t length) {
     return sheng_qrtr_send(connection, node, port, data, length);
 }
-void hubSample(void *, const SnsSample *) {}
+SnsSample gLast[PaganiSensorKinds];        // only the hub thread touches these
+uint32_t gSamples[PaganiSensorKinds];
+uint64_t gTestStart, gTestLine;
+void hubSample(void *, const SnsSample *s) {
+    if (s->kind >= PaganiSensorKinds) return;
+    gLast[s->kind] = *s;
+    ++gSamples[s->kind];
+}
+// Bit 8: the samples of the first two minutes after the hub is there.
+void sampleTest(int up) {
+    if (!(gMode & 8) || up != 1) return;
+    const uint64_t t = nowMs(nullptr);
+    constexpr uint64_t kLength = 120000;
+    if (!gTestStart) gTestStart = t;
+    const bool on = t - gTestStart < kLength;
+    static const struct {unsigned kind; uint32_t us;} kinds[] = {{PaganiSensorAccel, 100000}, {PaganiSensorGyro, 100000}, {PaganiSensorMag, 100000}, {PaganiSensorProximity, 200000}};
+    for (const auto &k : kinds) sns_core_demand(gHub, k.kind, on ? k.us : 0);
+    if (t < gTestLine || t - gTestStart > kLength + 5000) return;
+    gTestLine = t + 5000;
+    char line[kLineBytes];
+    const int32_t *a = gLast[PaganiSensorAccel].milli;
+    snprintf(line, sizeof line, "[sensors] test %us a=%d,%d,%d lux=%d near=%d n=%u/%u/%u/%u/%u", (unsigned)((t - gTestStart) / 1000), a[0], a[1], a[2],
+             gLast[PaganiSensorLight].value[0], gLast[PaganiSensorProximity].value[0], gSamples[PaganiSensorAccel], gSamples[PaganiSensorGyro],
+             gSamples[PaganiSensorMag], gSamples[PaganiSensorLight], gSamples[PaganiSensorProximity]);
+    trace(nullptr, line);
+}
 void hubFound(void *, unsigned) {}
 void hubOrientation(void *, int) {}
 void hubCompass(void *, uint64_t, const uint8_t *, int32_t) {}
@@ -232,6 +257,7 @@ void hubThread(void *, wait_result_t) {
             generation = links;
             sns_core_server(gHub, up, node, port, instance, links);
         }
+        sampleTest(up);
         sns_core_tick(gHub);
         PaganiSensorsStatus s = {};
         sns_core_status(gHub, &s);
@@ -246,7 +272,7 @@ bool startHub() {
     static const SnsOps ops = {nullptr, nowMs, hubSend, trace, hubSample, hubFound, hubOrientation, hubCompass};
     static const char *const types[] = {"accel", "gyro", "mag", "ambient_light", "proximity"};
     static SnsConfig config;
-    config.mode = 2;
+    config.mode = gMode & 8 ? 3 : 2;
     config.als_permille = 1000;
     config.list = (gMode & 4) != 0;
     config.log = 1;
@@ -269,9 +295,9 @@ bool startHub() {
 extern "C" void amethyst_sensors_start(void) {
     static volatile uint32_t once;
     if (__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
-    if (!amethyst_chosen_u32("amethyst-sensors", &gMode) || !(gMode &= 7)) return;
+    if (!amethyst_chosen_u32("amethyst-sensors", &gMode) || !(gMode &= 15)) return;
     native_sensor_stats[0] = (int32_t)gMode;
     native_sensor_lines = static_cast<char *>(IOMallocZeroData(kLines * kLineBytes));
     if ((gMode & 1) && !startRpc()) native_sensor_stats[11] = -12;
-    if ((gMode & 6) && !startHub()) native_sensor_stats[2] = -12;
+    if ((gMode & 14) && !startHub()) native_sensor_stats[2] = -12;
 }

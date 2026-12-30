@@ -104,8 +104,8 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
         else if (q->other && dst_port >= q->other_first && dst_port - q->other_first < q->other_count)
             q->other(q->other_context, q, dst_port, src_node, src_port, data, size);
         else q->rx_unrouted++;
-        if (confirm) {  /* the sender waits for this before it sends more to the port */
-            const uint32_t words[4] = {src_node, src_port, 0, 0};
+        if (confirm) {  /* the sender waits for this before it sends more: it names the port the data came to (as UniXNU-sheng does) */
+            const uint32_t words[4] = {le32(packet + 24), dst_port, 0, 0};
             if (!control(q, QCOM_QRTR_RESUME_TX, words)) q->resumes_sent++;
         }
         return 0;

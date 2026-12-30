@@ -12,7 +12,7 @@
 /* [0] stage (1 channel registered, 2 link up, 3 the DSP's hello, negative: registration failed), [1] packets in, [2] data packets in,
  * [3] bad packets, [4] packets out, [5] sends refused, [6] locator requests, [7] locator answers, [8] the DSP's node, [9] services the
  * DSP announced, [10] link ups, [11] link downs, [12] data for ports we do not have, [13] the last locator request's service name
- * length | its first byte << 8 */
+ * length | its first byte << 8, [14] flow control answers sent */
 volatile int32_t native_qrtr_stats[16];
 /* the services the DSP announced, as service:instance in hex */
 char native_qrtr_text[96];
@@ -59,6 +59,7 @@ static void counters(void)
     native_qrtr_stats[8] = gQrtr.hello_received ? (int32_t)gQrtr.remote_node : -1;
     native_qrtr_stats[9] = (int32_t)gQrtr.remote_count;
     native_qrtr_stats[12] = (int32_t)gQrtr.rx_unrouted;
+    native_qrtr_stats[14] = (int32_t)gQrtr.resumes_sent;
     if (gQrtr.hello_received && native_qrtr_stats[0] == 2) native_qrtr_stats[0] = 3;
     unsigned at = 0;
     const unsigned cap = sizeof native_qrtr_text;

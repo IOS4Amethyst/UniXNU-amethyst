@@ -572,6 +572,31 @@ cell_flags = ('-I', str(MODEM_KIT / 'cell')) + modem_flags
 compile_cpp(MODEM_KIT / 'cell/AmethystCell.cpp', OUT / 'AmethystCell.o', cell_flags + touch_cpp_kept)
 compile_c(MODEM_KIT / 'cell/CellQuery.c', OUT / 'CellQuery.o', cell_flags + touch_c_kept)
 touch_objects += [OUT / 'AmethystCell.o', OUT / 'CellQuery.o']
+# The IPA (package/modem/ipa; nothing runs without /chosen amethyst-ipa). It needs the modem driver's headers and symbols.
+MODEM_DIR = ROOT / 'kits' / KIT / 'modem'
+if (MODEM_DIR / 'AmethystModem.cpp').is_file():
+    IPA_KIT = MODEM_DIR / 'ipa'
+    # The GPU archive links its own ArmSmmu4K: ours goes by other names.
+    smmu_names = ('ArmSmmu4KBuild',
+                 'ArmSmmu4KBuildUpper',
+                 'ArmSmmu4KEncodeContext',
+                 'ArmSmmu4KValidateContextReadback',
+                 'ArmSmmu4KDisableOwnedContext',
+                 'ArmSmmu4KInvalidateAllOwnedContext',
+                 'ArmSmmu4KObserveOwnedContext',
+                 'ArmSmmu4KProgramDisabledContext',
+                 'ArmSmmu4KSyncContextTlb',
+                 'ArmSmmu4KSyncContextTlbPages',
+                 'ArmSmmu4KSynchronizeOwnedContext',
+                 'ArmSmmu4KWriteContextTtbr0')
+    ipa_flags = ('-I', str(IPA_KIT), '-I', str(MODEM_DIR), *(f'-D{n}=Aipa{n}' for n in smmu_names)) + wifi_flags
+    compile_cpp(IPA_KIT / 'AmethystIpa.cpp', OUT / 'AmethystIpa.o', ipa_flags + touch_cpp_kept)
+    touch_objects.append(OUT / 'AmethystIpa.o')
+    for source_name in ('IpaCore.c', 'AmethystIpaSmmu.c', 'AmethystIpaFirmware.c', 'upstream/ArmSmmu4K.c', 'upstream/ArmSmmu4KContext.c',
+                        'upstream/ArmSmmu4KProgram.c'):
+        ipa_object = OUT / ('Ipa' + Path(source_name).stem + '.o')
+        compile_c(IPA_KIT / source_name, ipa_object, ipa_flags + touch_c_kept)
+        touch_objects.append(ipa_object)
 compile_c(WIFI_KIT / 'AsteroidsWifiFiles.c', OUT / 'AsteroidsWifiFiles.bsd.o', wifi_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))
 touch_objects.append(OUT / 'AsteroidsWifiFiles.bsd.o')
 wifi_env = dict(os.environ, NW_KERNEL_TRIPLE=TRIPLE, NW_LLVM_BIN=str(llvm_wifi),

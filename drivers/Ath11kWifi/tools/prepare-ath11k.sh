@@ -567,4 +567,45 @@ s = s[:start] + block + s[end:]
 open(path, 'w').write(s)
 PY
 grep -q 'nbytes_max = __cpu_to_le32(3520)' $O/hw.c || { echo "hw.c vendor CE patch missed" >&2; exit 1; }
+# WoW (src/nw_doze.c): wow.c is compiled without CONFIG_PM, which would change mac80211's and cfg80211's structures. The device is always
+# able to wake, no user space reads wiphy->wowlan, and the undo of a refused or failed step is ours (Linux restarts the hardware instead).
+rm -f $O/wow.c $O/wow.h
+python3 - "$A" "$O" <<'PY'
+import sys
+src, dst = sys.argv[1:]
+h = open(src + '/wow.h').read()
+a, b, c = h.index('#ifdef CONFIG_PM\n'), h.index('#else\n'), h.index('#endif /* CONFIG_PM */\n')
+assert h.count('CONFIG_PM') == 2, "wow.h mark"
+open(dst + '/wow.h', 'w').write(h[:a] + h[a + len('#ifdef CONFIG_PM\n'):b] + h[c + len('#endif /* CONFIG_PM */\n'):])
+s = open(src + '/wow.c').read()
+old = '\tar->hw->wiphy->wowlan = &ar->wow.wowlan_support;\n'
+assert s.count(old) == 1, "wow.c wiphy mark"
+s = s.replace(old, '')
+s += """
+/* Ath11kWifi: back to a working awake station after a suspend or resume step failed. */
+int nw_wow_recover(struct ath11k *ar)
+{
+	struct ath11k_base *ab = ar->ab;
+	int ret = 0;
+
+	mutex_lock(&ar->conf_mutex);
+	if (!test_bit(ATH11K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags)) {
+		ath11k_hif_ce_irq_enable(ab);
+		ath11k_hif_irq_enable(ab);
+	}
+	if (ar->state == ATH11K_STATE_RESTARTING)
+		ar->state = ATH11K_STATE_ON;
+	ret |= ath11k_wow_cleanup(ar);
+	ret |= ath11k_wow_clear_hw_filter(ar);
+	ret |= ath11k_wow_protocol_offload(ar, false);
+	ret |= ath11k_wow_set_keepalive(ar, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
+					WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
+	ret |= ath11k_dp_rx_pktlog_start(ab);
+	mutex_unlock(&ar->conf_mutex);
+	return ret;
+}
+"""
+open(dst + '/wow.c', 'w').write(s)
+PY
+grep -q 'nw_wow_recover' $O/wow.c || { echo "wow.c patch missed" >&2; exit 1; }
 echo "staged ath11k sources: $PWD/$O"

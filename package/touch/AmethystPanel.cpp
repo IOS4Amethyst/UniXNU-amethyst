@@ -65,6 +65,7 @@ extern "C" const QcomSmem *amethyst_shared_smem(void) __attribute__((weak_import
 extern "C" volatile int32_t amethyst_audio_rest[8] __attribute__((weak_import));          // AmethystAudioProbe.cpp
 extern "C" volatile int nw_wifi_power_save_result[3] __attribute__((weak_import));        // nw_mainline.c
 #define REST_AUDIO(i) (&amethyst_audio_rest ? amethyst_audio_rest[i] : 0)
+extern "C" volatile int nw_wifi_doze_result[8] __attribute__((weak_import));              // nw_doze.c
 #define REST_WIFI(i) (&nw_wifi_power_save_result ? nw_wifi_power_save_result[i] : 0)
 extern "C" int amethyst_shared_aoss(const char *message) __attribute__((weak_import));   // AmethystWpssRemote.cpp
 static int32_t gAuditState;     // 1 running, 2 done, negative: failed
@@ -315,6 +316,9 @@ extern "C" int amethyst_display_audit_row(unsigned index, char *row, size_t size
                          REST_AUDIO(7), REST_AUDIO(2), REST_AUDIO(4), REST_AUDIO(5), REST_AUDIO(3), REST_AUDIO(6), REST_AUDIO(0), REST_WIFI(0), REST_WIFI(1), REST_WIFI(2));
         if (n > 0 && size_t(n) + 64 < size && &amethyst_rest_stats)
             n += snprintf(row + n, size - n, " loop=%u/%u/%u", amethyst_rest_stats[0], amethyst_rest_stats[1], amethyst_rest_stats[2]);
+        if (n > 0 && size_t(n) + 90 < size && &nw_wifi_doze_result)
+            n += snprintf(row + n, size - n, " doze=%d/%d/%ds why=%d bad=%d/%d ms=%d/%d", nw_wifi_doze_result[0], nw_wifi_doze_result[1], nw_wifi_doze_result[5],
+                          nw_wifi_doze_result[4], nw_wifi_doze_result[3], nw_wifi_doze_result[2], nw_wifi_doze_result[6], nw_wifi_doze_result[7]);
         if (n > 0 && size_t(n) + 64 < size && &native_gpu_off_rest)
             n += snprintf(row + n, size - n, " gpu=%u/%u/%u/%u", native_gpu_off_rest[0], native_gpu_off_rest[1], native_gpu_off_rest[2], native_gpu_off_rest[3]);
         if (n > 0 && size_t(n) + 80 < size && &amethyst_touch_rest)

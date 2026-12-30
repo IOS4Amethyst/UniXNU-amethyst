@@ -100,6 +100,8 @@ int nw_wifi_bss_get(int i, struct nw_bss_info *out);                     /* 0 on
 int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen);   /* pass NULL: open network */
 void nw_wifi_disconnect(void);
 void nw_wifi_power_save(int enabled);             /* station power saving between beacons; the worker applies it */
+extern volatile int nw_wifi_power_save_result[3], nw_wifi_doze_result[8];
+void nw_wifi_doze(int enabled);                   /* let the chip and the WPSS sleep between frames (src/nw_doze.c); needs power saving on */
 void nw_wifi_power(int enabled);                  /* queue radio on/off on the wireless worker */
 int nw_wifi_tx(const uint8_t *eth, size_t len);                          /* 0 queued */
 /* A successful queue takes ownership; release runs once on the wireless worker.

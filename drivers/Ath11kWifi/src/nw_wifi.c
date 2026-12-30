@@ -45,18 +45,20 @@ void nw_board_mac(u8 *a) {
   }
   memcpy(a, made, 6); }
 
-void nw_wifi_irq_mode(int delivered) { lx_irq_polling(!delivered); }
+void nw_wifi_irq_mode(int delivered) { lx_irq_polling(!delivered); nw_doze_delivery(delivered); }
 uint32_t nw_wifi_irq_vectors(void) { return nw_board ? lx_irq_mask(nw_board->irq_base, 32) : 0; }
 void nw_wifi_irq_backstop(unsigned ms) { lx_irq_backstop_ms = ms; }
-void nw_wifi_poll(void) { nw_mainline_poll(); nw_wifi_control_poll(); }
+void nw_wifi_poll(void) { if (nw_doze_state) return; nw_mainline_poll(); nw_wifi_control_poll(); }
 void nw_wifi_irq_pending(uint32_t vectors) {
   if (!nw_board) return;
+  nw_doze_vectors(vectors);
   while (vectors) {
     unsigned bit = __builtin_ctz(vectors); vectors &= vectors - 1;
     lx_irq_raise(nw_board->irq_base + bit);
   }
 }
 unsigned nw_wifi_wait_ms(unsigned maximum) {
+  if (nw_doze_state) return nw_doze_blocks_wait() ? 0 : maximum;   /* the module's timers wait for the wake */
   return nw_mainline_pending() || nw_wifi_control_pending() ? 0 : lx_next_wait_ms(maximum);
 }
 void nw_wifi_set_platform(const struct lx_platform *p) { lx_plat = p; }
@@ -248,6 +250,7 @@ void nw_wifi_quiesce(void) {
   if (!g_hw) return;
   struct ath11k_base *ab = ((struct ath11k *)g_hw->priv)->ab;
   set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+  nw_doze_forget();
 }
 void nw_wifi_htt_stats(int type) { (void)type; }
 int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
@@ -270,6 +273,7 @@ fail:
 /* Returns nonzero while traffic moves (frames arrived or frames wait to be sent): the board then calls again at once instead of sleeping.
  * lx_pump's own result is no guide, every handler is offered a look on each call. */
 int nw_wifi_step(void) {
+  if (nw_doze_step(g_hw)) return 0;
   static unsigned last_frames; nw_wifi_control_poll(); lx_pump(); nw_mainline_run();
   static u64 next_signal;
   if (g_hw && lx_now_ms() >= next_signal) {

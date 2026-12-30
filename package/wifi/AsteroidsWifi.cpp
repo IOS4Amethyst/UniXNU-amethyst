@@ -1069,6 +1069,10 @@ void wifiThread(void *, wait_result_t) {
             const bool off = &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
             if (!off) offSince = 0; else if (!offSince) offSince = pNow();
             nw_wifi_power_save(off && pNow() - offSince >= 5000);
+            // Then also let the WPSS sleep between frames, as a suspended Linux host does (nw_doze.c). /chosen u32 amethyst-wifi-doze=1.
+            static uint32_t dozeOn = 2;
+            if (dozeOn == 2) {uint32_t v = 0; dozeOn = amethyst_chosen_u32 && amethyst_chosen_u32("amethyst-wifi-doze", &v) && v == 1;}
+            if (dozeOn) nw_wifi_doze(off && pNow() - offSince >= 10000);
         }
         const int busy = asteroids_wifi_quiet ? 0 : nw_wifi_step();
         // The receive rings every 5 s once the radio is on (wifi-rings=0: off), their lowest and highest fill sampled every round.

@@ -6,6 +6,7 @@
 #include "nw_mainline.h"
 #include "nw_cfg80211_control.h"
 #include "nw_events.h"
+#include "nw_doze.h"
 
 #define UI_BSS_MAX 128
 static spinlock_t boundary_lock;
@@ -25,6 +26,9 @@ static unsigned tx_count, tx_bytes, epoch;
 static bool stopping;
 static bool scan_ack_pending;
 static struct work_struct transmit_work;
+volatile unsigned nw_doze_state, nw_mainline_traffic;
+static u8 own_ipv4[4]; static bool own_ipv4_known;   /* worker only */
+int nw_mainline_ipv4(u8 out[4]) { if (own_ipv4_known) memcpy(out, own_ipv4, 4); return own_ipv4_known; }
 static void transmit(void);
 static void transmit_run(struct work_struct *work) {
   (void)work; transmit(); nw_mainline_poll();
@@ -73,6 +77,7 @@ static int input(struct net_device *dev, struct sk_buff *packet) {
   if (!skb_mac_header_was_set(packet) || skb_headroom(packet) < ETH_HLEN ||
       skb_mac_header(packet) != packet->data - ETH_HLEN) { rx_drops++; kfree_skb(packet); return -EINVAL; }
   skb_push(packet, ETH_HLEN);
+  if (!(packet->data[0] & 1)) nw_mainline_traffic = nw_mainline_traffic + 1;
   if (nw_events.rx_packet) {
     nw_wifi_stats.frames++; nw_events.rx_packet(packet, packet->len, packet_read);
     kfree_skb(packet); return 0;
@@ -349,6 +354,7 @@ static void transmit(void) {
         int error = item->reader ? item->reader(item->context, 0, destination, item->length) : 0;
         if (!item->reader) memcpy(destination, item->bytes, item->length);
         if (error) { kfree_skb(packet); packet = NULL; }
+        else { nw_mainline_traffic = nw_mainline_traffic + 1; if (nw_doze_source_ipv4(destination, item->length, own_ipv4)) own_ipv4_known = true; }
       }
       if (packet) {
         packet->dev = dev; packet->protocol = get_unaligned((__be16 *)(packet->data + 12));
@@ -433,6 +439,7 @@ void nw_mainline_run(void) {
   memzero_explicit(&pending, sizeof(pending)); nw_mainline_poll();
 }
 void nw_mainline_poll(void) {
+  if (nw_doze_state != NW_DOZE_AWAKE) return;
   /* ndo_start_xmit is a nonblocking softirq entry in Linux. Let data move
    * through firmware/control waits; it never acquires the wiphy mutex. */
   if (nw_mainline_pending() && !stopping) queue_work(system_bh_wq, &transmit_work);
@@ -446,5 +453,8 @@ void nw_mainline_shutdown(void) {
   kfree(snapshot);
 }
 int nw_mainline_pending(void) { lx_shared_spin_lock(&boundary_lock); bool pending = tx_count != 0; lx_shared_spin_unlock(&boundary_lock); return pending; }
+int nw_mainline_requested(void) {
+  lx_shared_spin_lock(&boundary_lock); const int busy = ui.operation || radio.pending || join_waiting || scan_waiting; lx_shared_spin_unlock(&boundary_lock);
+  return busy; }
 unsigned nw_rx_backlog(void) { return 0; } /* Input is delivered at the NAPI boundary, without another RX queue. */
 unsigned nw_rx_dropped(void) { return rx_drops; }

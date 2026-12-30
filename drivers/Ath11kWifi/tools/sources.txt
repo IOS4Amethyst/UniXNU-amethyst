@@ -19,6 +19,7 @@ src/nw_qrtr.c
 src/nw_ahb.c
 src/nw_rfkill.c
 src/nw_wifi.c
+src/nw_doze.c
 shim/src/lx_rt.c
 deps/linux/lib/rbtree.c
 deps/linux/lib/crypto/arc4.c
@@ -101,3 +102,4 @@ ath11k:hw.c
 ath11k:pcic.c
 ath11k:fw.c
 ath11k:p2p.c
+ath11k:wow.c

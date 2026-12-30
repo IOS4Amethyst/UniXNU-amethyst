@@ -17,9 +17,6 @@ extern "C" {
 #include "QcomScm.h"
 #include "AmethystIpaFirmware.h"
 #include "IpaCore.h"
-int sheng_fw_open(const char *path, void **handle, uint64_t *size);   // AmethystWifiAddonFiles.cpp: ipa_fws.mdt and ipa_fws.bNN of the add-on
-int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
-void sheng_fw_close(void *handle);
 }
 
 // The [ipa] row (BootLog.c): [0] last step done, [1] error of the next one, [2] limit, [3-5] place, wanted, found; [6] SMMU IDR0, [7] IDR1,
@@ -151,8 +148,15 @@ int clock() {
     return rc;
 }
 int pas(uint32_t command, uint32_t args, uint64_t a = 0, uint64_t b = 0) {return amethyst_shared_scm(QCOM_SCM_SVC_PIL, command, args, AIPA_FW_PAS, a, b, 0, nullptr, nullptr);}
-int load(void *file, uint64_t size, QcomMdtImage *mdt, uint8_t *scratch) {
-    auto read = [](void *c, uint64_t o, void *to, size_t n) {return sheng_fw_read(c, o, to, n);};
+struct Joined {const uint8_t *data; uint64_t size;};
+int load(Joined *file, QcomMdtImage *mdt, uint8_t *scratch) {
+    const uint64_t size = file->size;
+    auto read = [](void *c, uint64_t o, void *to, size_t n) {
+        const Joined *f = static_cast<const Joined *>(c);
+        if (o > f->size || n > f->size - o) return -1;
+        memcpy(to, f->data + o, n);
+        return 0;
+    };
     if (const int rc = aipa_firmware_stage(mdt, size, read, file, scratch, AIPA_FW_SIZE)) return -100 + rc;
     const uint64_t bytes = qcom_mdt_metadata_size(mdt);
     if (!bytes || bytes > 0x10000) return -7;
@@ -181,15 +185,27 @@ int load(void *file, uint64_t size, QcomMdtImage *mdt, uint8_t *scratch) {
 }
 int firmware() {
     if (opRead(nullptr, AipaWinGsi, AgStatus) & 1) return 0;   // GSI runs already
-    void *file = nullptr;
-    uint64_t size = 0;
-    if (sheng_fw_open("modem:ipa_fws", &file, &size)) return -2;
+    // ipa_fws.mdt and ipa_fws.bNN next to modem.mdt in the phone's firmware partition, read by the modem driver.
+    constexpr uint32_t kJoined = 0x10000, kHeaders = 512;
+    uint8_t *joined = static_cast<uint8_t *>(IOMallocData(kJoined + kHeaders));
+    if (!joined) return -12;
+    auto piece = [](void *, unsigned index, uint64_t offset, void *to, size_t length) {
+        char name[16];
+        snprintf(name, sizeof name, "ipa_fws.b%02u", index);
+        return amethyst_modem_firmware(name, offset, to, (uint32_t)length);
+    };
+    Joined file = {joined, 0};
+    if (amethyst_modem_firmware("ipa_fws.mdt", 0, joined + kJoined, kHeaders) ||
+        aipa_firmware_join(joined + kJoined, kHeaders, piece, nullptr, joined, kJoined, &file.size)) {
+        IOFreeData(joined, kJoined + kHeaders);
+        return -2;
+    }
     QcomMdtImage *mdt = IOMallocType(QcomMdtImage);
     uint8_t *scratch = static_cast<uint8_t *>(IOMallocData(AIPA_FW_SIZE));
-    int rc = scratch ? load(file, size, mdt, scratch) : -12;
+    int rc = scratch ? load(&file, mdt, scratch) : -12;
     if (scratch) IOFreeData(scratch, AIPA_FW_SIZE);
     IOFreeType(mdt, QcomMdtImage);
-    sheng_fw_close(file);
+    IOFreeData(joined, kJoined + kHeaders);
     for (unsigned i = 0; !rc && !(opRead(nullptr, AipaWinGsi, AgStatus) & 1); ++i) {
         if (i == 200) rc = AipaTimeout;
         IOSleep(1);

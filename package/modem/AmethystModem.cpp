@@ -573,7 +573,9 @@ void finish() {
     if (!gAssigned && s.rmtfs_window.map) {s.rmtfs.efs = nullptr; unmap(s.rmtfs_window);}
     modem_efs_drop(&s.efs, &kEfsSource);
     modem_tftp_reset(&s.tftp);
+    IORecursiveLockLock(gLock);   // amethyst_modem_firmware
     modem_files_close(&s.files);
+    IORecursiveLockUnlock(gLock);
 }
 void run() {
     State &s = *gS;
@@ -692,6 +694,17 @@ extern "C" int amethyst_modem_close_port(uint32_t port) {
     const int rc = modem_qrtr_close_port(&gS->qrtr, port);
     IORecursiveLockUnlock(gLock);
     return rc;
+}
+extern "C" int amethyst_modem_firmware(const char *name, uint64_t offset, void *to, uint32_t length) {
+    if (!limit() || !gLock || !gLinked || gEnded) return -19;
+    if (!name || !to || strncmp(name, "ipa_fws.", 8)) return -1;
+    IORecursiveLockLock(gLock);
+    uint32_t size = 0;
+    const uint8_t *data = modem_files_get(&gS->files, name, &size);
+    const bool fits = data && offset <= size && length <= size - offset;
+    if (fits) memcpy(to, data + offset, length);
+    IORecursiveLockUnlock(gLock);
+    return fits ? 0 : -1;
 }
 extern "C" int amethyst_modem_ipa_bits(uint32_t mask, uint32_t value) {
     if (!limit() || !gLock || gIpaEntry < 0 || gEnded) return -19;

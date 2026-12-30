@@ -1,6 +1,16 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "AmethystIpaFirmware.h"
 
+int aipa_firmware_join(const uint8_t *headers, size_t bytes, QcomMdtPieceRead read, void *context, uint8_t *joined, size_t capacity,
+                       uint64_t *size)
+{
+    QcomMdtSplit split;
+    const int rc = qcom_mdt_split(&split, headers, bytes);
+    if (rc) return rc;
+    if (!split.size || split.size > capacity) return QcomMdtOutside;
+    *size = split.size;
+    return qcom_mdt_split_read(&split, read, context, 0, joined, (size_t)split.size);
+}
 int aipa_firmware_stage(QcomMdtImage *mdt, uint64_t size, QcomMdtRead read, void *context,
                         uint8_t *scratch, size_t capacity)
 {

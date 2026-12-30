@@ -14,6 +14,9 @@ extern "C" {
 /* Fills AIPA_FW_SIZE bytes of ordinary scratch memory with the image as it must appear at AIPA_FW_BASE. The caller then does, in
  * this order: PAS init_image(15, metadata from qcom_mdt_metadata), mem_setup(15, AIPA_FW_BASE, qcom_mdt_span), copy scratch to
  * AIPA_FW_BASE, auth_and_reset(15). Reads through the callback only. Returns a QcomMdt code. */
+/* Joins the split firmware (ipa_fws.bNN = piece NN). headers: the start of ipa_fws.mdt. Returns a QcomMdt code, *size the joined bytes. */
+int aipa_firmware_join(const uint8_t *headers, size_t bytes, QcomMdtPieceRead read, void *context, uint8_t *joined, size_t capacity,
+                       uint64_t *size);
 int aipa_firmware_stage(QcomMdtImage *mdt, uint64_t file_size, QcomMdtRead read, void *context, uint8_t *scratch, size_t capacity);
 #ifdef __cplusplus
 }

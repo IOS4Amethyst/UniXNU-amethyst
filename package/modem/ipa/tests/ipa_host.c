@@ -375,8 +375,53 @@ static void firmware_test(void)
     firmware(0x3000); CHECK(aipa_firmware_stage(&mdt, sizeof image, image_read, NULL, scratch, sizeof scratch)); /* overlap */
     firmware(0x8000); CHECK(aipa_firmware_stage(&mdt, sizeof image, image_read, NULL, scratch, 0x9fff));
 }
-int main(void)
+/* The phone's own ipa_fws.* (never in git): argv[1] is its directory. */
+static int piece_read(void *directory, unsigned piece, uint64_t offset, void *to, size_t n)
 {
+    char path[512];
+    snprintf(path, sizeof path, "%s/ipa_fws.b%02u", (const char *)directory, piece);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    const int ok = !fseek(f, (long)offset, SEEK_SET) && fread(to, 1, n, f) == n;
+    fclose(f);
+    return ok ? 0 : -1;
+}
+static uint8_t joined[0x10000];
+static uint64_t joined_size;
+static int joined_read(void *c, uint64_t at, void *to, size_t n) { (void)c; if (at > joined_size || n > joined_size - at) return -1; memcpy(to, joined + at, n); return 0; }
+static void real_firmware(char *directory)
+{
+    static QcomMdtImage mdt;
+    static uint8_t scratch[AIPA_FW_SIZE], want[AIPA_FW_SIZE], meta[0x10000], headers[512];
+    char path[512];
+    snprintf(path, sizeof path, "%s/ipa_fws.mdt", directory);
+    FILE *f = fopen(path, "rb");
+    CHECK(f && fread(headers, 1, sizeof headers, f) == sizeof headers);
+    fclose(f);
+    CHECK(aipa_firmware_join(headers, sizeof headers, piece_read, directory, joined, 0x100, &joined_size));
+    CHECK(!aipa_firmware_join(headers, sizeof headers, piece_read, directory, joined, sizeof joined, &joined_size));
+    CHECK(!aipa_firmware_stage(&mdt, joined_size, joined_read, NULL, scratch, sizeof scratch));
+    /* every load segment straight from its piece file, at its physical address */
+    unsigned loads = 0;
+    for (unsigned i = 0; i < mdt.count; ++i) {
+        const QcomMdtSegment *s = &mdt.segment[i];
+        if (!s->load || !s->file_size) continue;
+        loads++;
+        CHECK(!piece_read(directory, i, 0, want + s->address, s->file_size));
+    }
+    CHECK(loads && !memcmp(want, scratch, sizeof want) && qcom_mdt_span(&mdt) <= AIPA_FW_SIZE);
+    /* the metadata is the .mdt file itself: headers and hash segment */
+    const uint64_t n = qcom_mdt_metadata_size(&mdt);
+    static uint8_t mdtfile[0x10000];
+    CHECK((f = fopen(path, "rb")));
+    const size_t have = fread(mdtfile, 1, sizeof mdtfile, f);
+    fclose(f);
+    CHECK(n == have && !qcom_mdt_metadata(&mdt, joined_read, NULL, meta, sizeof meta) && !memcmp(meta, mdtfile, have));
+    printf("PASS: real firmware, %u segments, span %#llx, metadata %llu\n", loads, (unsigned long long)qcom_mdt_span(&mdt), (unsigned long long)n);
+}
+int main(int argc, char **argv)
+{
+    if (argc > 1) { real_firmware(argv[1]); return 0; }
     CHECK((arena = aligned_alloc(4096, AIPA_DMA_BYTES)));
     good_path();
     failures();

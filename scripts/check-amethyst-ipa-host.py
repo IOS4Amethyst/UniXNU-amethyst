@@ -116,6 +116,7 @@ def compare(refs):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--refs', type=Path)
+parser.add_argument('--firmware', type=Path, help='directory with the phone\'s ipa_fws.mdt and ipa_fws.bNN')
 parser.add_argument('--no-mutants', action='store_true')
 options = parser.parse_args()
 for path in sorted(p for p in IPA.rglob('*') if p.suffix in ('.c', '.h', '.cpp') and p.parent.name != 'tests'):
@@ -130,6 +131,8 @@ with tempfile.TemporaryDirectory() as tmp:
     if result.returncode:
         raise SystemExit(result.stderr)
     subprocess.run([out / 'ipa'], check=True, timeout=300)
+    if options.firmware:
+        subprocess.run([out / 'ipa', options.firmware.resolve()], check=True, timeout=60)
     def mutant(item):   # in a tree of its own; returns the failure or None
         index, (name, old, new) = item
         tree, program = out / f'tree{index}', out / f'mutant{index}'

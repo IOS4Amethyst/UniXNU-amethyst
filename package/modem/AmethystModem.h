@@ -35,6 +35,9 @@ int amethyst_modem_send(uint32_t from, uint32_t node, uint32_t port, const void 
 int amethyst_modem_publish(uint32_t service, uint32_t instance, uint32_t port);
 int amethyst_modem_close_port(uint32_t port);
 
+/* Reads a range of image/ipa_fws.* in the phone's firmware partition (the only names allowed). 0, -1 refused or not there, -19 no link. */
+int amethyst_modem_firmware(const char *name, uint64_t offset, void *to, uint32_t length);
+
 /* IPA: our SMP2P entry "ipa" (item 428). Sets the bits of mask to value and rings the modem. All bits stay 0 until this is called. */
 int amethyst_modem_ipa_bits(uint32_t mask, uint32_t value);
 /* SMEM item 497 (0xb000 bytes), made before the modem starts and zeroed then. 0 and the address (mapped uncached), or -19. */

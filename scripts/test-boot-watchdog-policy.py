@@ -54,6 +54,11 @@ typedef long long user_ssize_t;
 #define printf(...) ((void)0)
 #define stat64 stat
 typedef void *proc_t;
+/* The comm page slot amethyst_multiuser_config() reads (osfmk/arm/cpu_capabilities.h): the real build adds
+   the slot offset to the comm page base. Here the base is a host uint32_t, so the sum is a valid pointer. */
+static uint32_t comm_page[64];
+#define _COMM_PAGE_MULTIUSER_CONFIG ((uintptr_t)&comm_page[0])
+#define _COMM_PAGE_RW_OFFSET (0)
 struct mkdir_args {user_addr_t path;int mode;};
 struct chown_args {user_addr_t path;int uid,gid;};
 struct open_args {user_addr_t path;int flags,mode;};
@@ -112,10 +117,15 @@ static struct kfile files[MAX_FILES];
 static int nfiles;
 static int mkdir_calls, open_calls, close_calls, unlink_calls, fchown_calls, fchmod_calls;
 static int md_error, open_error, keep_existing;
+/* The board's keybag switch and the user-session state the session writer touches. */
+static int keybag_switch;
+static volatile uint32_t amethyst_user_sessions, amethyst_multiuser_config_value, multiuser_config_calls;
+static int native_aks_keybag_enabled(void){return keybag_switch;}
+static void commpage_update_multiuser_config(uint32_t u){++multiuser_config_calls;amethyst_multiuser_config_value=u;}
 
 static struct kfile *find_file(const char *path){for(int i=0;i<nfiles;++i)if(!strcmp(files[i].path,path))return &files[i];return NULL;}
 static struct kfile *new_file(const char *path){assert(nfiles<MAX_FILES);struct kfile *f=&files[nfiles++];memset(f,0,sizeof *f);strncpy(f->path,path,sizeof(f->path)-1);return f;}
-static int k_mkdir(proc_t p,struct mkdir_args *a,int32_t *r){(void)p;(void)r;++mkdir_calls;assert(strstr((char*)a->path,"/private/var/mobile/Library")||strstr((char*)a->path,"/private/var/db/com.apple.xpc.launchd"));return md_error;}
+static int k_mkdir(proc_t p,struct mkdir_args *a,int32_t *r){(void)p;(void)r;++mkdir_calls;assert(strstr((char*)a->path,"/private/var/mobile/Library")||strstr((char*)a->path,"/private/var/db/com.apple.xpc.launchd")||strstr((char*)a->path,"/private/var/logs")||strstr((char*)a->path,"/private/var/keybags"));return md_error;}
 static int k_chown(proc_t p,struct chown_args *a,int32_t *r){(void)p;(void)r;(void)a;return 0;}
 static int k_unlink(proc_t p,struct unlink_args *a,int32_t *r){(void)p;(void)r;++unlink_calls;(void)a;return keep_existing?ENOENT:0;}
 static int k_open(proc_t p,struct open_args *a,int32_t *r){
@@ -161,7 +171,8 @@ static void reset(void){
  watchdogd_arg=0;jobs_arg[0]=0;sheng_lite_arg=0;sheng_setup_arg=0;sheng_reset_arg=0;amethyst_skip_setup_arg=-999;
  auth_switch=0;fairplay_switch=0;chosen_present=1;chosen_bad_size=0;chosen_reads=0;
  nfiles=0;mkdir_calls=open_calls=close_calls=unlink_calls=fchown_calls=fchmod_calls=0;
- md_error=open_error=keep_existing=0;
+ md_error=open_error=keep_existing=0;keybag_switch=0;
+ amethyst_user_sessions=0;amethyst_multiuser_config_value=0;multiuser_config_calls=0;
  amethyst_skip_setup_written=0;amethyst_skip_setup_status=-1;
  memset(files,0,sizeof files);
 }
@@ -236,6 +247,14 @@ int main(void){
  reset();sheng_lite_arg=1;assert(!run());
  assert(amethyst_skip_setup_status==0);
  assert(amethyst_skip_setup_written==5);
+
+ /* 10. amethyst-keybag=1 also writes the usermanagerd session (main's writer), not otherwise. */
+ reset();sheng_lite_arg=1;assert(!run());
+ assert(!find_file("/private/var/keybags/usersession.kb"));
+ assert(amethyst_user_sessions==0 && multiuser_config_calls==0);
+ reset();sheng_lite_arg=1;keybag_switch=1;amethyst_user_sessions=0;multiuser_config_calls=0;assert(!run());
+ assert(find_file("/private/var/keybags/usersession.kb") && find_file("/private/var/keybags/persona.kb"));
+ assert(amethyst_multiuser_config_value==501 && multiuser_config_calls==1 && amethyst_user_sessions==1);
  return 0;
 }
 '''

@@ -134,6 +134,7 @@ findings = [
   "Booting all 8 cores cut time to the lock screen from about 272 s to about 152 s.",
   "scripts/log/AmethystSmc.c carries the SMC call helper used by the GPU zap load.",
   "The CPU ceiling also follows the battery temperature (package/AmethystThermalPolicy.h): 90, 75 and 60 per cent at 41, 43 and 45 degrees.",
+  "CpuFreqProbe.cpp takes its CPU speed poll in the same screen-off 25 ms beat (AmethystRest.h, /chosen amethyst-loop-rest=1); the speed itself is unchanged.",
 ]
 completion = [
   "Every enabled CPU reaches its entry checkpoint and timer/IPI handling works on each enabled CPU.",
@@ -205,6 +206,10 @@ paths = [
   "scripts/log/*seed*",
   "scripts/log/*KeyStore*",
   "scripts/test-keystore-keybag.py",
+  "scripts/test-keystore-acm.py",
+  "scripts/test-user-session.py",
+  "scripts/test-acm.py",
+  "package/acm/*",
   "UFS-AUDIT.md",
   "ROOT-BRINGUP.md",
 ]
@@ -287,6 +292,7 @@ findings = [
   "The o16u AMOLED has no backlight chip (bl_ctrl_dcs): brightness is DCS 0x51 hi lo, 8..4095. Commands go through DSI0's TPG command FIFO on the first front-porch line (ported from UniXNU-asteroids PanelProbe.cpp, same SM7635 DSI0 0x0ae94000), with no DMA buffer or display SMMU mapping.",
   "AmethystBacklight conforms to AppleARMBacklight with backlight-control; level 0 turns the panel off (28, 10) and the next level on (11, 120 ms, 29).",
   "dpu=8 scans finished frames out directly: 17398 flips, none copied, none late (kaud62).",
+  "The panel loop follows the screen-off 25 ms beat and ends the waits at once when the panel wakes (AmethystRest.h, /chosen amethyst-loop-rest=1).",
 ]
 completion = [
   "A known frame appears with correct geometry and colors, then userland presentation and backlight controls work.",
@@ -357,6 +363,7 @@ findings = [
   "Taps wandered 10-47 pt as the finger rolled off; a 17 pt tap slop that ignores roll-off frames and a depth-past-floor centroid cut them from 16 of 29 to 7 of 37 without slowing swipes (V58 recording).",
   "On-screen keyboard: iOS types a key on lift, and with one contact a second thumb landing before the first lifted either pulled the press onto it (one letter for two keys) or was ignored until the lift (a short tap lost). Taps now end after 2 weak frames, and a second finger at least 4 nodes from a tap, as a separate blob, ends the tap and starts its own press (host check; not yet on hardware).",
   "amethyst-touch-rollover=2 (default) reports a second finger as a contact of its own; pinch zoom works in Maps.",
+  "Touch: /chosen amethyst-touch-sleep=1 holds the touch controller in reset two seconds after the screen went off and starts it again, as at boot, when the panel wakes; scripts/test-touch-sleep.py checks the reset, wake and loop start against a fake controller. The button loop also follows the screen-off 25 ms beat (AmethystRest.h). Host-tested only.",
 ]
 completion = [
   "Touches map to the display, simultaneous contacts keep stable IDs, release events arrive, and buttons produce expected HID reports.",
@@ -437,6 +444,7 @@ findings = [
   "NativeAdreno detects hangs but nothing installs its restart hook, so a hang is counted and never recovered.",
   "The GPU service needs two classes, AGXAccelerator and its child AGXAcceleratorGAdreno: the shared app sandbox rule asks for the prefix AGXAcceleratorG, SpringBoard's protobox profile for AGXAccelerator itself. With the child alone SpringBoard had no GPU and Safari's tab view lost its background (kaud48 to kaud63, right again in kaud64).",
   "patches/gpu-board/a810-real-clock.patch reads the cycle counter in windows more than 90 per cent busy, to compare the real clock with the requested one. Not in the archive recipe. Ran in kaud67: 1050 MHz is reached, low readings are not usable.",
+  "Screen off: the mailbox poller sleeps until the page is mapped instead of polling about 750 times a second (6bf9111); patches/gpu-board/a810-off-rest.patch withdraws the GPU bandwidth vote after a second without work (/chosen amethyst-gpu-off=1); new log rows R show what the most often woken user thread does, W the threads put on a core most often. Off without the switch; not run on the phone yet.",
 ]
 completion = [
   "GPU submissions complete, mapping/fence handling is correct, a known image renders, and the selected Metal client presents it.",
@@ -517,6 +525,7 @@ findings = [
   "D94 b61 received a 52-byte GLINK payload with a QRTR v1 HELLO prefix. Opt-in mode 8 validates the full discovery envelope and reports node and service fields without sending a QRTR reply.",
   "D94 gpu10 (mode 8) validated that packet as a HELLO from WPSS node 13 to the broadcast node. Host-tested mode 9 answers it, keeps receiving and records the services WPSS announces (WLFW is service 0x45).",
   "The password box opened only after about a minute because sharingd waited on Bluetooth for ever; the seed preference hasDoneGenuineDeviceCheck ends that wait.",
+  "/chosen amethyst-wifi-doze=1 lets the WPSS sleep with the screen off (after 10 s off and 3 s without our own frame: ath11k's WoW suspend then the SMP2P power save message), running nothing of the module and resuming for an interrupt, a frame to send, a request or the screen; row [rest] doze=. After the wake message the dispatcher runs nothing and register accesses are refused (and counted, [rest] stop=) until the chip's first interrupt, since the 20 ms backstop was always overdue and a ring handler writing registers while the WPSS was still asleep is the inferred cause of a kaud171 reset. Host test: scripts/check-amethyst-doze.sh. Not tested on the phone yet.",
 ]
 completion = [
   "Scanning, association, address configuration and sustained receive/transmit traffic pass with the selected firmware.",
@@ -664,6 +673,7 @@ paths = [
   "package/*Power*",
   "package/*PlatformPower*",
   "package/AmethystThermal*",
+  "package/AmethystRest.h",
   "package/AmethystChosen.cpp",
   "package/QcomQmp*",
   "package/QcomRpmh*",
@@ -689,6 +699,7 @@ findings = [
   "watchdogd traps without a backend, so the Data seed disables it.",
   "GPU power-up (CX GDSC, SMMU vote clock, GMU votes) runs from GpuPowerProbe modes 1-19; scripts/log/check-gpu-power.c covers the GMU pool round trip on the host.",
   "The CPU and GPU also slow down at 41, 43 and 45 degrees of battery temperature, since the silicon limits were never reached while the phone went from 39.5 to 44.2 degrees in 17 minutes.",
+  "With the screen off, /chosen amethyst-loop-rest=1 puts the waits of our own polling loops (buttons, CPU and GPU speed, touch, temperature) on one 25 ms beat (package/AmethystRest.h), instead of about 240 wakeups a second across separate timers (kaud146); a button press, the panel or GPU work ends the waits at once. amethyst-gpu-off=1 withdraws the GPU bandwidth vote after a second without work. All off without their switches; the screen-off side is the same screen-off power work as the GPU and touch rows there. Host tests pass; not run on the phone yet.",
 ]
 completion = [
   "Declared power controls and battery readings match observations; each claimed sleep/resume transition restores its dependent peripherals.",

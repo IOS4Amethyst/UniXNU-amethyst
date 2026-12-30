@@ -31,7 +31,7 @@ Copy these to `~/.config/amethyst-build.env` (or export them):
 ## Toolchain
 
 `toolchain/llvm-all.patch` adds what Apple's clang has and upstream lacks (`__ptrauth` option `authenticates-null-values`,
-`__builtin_load_member_function_pointer`). It goes on the llvm-project commit pinned in the UniXNU core's `scripts/linux/setup-toolchain.py`.
+`__builtin_load_member_function_pointer`). The exact LLVM commit, the patch order and the build are in `toolchain/README.md`.
 Without the second one the kernel builds, but the display never powers on. `toolchain/core-linux-arm64e.patch` goes on UniXNU core c161c9b.
 Put `brew` and `xcrun` first in `PATH` as `.scratch/ownclang/shims`.
 

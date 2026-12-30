@@ -43,8 +43,22 @@ git apply to the submodule checkout, like the two Unicorn patches.
 
 UniXNU/AppleAuthStore is read only for us (6721554), so the device repository
 carries this patch.
+
+kaud176 (boot 06617E32): the hook_aa_absinthe_hdrs sapd sub-branch was taken
+(no "skip local Absinthe" and no "gate off -> orig" line for Preferences, and
+"authenticator finished" came 154 ms / 32 ms after the hook call) yet sapd
+never logged a fuxi-sapd[nac] handshake or signature (its engine-ready line is
+also absent, so /absinthe-sign was never reached) and the signin_v2_login POST
+still went out without X-MMe-Nas-E (HTTP 400 twice). So
+unixnu_sapd_absinthe_sign() returned nil before the POST. The only silent
+reason was the 50 ms 127.0.0.1:8099 connect probe: it may not be a hard gate.
+Every nil reason now logs once (capped), the probe logs its errno, the gate-off
+(orig) path logs its switch values, and the probe is advisory only for
+absinthe: the POST is attempted even when the probe said not-ready (connect
+1000 ms / total 12000 ms), its own connection error still arms the nac
+backoff.
 diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm
-index 51860c7..ae2796b 100644
+index 51860c7..f702655 100644
 --- a/compat/AppleAuthStoreCompat.mm
 +++ b/compat/AppleAuthStoreCompat.mm
 @@ -2217,6 +2217,14 @@ rw_aa_should_skip_absinthe_ex(bool anisette_enabled, bool has_completion, bool n
@@ -71,7 +85,88 @@ index 51860c7..ae2796b 100644
  		return false;
  	}
  	return rw_aa_should_skip_absinthe_ex(anisette_enabled, has_completion, nac_bridge_active);
-@@ -10272,8 +10280,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
+@@ -4232,10 +4240,15 @@ rw_loopback_port_probe(uint16_t port, int timeout_ms, int *err_out)
+ 	return true;
+ }
+ 
++static uint32_t g_sapd_probe_log_cnt = 0u;
++
+ static bool
+ rw_sapd_probe_ready(void)
+ {
+ 	if (rw_cb_is_open(&g_sapd_port_mu, &g_sapd_port_cb)) {
++		if (__atomic_fetch_add(&g_sapd_probe_log_cnt, 1u, __ATOMIC_RELAXED) < 16u) {
++			rw_log("unixnu_auth[%s]: sapd probe not ready (port backoff open)\n", g_proc);
++		}
+ 		return false;
+ 	}
+ 	int64_t now_ms = rw_monotonic_ms();
+@@ -4248,6 +4261,9 @@ rw_sapd_probe_ready(void)
+ 		__atomic_store_n(&g_sapd_alive_until_ms, rw_monotonic_ms() + 5000LL, __ATOMIC_RELEASE);
+ 		return true;
+ 	}
++	if (__atomic_fetch_add(&g_sapd_probe_log_cnt, 1u, __ATOMIC_RELAXED) < 16u) {
++		rw_log("unixnu_auth[%s]: sapd probe 127.0.0.1:8099 connect failed errno=%d\n", g_proc, perr);
++	}
+ 	int64_t base_ms = 30000LL, max_ms = 120000LL;
+ 	rw_sapd_backoff_bounds_ms(perr, &base_ms, &max_ms);
+ 	rw_cb_fail(&g_sapd_port_mu, &g_sapd_port_cb, base_ms, max_ms);
+@@ -10009,27 +10025,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
+ 
+ static pthread_mutex_t g_sapd_nac_cb_mu = PTHREAD_MUTEX_INITIALIZER;
+ static rw_backoff_state_t g_sapd_nac_cb = { 0u, 0LL };
++static uint32_t g_sapd_absinthe_log_cnt = 0u;
+ 
+ static NSData *
+ unixnu_sapd_absinthe_sign(NSData *body)
+ {
++	bool want_log = __atomic_fetch_add(&g_sapd_absinthe_log_cnt, 1u, __ATOMIC_RELAXED) < 16u;
+ 	if (rw_is_main_thread()) {
++		if (want_log) {
++			rw_log("unixnu_auth[%s]: sapd absinthe sign nil (main thread, in_len=%lu)\n",
++			    g_proc, (unsigned long)body.length);
++		}
+ 		return nil;
+ 	}
+-	if (rw_cb_is_open(&g_sapd_nac_cb_mu, &g_sapd_nac_cb) || !rw_sapd_probe_ready()) {
++	if (rw_cb_is_open(&g_sapd_nac_cb_mu, &g_sapd_nac_cb)) {
++		if (want_log) {
++			rw_log("unixnu_auth[%s]: sapd absinthe sign nil (nac backoff open, in_len=%lu)\n",
++			    g_proc, (unsigned long)body.length);
++		}
+ 		return nil;
+ 	}
++	/*
++	 * amethyst (kaud176): do not let the 50 ms connect probe be a hard gate. The probe is an
++	 * availability hint for the mescal path; here it returned false in Preferences while sapd was
++	 * listening, and the absinthe POST was never tried (no fuxi-sapd[nac] line, no X-MMe-Nas-E).
++	 * The probe still runs (it arms the port backoff / logs its errno); the POST is attempted anyway
++	 * and its own connection error, if any, arms g_sapd_nac_cb.
++	 */
++	if (!rw_sapd_probe_ready() && want_log) {
++		rw_log("unixnu_auth[%s]: sapd probe not ready, trying /absinthe-sign anyway (in_len=%lu)\n",
++		    g_proc, (unsigned long)body.length);
++	}
+ 	NSData *payload = body != nil ? body : [NSData data];
+ 	long status = 0;
+ 	int conn_err = 0;
+ 	NSData *resp = rw_loopback_http_request(8099u, "/absinthe-sign", @"POST",
+ 	    @{ @"Content-Type": @"application/octet-stream" }, payload,
+-	    250, 8000, 65536u, &status, &conn_err);
++	    1000, 12000, 65536u, &status, &conn_err);
+ 	if (status == 200 && resp != nil && resp.length > 0u && resp.length <= 16384u) {
+ 		rw_cb_ok(&g_sapd_nac_cb_mu, &g_sapd_nac_cb);
+ 		__atomic_store_n(&g_sapd_alive_until_ms, rw_monotonic_ms() + 5000LL, __ATOMIC_RELEASE);
+ 		return resp;
+ 	}
++	if (want_log) {
++		rw_log("unixnu_auth[%s]: sapd absinthe sign nil (http=%ld resp=%lu conn_err=%d in_len=%lu)\n",
++		    g_proc, status, (unsigned long)resp.length, conn_err, (unsigned long)payload.length);
++	}
+ 	int64_t base_ms = 3000LL, max_ms = 30000LL;
+ 	rw_sapd_backoff_bounds_ms(conn_err, &base_ms, &max_ms);
+ 	rw_cb_fail(&g_sapd_nac_cb_mu, &g_sapd_nac_cb, base_ms, max_ms);
+@@ -10272,8 +10313,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
   * When loopback nac_signer.conf bridge is explicitly active in Preferences/appleaccountd,
   * allow execution to proceed into hooked -[AAAbsintheSigner signatureForData:completion:].
   */
@@ -113,7 +208,7 @@ index 51860c7..ae2796b 100644
  
  static void
  hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(NSDictionary *, NSError *))
-@@ -10285,6 +10326,35 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10285,6 +10359,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		nac_bridge_active = nac_conf.bridge_enabled;
  	}
  	if (rw_aa_should_skip_absinthe_ex(rw_anisette_configured_url() != nil, completion != nil, nac_bridge_active)) {
@@ -138,6 +233,10 @@ index 51860c7..ae2796b 100644
 +						rw_aa_login_diag_append("AAAbsintheHeaders", "absinthe_sign",
 +						    1L, (long)bodyCopy.length, 1);
 +					} else {
++						if (__atomic_fetch_add(&g_aa_absinthe_sapd_log_cnt, 1, __ATOMIC_RELAXED) < 8) {
++							rw_log("unixnu_auth[%s]: AAURLSessionContext Absinthe via sapd NIL (in_len=%lu)\n",
++							    g_proc, (unsigned long)bodyCopy.length);
++						}
 +						rw_aa_login_diag_append("AAAbsintheHeaders", "absinthe_sign",
 +						    0L, (long)bodyCopy.length, 0);
 +					}
@@ -149,3 +248,15 @@ index 51860c7..ae2796b 100644
  		if (__atomic_fetch_add(&g_aa_absinthe_log_cnt, 1, __ATOMIC_RELAXED) < 4) {
  			rw_log("unixnu_auth[%s]: AAURLSessionContext skip local Absinthe (omit X-MMe-Nas-E)\n",
  			    g_proc);
+@@ -10296,6 +10403,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+ 		return;
+ 	}
+ 	if (orig_aa_absinthe_hdrs != NULL) {
++		if (__atomic_fetch_add(&g_aa_absinthe_log_cnt, 1, __ATOMIC_RELAXED) < 4) {
++			rw_log("unixnu_auth[%s]: AAURLSessionContext absinthe gate off -> orig path (anisette=%d completion=%d bridge=%d)\n",
++			    g_proc, rw_anisette_configured_url() != nil ? 1 : 0,
++			    completion != nil ? 1 : 0, nac_bridge_active ? 1 : 0);
++		}
+ 		orig_aa_absinthe_hdrs(self, _cmd, data, flowID, completion);
+ 	}
+ }

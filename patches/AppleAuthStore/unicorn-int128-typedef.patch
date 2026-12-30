@@ -1,0 +1,66 @@
+From: UniXNU-amethyst <amethyst@unixnu.com>
+Subject: [PATCH] sapd: skip the !CONFIG_INT128 __int128_t typedef when the compiler predefines it
+
+Unicorn 2.1.1 builds sapd's x86-64 NAC engine with -DUNICORN_ARCH=aarch64;x86
+through cmake. On arm64/aarch64 hosts there is no CONFIG_INT128 in config-host.h,
+so qemu/include/qemu/int128.h takes its !CONFIG_INT128 fallback:
+
+    typedef struct Int128 Int128;
+    #if !(defined(_MSC_VER) && defined(__clang__))
+    typedef Int128 __int128_t;
+    #endif
+
+Xcode 26.6's Apple clang predefines __int128_t as a builtin typedef, so that
+line fails:
+
+    qemu/include/qemu/int128.h:150:16: error: typedef redefinition with
+      different types ('Int128' (aka 'struct Int128') vs '__int128')
+
+Upstream unicorn #2313 has the same failure on llvm-mingw and the fix is the
+same: only declare the alias when the compiler has no 128-bit type
+(__SIZEOF_INT128__ is undefined). The !CONFIG_INT128 uses of __int128_t are
+only host-utils.h's #ifdef CONFIG_INT128 block, which is off in this build.
+
+Also copy int128.h in --self-test-patch, so the new anchor is checked on the host
+(`python3 sapd/scripts/build-sapd.py --self-test-patch DIR --output /tmp/x`).
+
+UniXNU/AppleAuthStore is read only for us (6721554), so the device repository
+carries this patch: the auth-userspace workflows apply it to the submodule
+checkout with `git apply` before build-amethyst-auth-userspace.py runs.
+diff --git a/sapd/scripts/build-sapd.py b/sapd/scripts/build-sapd.py
+index 80f2869..39a8cc0 100755
+--- a/sapd/scripts/build-sapd.py
++++ b/sapd/scripts/build-sapd.py
+@@ -144,6 +144,24 @@ def patch_unicorn_ios_wx(src_dir: Path) -> None:
+         'cpu-exec.c tb_find tb_add_jump unlock',
+     )
+ 
++    # 4. int128.h: this build has no CONFIG_INT128 (aarch64/x86 host, cross), so qemu's fallback
++    #    branch runs `typedef Int128 __int128_t;` (QEMU's --disable-int128 emulation: a struct
++    #    Int128 standing in for the 128-bit type). GCC and Apple clang predefine `__int128_t`
++    #    as a keyword typedef, so the redefinition fails with "typedef redefinition with
++    #    different types ('Int128' vs '__int128')" on Xcode 26.6 (unicorn #2313). Skip the
++    #    typedef when the compiler already has a 128-bit type; the !CONFIG_INT128 uses of
++    #    __int128_t are only host-utils.h's #ifdef CONFIG_INT128 block, which is off here.
++    replace_once(
++        src_dir / 'qemu/include/qemu/int128.h',
++        '#if !(defined(_MSC_VER) && defined(__clang__))\n'
++        'typedef Int128 __int128_t;\n'
++        '#endif',
++        '#if !(defined(_MSC_VER) || defined(__SIZEOF_INT128__))\n'
++        'typedef Int128 __int128_t;\n'
++        '#endif',
++        'int128.h __int128_t typedef',
++    )
++
+ 
+ UNICORN_ARCHES = 'aarch64;x86'
+ 
+@@ -246,6 +264,7 @@ def main():
+             shutil.copy2(args.self_test_patch / 'osdep.h', root / 'qemu/include/qemu/osdep.h')
+             shutil.copy2(args.self_test_patch / 'translate-all.c', root / 'qemu/accel/tcg/translate-all.c')
+             shutil.copy2(args.self_test_patch / 'cpu-exec.c', root / 'qemu/accel/tcg/cpu-exec.c')
++            shutil.copy2(args.self_test_patch / 'int128.h', root / 'qemu/include/qemu/int128.h')
+             patch_unicorn_ios_wx(root)
+             print('PASS: Unicorn v2.1.1 iOS arm64 W^X patch anchors verified')
+         return

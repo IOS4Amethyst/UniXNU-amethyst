@@ -92,4 +92,32 @@ assert wifi_job['Label'] == 'org.unixnu.wifi.supplicant'
 assert wifi_job['ProgramArguments'][0] == '/usr/libexec/unixnu-wpa_supplicant'
 assert load_script('build-amethyst-auth-userspace.py')._supplicant_job() == wifi_job
 
+# 6. The Unicorn int128.h fix for Xcode 26.6's Apple clang (predefined __int128_t): a device-repo
+#    patch, applied to the submodule checkout by the workflow before the build, because
+#    UniXNU/AppleAuthStore is read only for us (pin 6721554). The patch must add the anchor
+#    and the self-test must load int128.h; it is checked against the pin's own file, not the
+#    working tree (which may already have the patch applied).
+PATCH = ROOT / 'patches/AppleAuthStore/unicorn-int128-typedef.patch'
+assert PATCH.is_file(), PATCH
+patch_text = PATCH.read_text()
+assert 'defined(__SIZEOF_INT128__)' in patch_text, 'int128 guard missing'
+assert 'int128.h __int128_t typedef' in patch_text, 'replace_once label missing'
+assert "'int128.h'" in patch_text, 'self-test int128.h copy missing'
+assert 'patches/AppleAuthStore/unicorn-int128-typedef.patch' in wf, 'workflow does not apply the patch'
+assert wf.count('git -C drivers/AppleAuthStore apply') == 2, 'expected --check + apply in the workflow'
+if SUBMODULE.is_dir():
+    import subprocess
+    pin = subprocess.run(['git', '-C', str(SUBMODULE), 'show', 'HEAD:sapd/scripts/build-sapd.py'],
+                         capture_output=True, text=True)
+    if pin.returncode == 0:
+        # every hunk's removed lines must be in the pin (the patch is anchored to it)
+        removed = [line[1:] for line in patch_text.splitlines()
+                   if line.startswith('-') and not line.startswith('---')]
+        pin_lines = pin.stdout.splitlines()
+        assert all(r in pin_lines for r in removed), 'int128 patch does not match the pinned build-sapd.py'
+        for marker in ('int128.h __int128_t typedef', 'defined(__SIZEOF_INT128__)'):
+            assert not any(marker in line for line in pin_lines), 'int128 patch already applied to the pin'
+    else:
+        print('SKIP: drivers/AppleAuthStore submodule not checked out; int128 patch apply check skipped')
+
 print('PASS: D94 AppleAuthStore staging agrees with the kernel switches and mount names')

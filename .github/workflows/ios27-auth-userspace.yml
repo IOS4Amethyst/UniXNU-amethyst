@@ -80,6 +80,10 @@ jobs:
             git -C drivers/AppleAuthStore checkout --detach "${{ inputs.apple_auth_store_ref }}"
           fi
           git -C drivers/AppleAuthStore rev-parse HEAD
+          # Xcode 26.6's Apple clang predefines __int128_t, so Unicorn 2.1.1's !CONFIG_INT128
+          # fallback (typedef Int128 __int128_t) fails to build; see the patch header.
+          git -C drivers/AppleAuthStore apply --check "$GITHUB_WORKSPACE/patches/AppleAuthStore/unicorn-int128-typedef.patch"
+          git -C drivers/AppleAuthStore apply "$GITHUB_WORKSPACE/patches/AppleAuthStore/unicorn-int128-typedef.patch"
 
       - name: Verify the Xcode iOS 27 arm64e target
         run: |

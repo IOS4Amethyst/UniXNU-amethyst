@@ -57,6 +57,8 @@ struct aipa {
     void *receive_context;
 };
 /* Steps 4 to 7. aipa_start runs those up to limit; the caller has set ops, arena, arena_pa, smem, smem_pa and done steps 2 and 3. */
+/* It goes on after the last step done. Step AipaSmmu claims a stream-match slot: the caller holds the SMMU table's lock around that step
+ * (a call with limit AipaSmmu), and drops it before the later ones. */
 int aipa_start(struct aipa *a, int limit);
 int aipa_identify(struct aipa *a);  /* step 2's reads: flavor and SRAM size; needs the clock */
 /* Step 8. The modem's IPA service (0x31, version 1, instance 2): its port, or 0 when it is gone. */

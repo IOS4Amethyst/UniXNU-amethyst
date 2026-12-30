@@ -16,7 +16,7 @@ SOURCES = ['tests/ipa_host.c', 'IpaCore.c', 'AmethystIpaSmmu.c', 'AmethystIpaFir
            'upstream/ArmSmmu4KProgram.c']
 FORBIDDEN = r'(?i)modemst|\bfsg\b|\bfsc\b|persist|rmtfs|vnode|vn_rdwr|VNOP_|IOStorage|IOMedia|native_ufs|native_ram_block|fastboot'
 # file, text, replacement
-MUTANTS = [
+MUTANTS = [('IpaCore.c', 'int s = a->stage + 1;', 'int s = AipaSmmu;')] + [
     ('AmethystIpaV52.h', f'#define {name} {old}', f'#define {name} {new}') for name, old, new in [
         ('AIPA_COMP_CFG', '0x2cu', '0x48u'), ('AIPA_ROUTE', '0x38u', '0x54u'), ('AIPA_SHARED_MEM', '0x40u', '0x5cu'),
         ('AIPA_QSB_WRITES', '0x54u', '0x70u'), ('AIPA_QSB_READS', '0x58u', '0x74u'), ('AIPA_QSB_LIMIT', '13u', '12u'),
@@ -123,6 +123,9 @@ for path in sorted(p for p in IPA.rglob('*') if p.suffix in ('.c', '.h', '.cpp')
     hit = re.search(FORBIDDEN, path.read_text())
     if hit:
         raise SystemExit(f'{path.name}: "{hit.group(0)}": the IPA driver has no business with storage')
+kernel = (IPA / 'AmethystIpa.cpp').read_text()
+if kernel.count('aipa_start(&') != 2 or '{SmmuTableLock table; (void)aipa_start(&s.core, AipaSmmu);}' not in kernel or kernel.count('aipa_smmu_route'):
+    raise SystemExit('the stream-table step must run under SmmuTableLock, and the other steps outside it')
 if options.refs:
     compare(options.refs)
 with tempfile.TemporaryDirectory() as tmp:

@@ -10,6 +10,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IORegistryEntry.h>
 #include <kern/thread.h>
+#include "../../SmmuTableLock.h"
 extern "C" {
 #include "AmethystModem.h"
 #include "ModemShared.h"
@@ -255,7 +256,10 @@ void ipaThread(void *, wait_result_t) {
     const int base = amethyst_modem_register(&client, nullptr);
     if (base < 0) {step(AipaFirmware, base); return;}
     IOLockLock(gQueueLock); gBase = base; IOLockUnlock(gQueueLock);
-    if (step(AipaFirmware, firmware()) && step(AipaFirmware, arena())) (void)aipa_start(&s.core, last);
+    if (step(AipaFirmware, firmware()) && step(AipaFirmware, arena())) {
+        {SmmuTableLock table; (void)aipa_start(&s.core, AipaSmmu);}   // touch, sound, Wi-Fi, video, Bluetooth and USB claim slots there too
+        if (!s.core.error) (void)aipa_start(&s.core, last);
+    }
     row();
     if (!s.core.error && last >= AipaQmi) {
         const int rc = amethyst_modem_publish(CI_IPA_SERVICE, CI_QRTR_INSTANCE(CI_HOST_INSTANCE), (uint32_t)gBase + 1);

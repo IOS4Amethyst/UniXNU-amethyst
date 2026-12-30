@@ -195,6 +195,7 @@ static void good_path(void)
 {
     uint8_t m[512], out[512];
     reset();
+    CHECK(aipa_start(&core, AipaSmmu) == 0 && core.stage == AipaSmmu);   /* as the kernel does: this step under the table's lock */
     CHECK(aipa_start(&core, AipaWan) == 0 && core.stage == AipaTables && !faults && !bad_region_write);
     CHECK(core.domain.bank == 3 && core.domain.slot == 5 && core.domain.asid == 2);
     CHECK((smmu[(0x1000 + 12) / 4] >> 16 & 3) == 1);

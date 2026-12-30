@@ -63,7 +63,7 @@ static int start_smmu(struct aipa *a)
     a->bank_config = context;
     a->ops.sync(a->ops.context, a->arena, AIPA_DMA_BYTES);
     if (marble_ipa_stats_init(a->smem, AIPA_SMEM_SIZE)) return bad(a, 0, 0, a->smem[0], AipaRefused);
-    /* Nobody arbitrates this SMMU: look again right before the first write. */
+    /* The caller holds the stream table's lock (IpaCore.h); firmware could still have changed it: look again right before the first write. */
     struct aipa_smmu_domain again;
     if (aipa_smmu_pick(&io, &again) || again.bank != a->domain.bank || again.slot != a->domain.slot || again.asid != a->domain.asid)
         return AipaRefused;
@@ -223,8 +223,8 @@ int aipa_start(struct aipa *a, int limit)
 {
     static int (*const step[])(struct aipa *) = { start_smmu, start_rings, start_command, start_tables };
     if (a->error) return a->error;
-    if (!a->arena || !a->smem || a->stage != AipaFirmware) return a->error = AipaArgument;
-    for (int s = AipaSmmu; s <= AipaTables && s <= limit; ++s) {
+    if (!a->arena || !a->smem || a->stage < AipaFirmware || a->stage > AipaTables) return a->error = AipaArgument;
+    for (int s = a->stage + 1; s <= AipaTables && s <= limit; ++s) {
         if ((a->error = step[s - AipaSmmu](a))) return a->error;
         a->stage = s;
     }

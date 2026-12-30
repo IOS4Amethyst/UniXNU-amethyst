@@ -559,6 +559,14 @@ touch_objects.append(OUT / 'ShengBattery.late.o')
 for stem in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomSmem', 'QcomSmp2p', 'ActivityRecorder', 'ShengQrtr', 'ShengBattmgr'):
     compile_c(WIFI_KIT / (stem + '.c'), OUT / (stem + '.o'), wifi_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
+# The sensors on the audio DSP (package/sensors; nothing runs without /chosen amethyst-sensors).
+SENSOR_KIT = ROOT / 'kits' / KIT / 'sensors'
+sensor_flags = ('-I', str(SENSOR_KIT / 'upstream')) + wifi_flags
+compile_cpp(SENSOR_KIT / 'AmethystSensors.cpp', OUT / 'AmethystSensors.o', sensor_flags + touch_cpp_kept)
+touch_objects.append(OUT / 'AmethystSensors.o')
+for stem in ('SensorsCore', 'SensorsSsc', 'SensorsPb', 'SensorsFixed', 'SensorsOrient', 'SensorsCompassStub', 'SensorsRpc', 'SensorsPack'):
+    compile_c(SENSOR_KIT / 'upstream' / (stem + '.c'), OUT / (stem + '.o'), sensor_flags + touch_c_kept)
+    touch_objects.append(OUT / (stem + '.o'))
 # The modem (package/modem; nothing runs without /chosen amethyst-modem). ModemCore.c is compiled below, for the video hardware too.
 MODEM_KIT = ROOT / 'kits' / KIT / 'modem'
 modem_flags = ('-I', str(MODEM_KIT)) + wifi_flags

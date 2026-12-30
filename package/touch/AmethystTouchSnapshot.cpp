@@ -184,6 +184,7 @@ extern "C" void amethyst_cell_start(void) __attribute__((weak_import));   // mod
 extern "C" void asteroids_wifi_probe(void) __attribute__((weak_import));   // wifi/AsteroidsWifi.cpp: ath11k on the WPSS (wifi=5)
 extern "C" void amethyst_bluetooth_probe(void) __attribute__((weak_import));   // bluetooth/AmethystBluetooth.cpp: staged (bt=1..5)
 extern "C" void amethyst_data_start(void) __attribute__((weak_import));   // modem/cell/AmethystData.cpp: nothing without /chosen amethyst-data
+extern "C" void amethyst_sensors_start(void) __attribute__((weak_import));   // sensors/AmethystSensors.cpp: nothing without /chosen amethyst-sensors
 extern "C" void amethyst_ipa_start(void) __attribute__((weak_import));   // modem/ipa/AmethystIpa.cpp: nothing without /chosen amethyst-ipa
 // iOS 27 D94: no ArmCpu SIGP mask export.
 static uint32_t (*const amethyst_sigp_disabled_mask)(void)=nullptr;
@@ -265,6 +266,7 @@ extern "C" void amethyst_touch_snapshot(void) {
     if(amethyst_wifi_probe)amethyst_wifi_probe();
     // Wi-Fi (asteroids' Ath11kWifi stack): both return at once without wifi=2+ / wifi=5, or after their first start.
     if(amethyst_wpss_remote_start)amethyst_wpss_remote_start();
+    if(amethyst_sensors_start)amethyst_sensors_start();   // once; its channel must be there before the DSP opens it
     if(sheng_battery_probe)sheng_battery_probe();   // once; nothing without adsp=2 (or battery=1)
     if(amethyst_audio_probe)amethyst_audio_probe();   // once; nothing without amethyst-audio (the speaker path also needs adsp=2)
     if(asteroids_wifi_probe)asteroids_wifi_probe();

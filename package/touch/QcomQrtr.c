@@ -101,6 +101,8 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
         unsigned i = 0;
         while (i < q->local_count && q->local[i].port != dst_port) ++i;
         if (i < q->local_count) q->local[i].receive(q->local[i].context, q, dst_port, src_node, src_port, data, size);
+        else if (q->other && dst_port >= q->other_first && dst_port - q->other_first < q->other_count)
+            q->other(q->other_context, q, dst_port, src_node, src_port, data, size);
         else q->rx_unrouted++;
         if (confirm) {  /* the sender waits for this before it sends more to the port */
             const uint32_t words[4] = {src_node, src_port, 0, 0};

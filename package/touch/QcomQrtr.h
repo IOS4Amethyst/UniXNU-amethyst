@@ -40,6 +40,10 @@ struct QcomQrtr {
     uint32_t remote_count;
     /* counters for the log */
     uint32_t rx_packets, rx_data, rx_bad, rx_unrouted, tx_packets, tx_refused, resumes_sent;
+    /* data for ports from other_first on that no local entry has: a client's, which is not announced */
+    QcomQrtrReceive other;
+    void *other_context;
+    uint32_t other_first, other_count;
 };
 
 void qcom_qrtr_init(QcomQrtr *q, uint32_t local_node, QcomQrtrSend send, void *send_context);

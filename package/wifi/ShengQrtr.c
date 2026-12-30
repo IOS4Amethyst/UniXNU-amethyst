@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include "QcomQrtr.h"
 #include "ShengAdsp.h"
+#include "ShengQrtrClient.h"
 
 /* [0] stage (1 channel registered, 2 link up, 3 the DSP's hello, negative: registration failed), [1] packets in, [2] data packets in,
  * [3] bad packets, [4] packets out, [5] sends refused, [6] locator requests, [7] locator answers, [8] the DSP's node, [9] services the
@@ -16,7 +17,7 @@ volatile int32_t native_qrtr_stats[16];
 /* the services the DSP announced, as service:instance in hex */
 char native_qrtr_text[96];
 
-enum {kLocalNode = 1, kLocatorPort = 1};
+enum {kLocalNode = 1, kLocatorPort = 1, kClientPorts = 0x4000};
 
 static const char *const kAudio[] = {"avs/audio", NULL};
 static const char *const kGps[] = {"gps/gps_service", NULL};
@@ -27,6 +28,12 @@ static const QcomPdDomain kDomains[] = {
 
 static QcomQrtr gQrtr;
 static ShengAdspChannel *gChannel;
+static struct {
+    uint32_t connections, links;
+    void (*receive)(void *context, uint32_t connection, uint32_t node, uint32_t from, const uint8_t *data, uint32_t length);
+    void (*changed)(void *context);
+    void *context;
+} gClient;
 
 static int send(void *context, const uint8_t *packet, uint32_t length)
 {
@@ -95,13 +102,51 @@ static void linkState(void *context, int up)
         native_qrtr_stats[0] = 1;
     }
     counters();
+    gClient.links++;
+    if (__atomic_load_n(&gClient.connections, __ATOMIC_ACQUIRE)) gClient.changed(gClient.context);
 }
 
 static void linkReceive(void *context, const uint8_t *data, uint32_t length)
 {
     (void)context;
+    const uint32_t before = gQrtr.rx_data;
     qcom_qrtr_receive(&gQrtr, data, length);
     counters();
+    if (gQrtr.rx_data == before && __atomic_load_n(&gClient.connections, __ATOMIC_ACQUIRE)) gClient.changed(gClient.context);
+}
+
+static void clientData(void *context, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from, const uint8_t *data, uint32_t length)
+{
+    (void)context;
+    (void)q;
+    if (__atomic_load_n(&gClient.connections, __ATOMIC_ACQUIRE)) gClient.receive(gClient.context, port - kClientPorts, node, from, data, length);
+}
+void sheng_qrtr_client(uint32_t connections, void (*receive)(void *, uint32_t, uint32_t, uint32_t, const uint8_t *, uint32_t),
+                       void (*changed)(void *), void *context)
+{
+    if (!connections || !receive || !changed || gClient.connections) return;
+    gClient.receive = receive;
+    gClient.changed = changed;
+    gClient.context = context;
+    gQrtr.other_first = kClientPorts;
+    gQrtr.other_count = connections;
+    __atomic_store_n(&gQrtr.other, clientData, __ATOMIC_RELEASE);
+    __atomic_store_n(&gClient.connections, connections, __ATOMIC_RELEASE);
+}
+int sheng_qrtr_send(uint32_t connection, uint32_t node, uint32_t port, const uint8_t *data, uint32_t length)
+{
+    if (connection >= gClient.connections || !gQrtr.hello_received || !data || !length) return -1;
+    return qcom_qrtr_send_data(&gQrtr, kClientPorts + connection, node, port, data, length);
+}
+int sheng_qrtr_find(uint32_t service, uint32_t *node, uint32_t *port, uint32_t *instance, uint32_t *links)
+{
+    const int at = gQrtr.hello_received ? qcom_qrtr_find_remote(&gQrtr, service) : -1;
+    *links = gClient.links;
+    if (at < 0) return 0;
+    *node = gQrtr.remote[at].node;
+    *port = gQrtr.remote[at].port;
+    *instance = gQrtr.remote[at].instance;
+    return 1;
 }
 
 void sheng_qrtr_start(void)
@@ -109,6 +154,7 @@ void sheng_qrtr_start(void)
     static const ShengAdspClient client = {linkState, linkReceive};
     qcom_qrtr_init(&gQrtr, kLocalNode, send, NULL);
     qcom_qrtr_add_service(&gQrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, kLocatorPort, locator, NULL);
-    gChannel = sheng_adsp_channel("IPCRTR", 1024, 8, 0, &client, NULL);
+    gChannel = sheng_adsp_channel("IPCRTR", 4096, 8, 0,   /* a sensor's data sheet does not fit in 1 KiB */
+                                  &client, NULL);
     native_qrtr_stats[0] = gChannel ? 1 : -1;
 }

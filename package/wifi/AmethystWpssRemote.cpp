@@ -71,7 +71,7 @@ constexpr uint64_t kAdspBase = 0x9f300000, kAdspSize = 0x2e00000, kDtbBase = 0x9
 constexpr uint32_t kPasAdsp = 1, kPasDtb = 36, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423;
 constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480, kGlinkFifo = 0x4000;
 constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
-constexpr unsigned kClients = 4, kQueue = 8;
+constexpr unsigned kClients = 6, kQueue = 16;
 constexpr unsigned kTcs = 1;     // active TCS 1: the touch votes use TCS 2, AsteroidsWifi.cpp's rails TCS 0 on amethyst
 constexpr uint32_t kPollMs = 5;
 

@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The motion, light and proximity sensors, which hang off the audio DSP's sensor domain (Qualcomm's sensor hub). Two parts, both portable C from
+// UniXNU/QcomQshSensors (upstream/), driven here over our own DSP link (wifi/ShengAdsp.h):
+//   file service  the DSP opens the channel fastrpcglink-apps-dsp and reads its sensor settings through it, on Android from sensors.qti. We
+//                 answer from one file in the add-on, made from the phone's own settings and calibration. Nothing is ever written to storage.
+//   hub client    QMI service 400 on the DSP's packet router (wifi/ShengQrtr.c): which sensors there are, their data sheet, their samples.
+//
+// Off without /chosen amethyst-sensors (u32), bits: 1 file service, 2 ask the hub for its sensors (no samples), 4 list every data type too.
+// iOS gets nothing from here yet. Never logged: samples other than counts.
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <kern/clock.h>
+#include <kern/sched_prim.h>
+#include <kern/thread.h>
+#include "ShengAdsp.h"
+#include "SmmuBypass.h"
+#include "SmmuTableLock.h"
+extern "C" {
+#include "SensorsCore.h"
+#include "SensorsRpc.h"
+#include "ShengQrtrClient.h"
+int amethyst_sensor_pack_read(uint8_t **data, size_t *size);   // wifi/AsteroidsWifiFiles.c
+ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *) __attribute__((weak_import));
+bool amethyst_chosen_u32(const char *name, uint32_t *value);
+// The [sensors] row: [0] switch, [1] hub stage, [2] its error, [3] found, [4] described (bit per kind, PaganiSensors.h), [5] requests, [6] answers,
+// [7] refused, [8] reports, [9] malformed, [10] file service stage, [11] its error, [12] calls, [13] files opened, [14] missing, [15] refused calls,
+// [16] unknown calls, [17] KiB read, [18] streams in pass-through (bits), [19] pack KiB or negative error, [20] messages dropped here
+volatile int32_t native_sensor_stats[21] __attribute__((used));
+char *native_sensor_lines;                 // 64 lines of 112 bytes, a ring
+volatile uint32_t native_sensor_lines_n;
+void amethyst_sensors_start(void);
+}
+
+namespace {
+constexpr uint64_t kSmmu = 0x15000000ull, kSmmuBytes = 0xd0000ull;
+// In the unused memory of the compute DSP (0x9db00000 + 15 MiB, never started here), behind the modem's file buffer (ModemLayout.h).
+constexpr uint64_t kArena = 0x9de00000ull;
+static_assert(kArena >= 0x9db00000ull && kArena + SSR_ARENA_BYTES <= 0x9ea00000ull && !(kArena & 0x3fff), "arena outside the compute DSP's memory");
+constexpr uint16_t kStreams[] = {0x1004, 0x1064};   // the sensor domain's (volcano-dsp.dtsi, compute_cb11), context bank 4
+constexpr uint32_t kLines = 64, kLineBytes = 112, kSlots = 64, kSlotBytes = 4096;
+
+struct Message {uint32_t connection, node, port, length; uint8_t data[kSlotBytes];};
+uint32_t gMode;
+SnsCore *gHub;
+SsrCore *gRpc;
+ShengAdspChannel *gChannel;
+IOLock *gRingLock;
+Message *gRing;
+uint32_t gHead, gCount;
+volatile uint32_t gHubEvent, gRpcEvent;
+uint8_t *gPack;
+size_t gPackBytes;
+
+uint64_t nowMs(void *) {
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+void trace(void *, const char *line) {
+    if (!line || !native_sensor_lines) return;
+    const uint32_t i = __atomic_fetch_add(&native_sensor_lines_n, 1u, __ATOMIC_RELAXED) % kLines;
+    snprintf(native_sensor_lines + i * kLineBytes, kLineBytes, "%.110s", line);
+}
+void wake(volatile uint32_t &event) {
+    __atomic_store_n(&event, 1u, __ATOMIC_SEQ_CST);
+    thread_wakeup(const_cast<uint32_t *>(&event));
+}
+void sleepFor(volatile uint32_t &event, uint32_t ms) {
+    uint64_t deadline;
+    clock_interval_to_deadline(ms ? ms : 1, kMillisecondScale, &deadline);
+    assert_wait_deadline(const_cast<uint32_t *>(&event), THREAD_UNINT, deadline);
+    if (__atomic_exchange_n(&event, 0u, __ATOMIC_SEQ_CST)) clear_wait(current_thread(), THREAD_AWAKENED);
+    else {
+        thread_block(THREAD_CONTINUE_NULL);
+        __atomic_store_n(&event, 0u, __ATOMIC_SEQ_CST);
+    }
+}
+
+// ---- the file service: its own thread; the DSP's memory is the arena
+void rpcState(void *, int up) {if (gRpc) {ssr_core_channel(gRpc, up); wake(gRpcEvent);}}
+void rpcReceive(void *, const uint8_t *data, uint32_t length) {
+    if (!gRpc || length < 12) return;
+    ssr_core_receive(gRpc, data, length);
+    wake(gRpcEvent);
+}
+int rpcSend(void *, const uint8_t *message, uint32_t length) {return sheng_adsp_send(gChannel, message, length) ? -1 : 0;}
+void rpcWait(void *, uint32_t ms) {sleepFor(gRpcEvent, ms);}
+void rpcPublish(void *) {__asm__ volatile("dsb sy" ::: "memory");}
+uint32_t smmuRead(void *va, unsigned offset) {return *reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(va) + offset);}
+void smmuWrite(void *va, unsigned offset, uint32_t value) {
+    *reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(va) + offset) = value;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+int rpcPrepare(void *) {
+    IODeviceMemory *memory = IODeviceMemory::withRange(kSmmu, kSmmuBytes);
+    IOMemoryMap *map = memory ? memory->map(kIOMapInhibitCache) : nullptr;
+    OSSafeReleaseNULL(memory);
+    if (!map) return -12;
+    const smmu_io io = {reinterpret_cast<void *>(map->getVirtualAddress()), smmuRead, smmuWrite};
+    int32_t done = 0;
+    {
+        SmmuTableLock lock;
+        for (unsigned i = 0; i < 2; ++i) {
+            const smmu_plan plan = smmu_plan_bypass(&io, kStreams[i], kArena, SSR_ARENA_BYTES);
+            const char *error = plan.error ? plan.error : smmu_configure_bypass(&io, &plan, kStreams[i]);
+            if (!error) done |= 1 << i; else trace(nullptr, error);
+        }
+    }
+    map->release();
+    native_sensor_stats[18] = done;
+    return done == 3 ? 0 : -5;
+}
+int packSize(void *, uint64_t *size) {
+    if (!gPack) {
+        const int error = amethyst_sensor_pack_read(&gPack, &gPackBytes);
+        native_sensor_stats[19] = error ? -error : (int32_t)(gPackBytes >> 10);
+        if (error) return error == 2 || error == 35 ? SsrPackNotYet : SsrPackError;   // ENOENT, EAGAIN: the add-on is not there yet
+    }
+    *size = gPackBytes;
+    return SsrPackOk;
+}
+int packRead(void *, uint64_t offset, void *to, uint32_t length) {
+    if (!gPack || offset > gPackBytes || length > gPackBytes - offset) return -1;
+    memcpy(to, gPack + offset, length);
+    return 0;
+}
+void *rpcAlloc(void *, uint32_t bytes) {return bytes ? IOMallocZeroData(bytes) : nullptr;}
+void rpcThread(void *, wait_result_t) {
+    while (ssr_core_step(gRpc)) {
+        const SsrStatus &s = gRpc->status;
+        const int32_t v[] = {s.stage, s.error, (int32_t)s.calls, (int32_t)s.opens, (int32_t)s.missing, (int32_t)s.refused, (int32_t)s.unknown, (int32_t)(s.bytes >> 10)};
+        for (unsigned i = 0; i < 8; ++i) native_sensor_stats[10 + i] = v[i];
+    }
+    native_sensor_stats[10] = gRpc->status.stage;
+    native_sensor_stats[11] = gRpc->status.error;
+}
+bool startRpc() {
+    static const SsrOps ops = {nullptr, nowMs, rpcSend, rpcWait, trace, rpcPublish, rpcPrepare, packSize, packRead, rpcAlloc};
+    static const ShengAdspClient client = {rpcState, rpcReceive};
+    IODeviceMemory *memory = IODeviceMemory::withRange(kArena, SSR_ARENA_BYTES);
+    IOMemoryMap *map = memory ? memory->map(kIOMapWriteCombineCache) : nullptr;
+    OSSafeReleaseNULL(memory);
+    uint8_t *bounce = static_cast<uint8_t *>(IOMallocZeroData(SSR_BOUNCE));
+    SsrCore *core = static_cast<SsrCore *>(IOMallocZeroData(sizeof(SsrCore)));
+    if (!map || !bounce || !core || !sheng_adsp_channel) return false;
+    volatile uint64_t *word = reinterpret_cast<volatile uint64_t *>(map->getVirtualAddress());
+    // Is it really memory we may use? A pattern over the whole area, read back, then cleared.
+    constexpr uint32_t words = SSR_ARENA_BYTES / 8;
+    for (uint32_t i = 0; i < words; ++i) word[i] = 0xa5c30000a5c30000ull ^ i;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint32_t bad = 0;
+    for (uint32_t i = 0; i < words; ++i) if (word[i] != (0xa5c30000a5c30000ull ^ i)) ++bad;
+    if (bad) {trace(nullptr, "file service: its memory does not hold data"); return false;}
+    for (uint32_t i = 0; i < words; ++i) word[i] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    const SsrConfig config = {reinterpret_cast<uint8_t *>(map->getVirtualAddress()), kArena, SSR_ARENA_BYTES, bounce, 4242, SSR_CONTEXT_BANK, 1};
+    ssr_core_init(core, &ops, &config);
+    gRpc = core;
+    gChannel = sheng_adsp_channel(SSR_CHANNEL, SSR_INTENT_SIZE, 16, 0, &client, nullptr);
+    thread_t thread;
+    if (!gChannel || kernel_thread_start(rpcThread, nullptr, &thread) != KERN_SUCCESS) return false;
+    thread_deallocate(thread);
+    return true;
+}
+
+// ---- the hub client: messages are queued on the DSP's thread and handled on ours
+void hubReceive(void *, uint32_t connection, uint32_t node, uint32_t from, const uint8_t *data, uint32_t length) {
+    IOLockLock(gRingLock);
+    const bool room = gCount < kSlots && length <= kSlotBytes;
+    if (room) {
+        Message &m = gRing[(gHead + gCount++) % kSlots];
+        m.connection = connection; m.node = node; m.port = from; m.length = length;
+        memcpy(m.data, data, length);
+    } else native_sensor_stats[20] = native_sensor_stats[20] + 1;
+    IOLockUnlock(gRingLock);
+    wake(gHubEvent);
+}
+void hubChanged(void *) {wake(gHubEvent);}
+int hubSend(void *, unsigned connection, uint32_t node, uint32_t port, const uint8_t *data, uint32_t length) {
+    return sheng_qrtr_send(connection, node, port, data, length);
+}
+void hubSample(void *, const SnsSample *) {}
+void hubFound(void *, unsigned) {}
+void hubOrientation(void *, int) {}
+void hubCompass(void *, uint64_t, const uint8_t *, int32_t) {}
+void hubThread(void *, wait_result_t) {
+    Message *m = static_cast<Message *>(IOMallocZeroData(sizeof(Message)));
+    if (!m) return;
+    int known = -1;
+    for (uint32_t generation = 0;;) {
+        for (;;) {
+            IOLockLock(gRingLock);
+            const bool any = gCount != 0;
+            if (any) {
+                const Message &from = gRing[gHead];
+                m->connection = from.connection; m->node = from.node; m->port = from.port; m->length = from.length;
+                memcpy(m->data, from.data, from.length);
+                gHead = (gHead + 1) % kSlots;
+                --gCount;
+            }
+            IOLockUnlock(gRingLock);
+            if (!any) break;
+            sns_core_receive(gHub, m->connection, m->node, m->port, m->data, m->length);
+        }
+        uint32_t node = 0, port = 0, instance = 0, links = 0;
+        const int up = sheng_qrtr_find(SSC_QMI_SERVICE, &node, &port, &instance, &links);
+        if (up != known || links != generation) {
+            known = up;
+            generation = links;
+            sns_core_server(gHub, up, node, port, instance, links);
+        }
+        sns_core_tick(gHub);
+        PaganiSensorsStatus s = {};
+        sns_core_status(gHub, &s);
+        const int32_t v[] = {s.stage, s.error, (int32_t)s.found, (int32_t)s.described, (int32_t)s.requests, (int32_t)s.responses, (int32_t)s.refused, (int32_t)s.reports,
+                             (int32_t)s.malformed};
+        for (unsigned i = 0; i < 9; ++i) native_sensor_stats[1 + i] = v[i];
+        const uint32_t idle = sns_core_idle_ms(gHub);
+        sleepFor(gHubEvent, idle < 2000 ? idle : 2000);   // the router's service list has no callback of its own
+    }
+}
+bool startHub() {
+    static const SnsOps ops = {nullptr, nowMs, hubSend, trace, hubSample, hubFound, hubOrientation, hubCompass};
+    static const char *const types[] = {"accel", "gyro", "mag", "ambient_light", "proximity"};
+    static SnsConfig config;
+    config.mode = 2;
+    config.als_permille = 1000;
+    config.list = (gMode & 4) != 0;
+    config.log = 1;
+    for (unsigned i = 0; i < 3; ++i) sfx_axes_identity(&config.axes[i]);
+    for (unsigned i = 0; i < sizeof types / sizeof *types; ++i) strlcpy(config.type[i], types[i], sizeof config.type[i]);
+    gHub = static_cast<SnsCore *>(IOMallocZeroData(sizeof(SnsCore)));
+    gRing = static_cast<Message *>(IOMallocZeroData(sizeof(Message) * kSlots));
+    gRingLock = IOLockAlloc();
+    if (!gHub || !gRing || !gRingLock) return false;
+    sns_core_init(gHub, &ops, &config);
+    sheng_qrtr_client(SNS_CONNS, hubReceive, hubChanged, nullptr);
+    thread_t thread;
+    if (kernel_thread_start(hubThread, nullptr, &thread) != KERN_SUCCESS) return false;
+    thread_deallocate(thread);
+    return true;
+}
+} // namespace
+
+// Once, right after amethyst_wpss_remote_start: the DSP opens the file channel within its first second and does not ask twice.
+extern "C" void amethyst_sensors_start(void) {
+    static volatile uint32_t once;
+    if (__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
+    if (!amethyst_chosen_u32("amethyst-sensors", &gMode) || !(gMode &= 7)) return;
+    native_sensor_stats[0] = (int32_t)gMode;
+    native_sensor_lines = static_cast<char *>(IOMallocZeroData(kLines * kLineBytes));
+    if ((gMode & 1) && !startRpc()) native_sensor_stats[11] = -12;
+    if ((gMode & 6) && !startHub()) native_sensor_stats[2] = -12;
+}

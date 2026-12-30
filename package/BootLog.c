@@ -167,6 +167,9 @@ extern volatile uint32_t native_wpss_wlen[4] __attribute__((weak_import));
 extern char native_wpss_crash[224] __attribute__((weak_import));
 extern volatile int32_t native_wlan_stats[16] __attribute__((weak_import));
 extern char native_wlan_bss[224] __attribute__((weak_import));
+extern volatile int32_t native_sensor_stats[21] __attribute__((weak_import));
+extern char *native_sensor_lines __attribute__((weak_import));
+extern volatile uint32_t native_sensor_lines_n __attribute__((weak_import));
 extern char *native_wlan_lines __attribute__((weak_import));
 extern volatile uint32_t native_wlan_lines_n __attribute__((weak_import));
 extern volatile int32_t amethyst_wpss_remote_stats[12] __attribute__((weak_import));
@@ -1746,6 +1749,25 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, "[net] cap=%d want=%d wifi=%d link=%d if=%d dhcp=%d/%d/%d arp=%d out=%d in=%d kb=%d bad=%d/%d drop=%d/%d/%d up=%d fail=%d", n[0], n[1],
              n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16], n[17], n[18]);
     at = put(out, at, cap, row, sizeof row);
+  }
+  // The sensors (sensors/AmethystSensors.cpp, /chosen amethyst-sensors): see native_sensor_stats there, then the driver's own lines, each once.
+  if (&native_sensor_stats && native_sensor_stats[0]) {
+    volatile int32_t *s = native_sensor_stats;
+    char row[256];
+    snprintf(row, sizeof row, "[sensors] on=%d hub=%d/%d found=%x desc=%x req=%d/%d/%d rep=%d/%d rpc=%d/%d calls=%d open=%d/%d ref=%d/%d rd=%dK smmu=%x pack=%d drop=%d",
+             s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], s[16], s[17], s[18], s[19], s[20]);
+    at = put(out, at, cap, row, sizeof row);
+    if (&native_sensor_lines && native_sensor_lines) {
+      static uint32_t shown;
+      const uint32_t n = native_sensor_lines_n;
+      uint32_t i = shown;
+      if (n - i > 64) i = n - 64;
+      for (uint32_t k = 0; i < n && k < 24; ++i, ++k) {
+        snprintf(row, sizeof row, "[sens-log] %u %.110s", i, native_sensor_lines + (i % 64) * 112);
+        at = put(out, at, cap, row, sizeof row);
+      }
+      shown = i;
+    }
   }
   // The IPA (modem/ipa/AmethystIpa.cpp, /chosen amethyst-ipa): see native_ipa_stats there. st=0 err=0: still waiting for the modem.
   if (&native_ipa_stats && native_ipa_stats[2]) {

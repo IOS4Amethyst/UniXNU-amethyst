@@ -87,3 +87,10 @@ int asteroids_wifi_join_read(uint8_t **data, size_t *size)
     if (native_gpu_addon_stage < 1) return EAGAIN;
     return read_path("/private/var/ngpu/wifi-test/join.txt", data, size);
 }
+/* The sensor settings (sensors/AmethystSensors.cpp), one file in the add-on. */
+int amethyst_sensor_pack_read(uint8_t **data, size_t *size);
+int amethyst_sensor_pack_read(uint8_t **data, size_t *size)
+{
+    if (native_gpu_addon_stage < 1) return EAGAIN;
+    return read_path("/private/var/ngpu/sensors/pack.bin", data, size);
+}

@@ -2,7 +2,7 @@
 // amethyst (SM7635): the modem processor, up to a running IPC router with its EFS, file and locator services, on its own thread. The
 // sequence and the services follow marble's MarbleModem.cpp (UniXNU SM7475 port, BSD-2-Clause) and Linux qcom_q6v5_pas.c for the facts; the
 // decisions are in ModemCore.c, tested on the host. Shared hardware (IPCC, AOSS, RPMh, SMEM allocation, secure calls) goes through
-// ModemShared.h. Nothing here has run on the phone.
+// ModemShared.h. Runs on the phone since 2026-12-30; see README.md.
 //
 // Off by default. Device tree /chosen, all u32:
 //   amethyst-modem = N            run the steps 1..N of ModemCore.h (enum ModemStage) and stop; absent or 0: this file does nothing

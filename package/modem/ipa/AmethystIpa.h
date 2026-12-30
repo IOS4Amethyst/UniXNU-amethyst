@@ -2,7 +2,7 @@
 /* What the IPA driver offers to the telephony bridge ("cell"). From the modem driver it needs only modem/AmethystModem.h and ModemShared.h.
  *
  * Off unless /chosen amethyst-ipa (u32) = N asks for steps 1..N, and nothing at all happens before amethyst_modem_state() is 1.
- * Step 1 reads and logs only. It has no storage access; firmware comes from the add-on.
+ * Step 1 reads and logs only. It has no storage access; firmware comes from the phone's own partition.
  *
  * Packets are bare IPv4/IPv6, at most 1500 bytes; mux 1..4 is the data session the bridge bound with WDS "bind mux data port" on
  * endpoint type 4 (embedded), interface 1. */

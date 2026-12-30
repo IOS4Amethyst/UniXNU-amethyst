@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // amethyst (SM7635): kernel side of the IPA v5.2 driver. Decisions and register sequences are in IpaCore.c (host-tested); this file maps
-// the windows, loads the GSI firmware and carries QMI messages to and from the modem driver. Nothing here has run on the phone.
+// the windows, loads the GSI firmware and carries QMI messages to and from the modem driver. Runs on the phone since 2026-12-30; see ../README.md.
 //
 // Off without /chosen amethyst-ipa (u32) = N, 1..9 (AmethystIpa.h). The thread then only watches amethyst_modem_state() and does nothing
 // else until it is 1. N = 1 reads and logs, nothing more. Clock votes and secure calls go through ModemShared.h; there is no storage call.

@@ -336,7 +336,7 @@ void cell_data_message(struct cell_data_test *t, uint32_t now, uint32_t slot, ui
     case DsServing:
         v = ok ? field(body, n, 1, 5, 0) : 0;
         t->registered = v ? v[0] : -1;
-        if (v && v[0] == 1 && v[2] == 1) {go(t, now, t->prepared ? DsStart : DsPort); return;}   /* registered at home, packet service attached */
+        if (v && v[0] == 1 && v[2] == 1) {go(t, now, t->prepared ? DsStart : DsPort); return;}   /* registered (roaming is not checked), packet service attached */
         t->due = now + 3000;
         return;
     case DsStart:

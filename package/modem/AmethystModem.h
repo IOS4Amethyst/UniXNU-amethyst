@@ -5,8 +5,8 @@
  * modem starts, and learns the present state through its callbacks. Callbacks run on the modem's thread with its link lock held: be short,
  * do not sleep, do not take a lock that is held around a call into this header. amethyst_modem_send and _publish may be used in them.
  *
- * The radio stays in low-power mode: a DMS Set Operating Mode (0x2e) for any other mode is refused with -1. There is no call here to
- * storage or to the EFS copy. */
+ * No client can turn the radio on (only /chosen amethyst-modem-radio does): a DMS Set Operating Mode (0x2e) for anything but low power is
+ * refused with -1. There is no call here to storage or to the EFS copy. How it all fits together: README.md. */
 #ifndef AMETHYST_MODEM_H
 #define AMETHYST_MODEM_H
 #include <stdint.h>

@@ -183,6 +183,7 @@ extern "C" void amethyst_modem_start(void) __attribute__((weak_import));   // mo
 extern "C" void amethyst_cell_start(void) __attribute__((weak_import));   // modem/cell/AmethystCell.cpp: nothing without /chosen amethyst-cell
 extern "C" void asteroids_wifi_probe(void) __attribute__((weak_import));   // wifi/AsteroidsWifi.cpp: ath11k on the WPSS (wifi=5)
 extern "C" void amethyst_bluetooth_probe(void) __attribute__((weak_import));   // bluetooth/AmethystBluetooth.cpp: staged (bt=1..5)
+extern "C" void amethyst_data_start(void) __attribute__((weak_import));   // modem/cell/AmethystData.cpp: nothing without /chosen amethyst-data
 extern "C" void amethyst_ipa_start(void) __attribute__((weak_import));   // modem/ipa/AmethystIpa.cpp: nothing without /chosen amethyst-ipa
 // iOS 27 D94: no ArmCpu SIGP mask export.
 static uint32_t (*const amethyst_sigp_disabled_mask)(void)=nullptr;
@@ -273,6 +274,7 @@ extern "C" void amethyst_touch_snapshot(void) {
     if(amethyst_modem_start)amethyst_modem_start();
     if(amethyst_cell_start)amethyst_cell_start();   // once; waits for the modem on its own thread
     if(amethyst_ipa_start)amethyst_ipa_start();   // once; waits for the modem on its own thread
+    if(amethyst_data_start)amethyst_data_start();   // once; waits for the modem, the radio and the IPA on its own thread
     if(amethyst_panel_probe)amethyst_panel_probe();   // once; returns at once without amethyst-panel or after its first run
     // AppleKeyStore stand-in (V47): only with sheng-aks=1 here (KeyStoreProbe defaults it on otherwise).
     {unsigned aks=0;if(native_keystore_probe && PE_parse_boot_argn("sheng-aks",&aks,sizeof aks) && aks==1)native_keystore_probe();}

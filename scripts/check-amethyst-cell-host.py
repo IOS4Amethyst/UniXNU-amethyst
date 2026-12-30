@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,31 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit(f'not caught: {old} -> {new}')
     print(f'PASS {len(mutants)} mutants caught')
 
+    # the mobile data test: the same way, its mutants in parallel
+    def data(item):
+        index, (old, new) = item
+        source = (CELL / 'CellData.c').read_text()
+        if old:
+            assert source.count(old) == 1, old
+            source = source.replace(old, new)
+        core, out = tmp / f'data{index}.c', tmp / f'data{index}'
+        core.write_text(source)
+        subprocess.run(['clang', '-std=gnu11', *SAN, '-I', CELL, core, CELL / 'tests/data_host.c', '-o', out], check=True)
+        return subprocess.run([out], timeout=60, capture_output=True, text=True)
+
+    result = data((0, ('', '')))
+    print(result.stdout + result.stderr, end='')
+    result.check_returncode()
+    mutants = [('now - t->step_at >= 3000', '1'), ('&& !t->activated', ''), ('t->pin == 1 || t->pin == 4', 't->pin == 4'), ('n16(p + 2) == n', '1'),
+               ('!memcmp(p + 12, t->dns, 4)', '1'), ('mux != DATA_MUX', 'mux > 9'), ('v[0] == 1 && v[2] == 1', 'v[0]'), ('++t->apn < Apns', '0'),
+               ('t->step == DsStart || t->step == DsActivate || ', ''), ('t->handle && t->link && t->step != DsStop', '0'), ('v[3 - i]', 'v[i]'),
+               ('if (n - at < length + 7u) return;', ''), ('n - at < 3 || u16(p + at + 1) > n - at - 3', '0'), ('2, 0, 0, 0, 18, 0, 0, 0}', '18, 0, 0, 0, 2, 0, 0, 0}')]
+    with ThreadPoolExecutor(6) as pool:
+        for (old, new), r in zip(mutants, pool.map(data, enumerate(mutants, 1))):
+            if r.returncode == 0:
+                raise SystemExit(f'not caught: {old} -> {new}')
+    print(f'PASS {len(mutants)} data mutants caught')
+
     subprocess.run(['clang', '-c', '-std=gnu11', *SAN, '-I', CELL, CELL / 'CellQuery.c', '-o', tmp / 'q.o'], check=True)
     subprocess.run(['clang++', '-std=c++17', *SAN, '-I', CELL / 'tests/stub', '-I', CELL, '-I', args.modem, CELL / 'AmethystCell.cpp',
                     CELL / 'tests/cell_flow.cpp', tmp / 'q.o', '-o', tmp / 'flow'], check=True)
@@ -58,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
 if args.tree:
     objects = args.tree / 'build/xnu/ios-obj'
     hits = {n: next(objects.glob(f'**/{d}/RELEASE*/{n}'), None) for d, n in (('iokit', 'IOPlatformExpert.cpo.json'), ('osfmk', 'startup.o.json'))}
-    for (name, recipe), src in zip(hits.items(), ('AmethystCell.cpp', 'CellQuery.c')):
+    for (name, recipe), src in ((h, s) for h, pair in zip(hits.items(), (('AmethystCell.cpp', 'AmethystData.cpp'), ('CellQuery.c', 'CellData.c'))) for s in pair):
         r = json.loads(recipe.read_text().strip().rstrip(','))
         cmd, skip = [], False
         for i, a in enumerate(r['arguments']):
@@ -70,7 +96,7 @@ if args.tree:
                 cmd.append(str(CELL / src) if a == r['file'] else a)
         cmd += ['-fsyntax-only', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
                 '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion', '-Wno-unused-command-line-argument',
-                *(a for a in r['arguments'] if a.startswith('-Wno-')), '-I', str(CELL), '-I', str(args.modem)]
+                *(a for a in r['arguments'] if a.startswith('-Wno-')), '-I', str(CELL), '-I', str(args.modem), '-I', str(args.modem / 'ipa')]
         if subprocess.run(cmd, cwd=r['directory']).returncode:
             raise SystemExit(f'syntax: {src}')
         print('PASS syntax', src)

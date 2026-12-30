@@ -172,6 +172,7 @@ extern volatile uint32_t native_wlan_lines_n __attribute__((weak_import));
 extern volatile int32_t amethyst_wpss_remote_stats[12] __attribute__((weak_import));
 extern volatile int32_t native_cell_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_modem_stats[24] __attribute__((weak_import));
+extern volatile int32_t native_data_stats[18] __attribute__((weak_import));
 extern char native_modem_text[100] __attribute__((weak_import));
 extern uint32_t native_ufs_protected_state(void) __attribute__((weak_import));
 extern volatile int32_t native_ipa_stats[26] __attribute__((weak_import));
@@ -1727,6 +1728,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     char row[224];
     snprintf(row, sizeof row, "[cell] st=%d err=%d n=%d q=%d/%d late=%d bad=%d mode=%d slots=%d sim=%x/%x reg=%d rat=%d lte=%d nr=%d", c[0], c[1], c[3],
              c[4], c[5], c[6], c[15], c[7], c[8], c[9], c[10], c[11], c[12], c[13], c[14]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // The mobile data test (modem/cell/AmethystData.cpp, /chosen amethyst-data): see native_data_stats there. No addresses, no identities.
+  if (&native_data_stats && native_data_stats[0]) {
+    volatile int32_t *d = native_data_stats;
+    char row[224];
+    snprintf(row, sizeof row, "[data] st=%d step=%d err=%d end=%d why=%d/%d apn=%d app=%d act=%d reg=%d mtu=%d dns=%d/%d ping=%d/%d other=%d ms=%d", d[1], d[2],
+             d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[13], d[12], d[15], d[14], d[16], d[17]);
     at = put(out, at, cap, row, sizeof row);
   }
   // The IPA (modem/ipa/AmethystIpa.cpp, /chosen amethyst-ipa): see native_ipa_stats there. st=0 err=0: still waiting for the modem.

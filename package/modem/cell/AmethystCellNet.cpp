@@ -62,10 +62,11 @@ void queue(unsigned way, mbuf_t m) {
 }
 // header is the Ethernet header, or null when it is the first 14 bytes of data
 mbuf_t frame(const uint8_t *header, const uint8_t *data, size_t bytes) {
-    enum : size_t {Align = 2};   // puts the IP header on a 4-byte boundary
+    enum : size_t {Align = 2, Cluster = 2048};   // Align puts the IP header on a 4-byte boundary
     const size_t total = bytes + (header ? 14 : 0);
-    mbuf_t m = nullptr;
-    if (mbuf_allocpacket(MBUF_DONTWAIT, total + Align, nullptr, &m)) {count(16); return nullptr;}
+    if (total + Align > Cluster) return nullptr;
+    mbuf_t m = nullptr;   // always one cluster: asked for a few hundred bytes, the kernel may give two small buffers (every DHCP answer was lost so)
+    if (mbuf_allocpacket(MBUF_DONTWAIT, Cluster, nullptr, &m)) {count(16); return nullptr;}
     if (mbuf_next(m) || mbuf_maxlen(m) < mbuf_leadingspace(m) + Align + total) {mbuf_freem(m); count(16); return nullptr;}
     uint8_t *at = static_cast<uint8_t *>(mbuf_datastart(m)) + mbuf_leadingspace(m) + Align;
     if (mbuf_setdata(m, at, total)) {mbuf_freem(m); count(16); return nullptr;}

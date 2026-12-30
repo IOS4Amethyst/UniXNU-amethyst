@@ -175,7 +175,7 @@ extern volatile int32_t native_modem_stats[24] __attribute__((weak_import));
 extern volatile int32_t native_data_stats[18] __attribute__((weak_import));
 extern char native_modem_text[100] __attribute__((weak_import));
 extern uint32_t native_ufs_protected_state(void) __attribute__((weak_import));
-extern volatile int32_t native_ipa_stats[26] __attribute__((weak_import));
+extern volatile int32_t native_ipa_stats[44] __attribute__((weak_import));
 extern volatile uint32_t native_dpu_stats[20] __attribute__((weak_import));
 extern volatile uint32_t native_touch_jitter[3] __attribute__((weak_import));
 extern volatile uint32_t native_touch_hold[14] __attribute__((weak_import));
@@ -1748,6 +1748,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, "[ipa] hw=%x/%x gsi=%x/%x smp2p=%x qmi=%x rules=%d rx=%d/%d tx=%d lost=%d", p[15], p[16], p[17], p[18], p[19], p[20], p[21],
              p[22], p[23], p[24], p[25]);
     at = put(out, at, cap, row, sizeof row);
+    if (p[23]) {
+      size_t used = (size_t)snprintf(row, sizeof row, "[ipa bad]");
+      for (int i = 0; i < 6 && i < p[23]; i++)
+        used += (size_t)snprintf(row + used, sizeof row - used, " %x/%x/%x", p[26 + 3 * i], p[27 + 3 * i], p[28 + 3 * i]);
+      at = put(out, at, cap, row, sizeof row);
+    }
   }
   // asteroids: the WiFi processor (WpssProbe.cpp, wifi=1 survey, 2 start): stage and error, doorbells, the WPSS's slave-kernel bits, SMEM
   // items, image KiB, ms to ready, GLINK messages in/out, IPCRTR state, last SCM x0, QRTR packets in, the WPSS's node, services, the WLFW

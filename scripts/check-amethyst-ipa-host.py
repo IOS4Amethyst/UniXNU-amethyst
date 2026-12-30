@@ -16,7 +16,8 @@ SOURCES = ['tests/ipa_host.c', 'IpaCore.c', 'AmethystIpaSmmu.c', 'AmethystIpaFir
            'upstream/ArmSmmu4KProgram.c']
 FORBIDDEN = r'(?i)modemst|\bfsg\b|\bfsc\b|persist|rmtfs|vnode|vn_rdwr|VNOP_|IOStorage|IOMedia|native_ufs|native_ram_block|fastboot'
 # file, text, replacement
-MUTANTS = [('IpaCore.c', 'int s = a->stage + 1;', 'int s = AipaSmmu;')] + [
+MUTANTS = [('IpaCore.c', 'int s = a->stage + 1;', 'int s = AipaSmmu;'), ('IpaCore.c', 'i < sizeof b && i < n;', 'i < sizeof b;'),
+           ('IpaCore.c', 'if (a->rx_bad < AipaBadFrames)', 'if (1)'), ('IpaCore.c', 'n < 4 ? AipaBadTail : AipaBadHeader', 'AipaBadHeader')] + [
     ('AmethystIpaV52.h', f'#define {name} {old}', f'#define {name} {new}') for name, old, new in [
         ('AIPA_COMP_CFG', '0x2cu', '0x48u'), ('AIPA_ROUTE', '0x38u', '0x54u'), ('AIPA_SHARED_MEM', '0x40u', '0x5cu'),
         ('AIPA_QSB_WRITES', '0x54u', '0x70u'), ('AIPA_QSB_READS', '0x58u', '0x74u'), ('AIPA_QSB_LIMIT', '13u', '12u'),

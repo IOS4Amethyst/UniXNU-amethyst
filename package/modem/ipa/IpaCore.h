@@ -28,6 +28,7 @@ struct aipa_ops {
 };
 /* Errors besides AipaSmmu*: */
 enum { AipaTimeout = -60, AipaHardware = -5, AipaRefused = -16, AipaArgument = -22, AipaUnsupported = -45, AipaNotReady = -19 };
+enum { AipaBadFrames = 6, AipaBadHeader = 1, AipaBadPacket = 2, AipaBadTail = 3 };
 struct aipa {
     struct aipa_ops ops;
     uint8_t *arena;             /* AIPA_DMA_BYTES, physically contiguous; kept for good once stream 0x4a0 is routed */
@@ -53,6 +54,9 @@ struct aipa {
     int open;
     uint64_t tx_head, tx_tail, rx_head, rx_tail;
     uint32_t tx_since, checked_ms, rx_packets, rx_bad;
+    /* The first frames thrown away: [0] the QMAP header, [1] bytes left in the buffer << 16 | the next two bytes, [2] the two after
+     * those << 16 | an IPv4 packet's protocol << 8 | why (AipaBad*). Headers and lengths only: no address, no contents. */
+    uint32_t bad_frame[AipaBadFrames][3];
     AmethystIpaReceive receive;
     void *receive_context;
 };

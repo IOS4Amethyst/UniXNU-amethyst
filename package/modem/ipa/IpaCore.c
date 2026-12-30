@@ -363,6 +363,18 @@ static unsigned family(const uint8_t *ip, uint32_t n)
     if (n >= 40 && n <= AIPA_MTU && ip[0] >> 4 == 6 && (uint32_t)(ip[4] << 8 | ip[5]) + 40 == n) return 6;
     return 0;
 }
+static void discard(struct aipa *a, const uint8_t *p, uint32_t n, uint32_t why)
+{
+    if (a->rx_bad < AipaBadFrames) {
+        uint8_t b[14] = {0};
+        for (uint32_t i = 0; i < sizeof b && i < n; ++i) b[i] = p[i];
+        uint32_t *f = a->bad_frame[a->rx_bad];
+        f[0] = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+        f[1] = n << 16 | (uint32_t)b[4] << 8 | b[5];
+        f[2] = (uint32_t)b[6] << 24 | (uint32_t)b[7] << 16 | (b[4] >> 4 == 4 ? (uint32_t)b[13] << 8 : 0) | why;
+    }
+    ++a->rx_bad;
+}
 static void deliver(struct aipa *a, const uint8_t *p, uint32_t n)
 {
     while (n >= 4) {
@@ -372,11 +384,11 @@ static void deliver(struct aipa *a, const uint8_t *p, uint32_t n)
         if (f && mux >= 1 && mux <= 4) {
             ++a->rx_packets;
             if (a->receive) a->receive(a->receive_context, mux, p + 4, length - pad, f);
-        } else ++a->rx_bad;
+        } else discard(a, p, n, AipaBadPacket);
         p += 4 + length;
         n -= 4 + length;
     }
-    if (n) ++a->rx_bad;
+    if (n) discard(a, p, n, n < 4 ? AipaBadTail : AipaBadHeader);
 }
 static int drain(struct aipa *a, int tx)
 {

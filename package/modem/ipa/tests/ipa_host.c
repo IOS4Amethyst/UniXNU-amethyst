@@ -292,6 +292,19 @@ static void good_path(void)
     memcpy(next, cut, 4); memcpy(next + 4, ip, 28);
     rx(24);
     CHECK(aipa_poll(&core, AipaWan) == 0 && packets == 1400 && core.rx_bad == 1);
+    CHECK(core.bad_frame[0][0] == 0x0001001c && core.bad_frame[0][1] == (24u << 16 | (uint32_t)ip[0] << 8 | ip[1]));
+    CHECK(core.bad_frame[0][2] == (28u << 16 | (uint32_t)ip[9] << 8 | AipaBadHeader) && !core.bad_frame[1][0]);
+    static const uint8_t command[12] = { 0x80, 1, 0, 8, 0x0b, 0x01, 0, 0, 1, 2, 3, 4 }; /* a QMAP command: noted, not delivered; its body is not kept */
+    next = arena + 0x20000 + 65536 * (done[9] % 16);
+    memcpy(next, command, sizeof command);
+    rx(sizeof command);
+    CHECK(aipa_poll(&core, AipaWan) == 0 && packets == 1400 && core.rx_bad == 2);
+    CHECK(core.bad_frame[1][0] == 0x80010008 && core.bad_frame[1][1] == (12u << 16 | 0x0b01) && core.bad_frame[1][2] == AipaBadHeader);
+    next = arena + 0x20000 + 65536 * (done[9] % 16);
+    memcpy(next, (const uint8_t[]){ 0, 9, 0, 28 }, 4); memcpy(next + 4, ip, 28); next[32] = 7; /* an unknown mux, then a stray byte */
+    rx(33);
+    CHECK(aipa_poll(&core, AipaWan) == 0 && packets == 1400 && core.rx_bad == 4);
+    CHECK((core.bad_frame[2][2] & 255) == AipaBadPacket && core.bad_frame[3][0] == 0x07000000 && core.bad_frame[3][1] == 1u << 16 && core.bad_frame[3][2] == AipaBadTail);
     /* damaged receive data never reads past its length and never reaches the receiver as a packet with a wrong size */
     srand(1);
     core.receive = NULL;

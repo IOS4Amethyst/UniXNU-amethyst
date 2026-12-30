@@ -57,8 +57,38 @@ Every nil reason now logs once (capped), the probe logs its errno, the gate-off
 absinthe: the POST is attempted even when the probe said not-ready (connect
 1000 ms / total 12000 ms), its own connection error still arms the nac
 backoff.
+
+kaud177 (boot DBB763C3): the patched Absinthe path works end to end.
+Preferences logged "Absinthe via sapd (in_len=692 hdrs=2)", sapd logged the
+NAC engine ready (no_smc=0, uuid from state.json) and "NAC handshake #1 OK in
+2105 ms", and the signin_v2_login POST went out with headers and came back
+HTTP 409 (task E2271C21 summary response_status=409) -> the
+ICLOUD_UNSUPPORTED_DEVICE alert. The 409 reason is not in the unified log at
+all: the AATokenExchWire/AATokenExchResp/AAHttp401 diag lines only went to
+akd_gsa_diag.log (sandbox-denied for appleaccountd, not in the host pull), and
+rw_aa_sanitize_diag_text masks any >=20-char token (so a reason such as
+ICLOUD_UNSUPPORTED_DEVICE -> '*'). fuxi's HTTP 200 came from aligning the
+X-Mme-Device-Id / GSA identity with the same state.json the NAC SMBIOS was
+derived from; to tell which of (stale state.json uuid, setup login not on the
+aligned path, server-side reason) explains our 409, three diagnostics are
+added (all under the existing auth switch, no new /chosen):
+
+  - rw_aa_raw_diag_append mirrors its already-sanitized line to os_log via
+    rw_log (capped at 96 lines) so AATokenExchWire/AATokenExchResp (ep=http
+    reason= bst= keys= msg=) and AAHttp401/AAHttp200 appear in the unified
+    log / host pull.
+  - AATokenExchResp takes the x-apple-reason-code response header and the
+    body's numeric status/errorCode/reason verbatim (bounded enum/number, no
+    PII) into reason= / bst=.
+  - a "setup-login aligned identity" line compares the injected
+    X-Mme-Device-Id and X-Apple-I-MD-LU with the state.json device_id that
+    unixnu-sapd derived its NAC SMBIOS from (same=0/1) so a mismatch is
+    visible.
+
+The line buffer of rw_aa_raw_diag_append grows 384 -> 512 (and the response
+buffer likewise) to fit the extra fields.
 diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm
-index 51860c7..f702655 100644
+index 51860c7..12fd223 100644
 --- a/compat/AppleAuthStoreCompat.mm
 +++ b/compat/AppleAuthStoreCompat.mm
 @@ -2217,6 +2217,14 @@ rw_aa_should_skip_absinthe_ex(bool anisette_enabled, bool has_completion, bool n
@@ -111,7 +141,84 @@ index 51860c7..f702655 100644
  	int64_t base_ms = 30000LL, max_ms = 120000LL;
  	rw_sapd_backoff_bounds_ms(perr, &base_ms, &max_ms);
  	rw_cb_fail(&g_sapd_port_mu, &g_sapd_port_cb, base_ms, max_ms);
-@@ -10009,27 +10025,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
+@@ -9117,6 +9133,7 @@ static NSString *g_gsa_cached_did = nil;
+ static NSString *g_gsa_cached_lu = nil;
+ static pthread_mutex_t g_gsa_diag_mu = PTHREAD_MUTEX_INITIALIZER;
+ static uint32_t g_gsa_diag_lines = 0;
++static uint32_t g_aa_raw_diag_log_cnt = 0u;
+ 
+ static void
+ rw_gsa_diag_write_line(const char *line, size_t wlen)
+@@ -9211,7 +9228,7 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
+ 	if (__atomic_fetch_add(&g_gsa_diag_lines, 1, __ATOMIC_RELAXED) >= RW_AKD_GSA_DIAG_MAX_LINES) {
+ 		return;
+ 	}
+-	char line[384];
++	char line[512];
+ 	int n = snprintf(line, sizeof(line), "[%s] %s %s\n",
+ 	    g_proc, tag != NULL ? tag : "AADiag", body);
+ 	if (n <= 0) {
+@@ -9219,6 +9236,51 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
+ 	}
+ 	size_t wlen = (size_t)n >= sizeof(line) ? (sizeof(line) - 1u) : (size_t)n;
+ 	rw_gsa_diag_write_line(line, wlen);
++	/*
++	 * amethyst (kaud178): the diag file is sandbox-denied for appleaccountd and
++	 * only readable from a host pull, so the setup-login wire/response lines
++	 * (AATokenExchWire, AATokenExchResp ep=signin_v2_login, AAHttp401/200) were
++	 * invisible in the unified log: kaud177 got HTTP 409 and the reason string
++	 * only in the file. Mirror the same already-sanitized, zero-PII line to
++	 * os_log (rw_log) as well, capped so a busy boot does not flood the log.
++	 */
++	if (__atomic_fetch_add(&g_aa_raw_diag_log_cnt, 1u, __ATOMIC_RELAXED) < 96u) {
++		rw_log("unixnu_auth[%s]: %s %s\n", g_proc, tag != NULL ? tag : "AADiag", body);
++	}
++}
++
++/*
++ * amethyst (kaud178): read unixnu-sapd's provisioned state.json (the same
++ * /private/var/db/unixnu-auth/adi/state.json that sapd derives its NAC SMBIOS
++ * identity from) so the setup-login identity diag can compare the injected
++ * X-Mme-Device-Id with the uuid sapd signed with. Best effort: returns nil when
++ * unreadable (sandbox / absent), the caller logs "none".
++ */
++static NSDictionary *
++rw_read_sapd_state_json(void)
++{
++	static const char *const kPaths[] = {
++		"/private/var/db/unixnu-auth/adi/state.json",
++		"/private/var/db/fuxi-redwood-adi/state.json",
++	};
++	for (size_t i = 0; i < sizeof(kPaths) / sizeof(kPaths[0]); i++) {
++		int fd = open(kPaths[i], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++		if (fd < 0) {
++			continue;
++		}
++		char buf[8192];
++		ssize_t n = read(fd, buf, sizeof(buf));
++		close(fd);
++		if (n <= 0) {
++			continue;
++		}
++		NSData *d = [NSData dataWithBytes:buf length:(NSUInteger)n];
++		id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
++		if ([obj isKindOfClass:[NSDictionary class]]) {
++			return (NSDictionary *)obj;
++		}
++	}
++	return nil;
+ }
+ 
+ static bool
+@@ -9277,6 +9339,7 @@ rw_url_wants_aligned_identity(const char *url)
+ }
+ 
+ static uint32_t g_icloud_align_log_cnt = 0u;
++static uint32_t g_aa_id_align_log_cnt = 0u;
+ 
+ static void
+ rw_apply_gsa_identity_to_mreq(NSMutableURLRequest *mreq, NSDictionary *hdrs, const char *hook_name)
+@@ -10009,27 +10072,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
  
  static pthread_mutex_t g_sapd_nac_cb_mu = PTHREAD_MUTEX_INITIALIZER;
  static rw_backoff_state_t g_sapd_nac_cb = { 0u, 0LL };
@@ -166,7 +273,7 @@ index 51860c7..f702655 100644
  	int64_t base_ms = 3000LL, max_ms = 30000LL;
  	rw_sapd_backoff_bounds_ms(conn_err, &base_ms, &max_ms);
  	rw_cb_fail(&g_sapd_nac_cb_mu, &g_sapd_nac_cb, base_ms, max_ms);
-@@ -10272,8 +10313,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
+@@ -10272,8 +10360,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
   * When loopback nac_signer.conf bridge is explicitly active in Preferences/appleaccountd,
   * allow execution to proceed into hooked -[AAAbsintheSigner signatureForData:completion:].
   */
@@ -208,7 +315,7 @@ index 51860c7..f702655 100644
  
  static void
  hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(NSDictionary *, NSError *))
-@@ -10285,6 +10359,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10285,6 +10406,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		nac_bridge_active = nac_conf.bridge_enabled;
  	}
  	if (rw_aa_should_skip_absinthe_ex(rw_anisette_configured_url() != nil, completion != nil, nac_bridge_active)) {
@@ -248,7 +355,7 @@ index 51860c7..f702655 100644
  		if (__atomic_fetch_add(&g_aa_absinthe_log_cnt, 1, __ATOMIC_RELAXED) < 4) {
  			rw_log("unixnu_auth[%s]: AAURLSessionContext skip local Absinthe (omit X-MMe-Nas-E)\n",
  			    g_proc);
-@@ -10296,6 +10403,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10296,6 +10450,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		return;
  	}
  	if (orig_aa_absinthe_hdrs != NULL) {
@@ -260,3 +367,93 @@ index 51860c7..f702655 100644
  		orig_aa_absinthe_hdrs(self, _cmd, data, flowID, completion);
  	}
  }
+@@ -10585,6 +10744,42 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
+ 					    reqHasAuth, reqHasMd, hasImd, hasRinfo,
+ 					    hasNas, hasNasE, hadDevId, srlLen, reqBodyLen);
+ 					rw_aa_raw_diag_append("AATokenExchWire", wbuf);
++					/*
++					 * amethyst (kaud178): prove which identity this setup-login
++					 * request carried. Compare the injected X-Mme-Device-Id / MD-LU
++					 * against the sapd state.json device_id (the uuid sapd's NAC
++					 * engine derived its own SMBIOS from). A mismatch means the
++					 * server sees an identity inconsistent with the NAC signature
++					 * (fuxi's HTTP 200 needed both to be the same state.json).
++					 */
++					if (__atomic_fetch_add(&g_aa_id_align_log_cnt, 1u, __ATOMIC_RELAXED) < 8u) {
++						char stateUuid[40] = "none";
++						NSDictionary *st = rw_read_sapd_state_json();
++						id suObj = st != nil ? st[@"device_id"] : nil;
++						if ([suObj isKindOfClass:[NSString class]] &&
++						    [(NSString *)suObj UTF8String] != NULL) {
++							rw_aa_sanitize_diag_text([(NSString *)suObj UTF8String],
++							    strlen([(NSString *)suObj UTF8String]),
++							    stateUuid, sizeof(stateUuid));
++						}
++						char didBuf[80] = "none";
++						char luBuf[80] = "none";
++						if (gsaDevId.UTF8String != NULL) {
++							rw_aa_sanitize_diag_text(gsaDevId.UTF8String,
++							    strlen(gsaDevId.UTF8String), didBuf, sizeof(didBuf));
++						}
++						if (gsaLu.UTF8String != NULL) {
++							rw_aa_sanitize_diag_text(gsaLu.UTF8String,
++							    strlen(gsaLu.UTF8String), luBuf, sizeof(luBuf));
++						}
++						rw_log("unixnu_auth[%s]: setup-login aligned identity did=%s md_lu=%s "
++						    "state_uuid=%s same=%d ci_len=%lu\n",
++						    g_proc, didBuf, luBuf, stateUuid,
++						    (st != nil &&
++						     [suObj isKindOfClass:[NSString class]] &&
++						     [(NSString *)suObj isEqualToString:gsaDevId]) ? 1 : 0,
++						    (unsigned long)gsaCi.length);
++					}
+ 				}
+ 				cb(shouldRetry, [m copy]);
+ 				return;
+@@ -10826,16 +11021,43 @@ hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd,
+ 					strlcpy(msgBuf, "binary", sizeof(msgBuf));
+ 				}
+ 			}
++			/*
++			 * amethyst (kaud178): the 409 "ICLOUD_UNSUPPORTED_DEVICE" alert is
++			 * driven by x-apple-reason-code / the numeric status in the body; the
++			 * sanitizer masks any >=20-char token (so ICLOUD_UNSUPPORTED_DEVICE ->
++			 * '*'), which is why kaud177 could not tell the reason from the log.
++			 * Capture the reason code header and numeric status verbatim: both
++			 * are bounded numbers / an enum, never account PII.
++			 */
++			char rcodeBuf[48] = "none";
++			{
++				NSString *rc = [hr valueForHTTPHeaderField:@"x-apple-reason-code"];
++				if (![rc isKindOfClass:[NSString class]]) {
++					rc = [hr valueForHTTPHeaderField:@"X-Apple-Reason-Code"];
++				}
++				if ([rc isKindOfClass:[NSString class]] && rc.UTF8String != NULL) {
++					rw_aa_sanitize_diag_text(rc.UTF8String, strlen(rc.UTF8String),
++					    rcodeBuf, sizeof(rcodeBuf));
++				}
++			}
++			long bodySt = -9999L;
++			if ([rdObj isKindOfClass:[NSDictionary class]]) {
++				NSDictionary *rd2 = (NSDictionary *)rdObj;
++				id stv = rd2[@"status"] ?: rd2[@"errorCode"] ?: rd2[@"reason"];
++				if ([stv respondsToSelector:@selector(integerValue)]) {
++					bodySt = (long)[stv integerValue];
++				}
++			}
+ 			long mmSt2 = -9999L;
+ 			unsigned long mmLen = 0UL, ckLen = 0UL;
+ 			uint32_t mmH6 = 0u, ckH6 = 0u;
+ 			rw_aa_extract_mm_token_diag([rdObj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)rdObj : nil,
+ 			    &mmSt2, &mmLen, &mmH6, &ckLen, &ckH6);
+-			char rbuf[352];
++			char rbuf[512];
+ 			snprintf(rbuf, sizeof(rbuf),
+-			    "ep=%s http=%ld bytes=%lu ct=%s keys=%s mm_st=%ld mm_len=%lu mm_h6=%06x ck_len=%lu ck_h6=%06x msg=%s",
++			    "ep=%s http=%ld reason=%s bst=%ld bytes=%lu ct=%s keys=%s mm_st=%ld mm_len=%lu mm_h6=%06x ck_len=%lu ck_h6=%06x msg=%s",
+ 			    rw_aa_login_safe_endpoint(u.UTF8String),
+-			    httpSt, dlen, ctBuf, keysBuf, mmSt2, mmLen, mmH6, ckLen, ckH6, msgBuf);
++			    httpSt, rcodeBuf, bodySt, dlen, ctBuf, keysBuf, mmSt2, mmLen, mmH6, ckLen, ckH6, msgBuf);
+ 			rw_aa_raw_diag_append("AATokenExchResp", rbuf);
+ 		} else if (u != nil && (long)hr.statusCode == 401L &&
+ 		    strstr(u.UTF8String, "icloud.com") != NULL &&

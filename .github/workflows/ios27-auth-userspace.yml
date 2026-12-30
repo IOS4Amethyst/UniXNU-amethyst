@@ -99,6 +99,7 @@ jobs:
           repository: IOS4Amethyst/UniXNU
           ref: ios27-release-config-level
           path: unixnu-core
+          submodules: recursive
           persist-credentials: false
 
       - name: Install image tools and the OS launchd cache

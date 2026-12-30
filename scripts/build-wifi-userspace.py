@@ -28,6 +28,14 @@ import sys
 LABEL = 'org.unixnu.wifi.supplicant'
 
 
+def supplicant_job():
+    """The supplicant's launchd job: the add-on's daemons/ entry and the job merged into the launchd cache."""
+    # -s: warnings and errors go to syslog; no log file grows on Data.
+    return {'Label': LABEL, 'ProgramArguments': [
+        '/usr/libexec/unixnu-wpa_supplicant', '-Dsheng', '-ien0', '-c/private/var/ngpu/etc/wifi/wpa_supplicant.conf', '-q', '-s'],
+        'RunAtLoad': True, 'KeepAlive': True, 'ThrottleInterval': 3, 'UserName': 'root', 'Umask': 0o77, 'ProcessType': 'Interactive'}
+
+
 def cdhash(path, detached=None):
     command = ['codesign', '--display', '--verbose=4'] + (['--detached', str(detached)] if detached else []) + [str(path)]
     detail = subprocess.run(command, check=True, capture_output=True, text=True).stderr
@@ -62,9 +70,7 @@ def main():
 
     (out / 'etc/wifi/wpa_supplicant.conf').write_text('# Networks arrive from the native Wi-Fi control channel.\nap_scan=1\n')
     # -s: warnings and errors go to syslog; no log file grows on Data.
-    job = {'Label': LABEL, 'ProgramArguments': [
-        '/usr/libexec/unixnu-wpa_supplicant', '-Dsheng', '-ien0', '-c/private/var/ngpu/etc/wifi/wpa_supplicant.conf', '-q', '-s'],
-        'RunAtLoad': True, 'KeepAlive': True, 'ThrottleInterval': 3, 'UserName': 'root', 'Umask': 0o77, 'ProcessType': 'Interactive'}
+    job = supplicant_job()
     (out / f'daemons/{LABEL}.plist').write_bytes(plistlib.dumps(job))
 
     report = {'built': True, 'target': 'ios27', 'supplicant_cdhash': supplicant_cdhash, 'hardware_verified': False,

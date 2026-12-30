@@ -25,7 +25,10 @@ Builds with the upstream scripts unchanged (--target arm64e-apple-ios27.0 --page
   scripts/build-anisetted.py   -> bin/unixnu-anisetted (--cache-dir <output>/.cache/apple-auth-deps --sign)
   sapd/scripts/build-sapd.py   -> bin/unixnu-sapd (optional; Unicorn, strict W^X)
 
-    build-amethyst-auth-userspace.py OUTPUT [--os-launchd PATH] [--apple-auth-store DIR] [--no-sapd]
+    build-amethyst-auth-userspace.py OUTPUT [--os-launchd PATH] [--with-wifi-daemon] [--apple-auth-store DIR] [--no-sapd]
+
+--with-wifi-daemon also merges build-wifi-userspace.py's org.unixnu.wifi.supplicant job into the cache: the add-on xpc/ is
+one file and replaces the Wi-Fi userspace cache, so a cache built here alone would drop the supplicant.
 
 OUTPUT gets lib/, bin/, daemons/, xpc/ (with --os-launchd), auth-state/ (the anisetted state dir seed) and
 report.json. No iPhoneOS SDK, no phone: run this on a macOS runner (.github/workflows/ios27-auth-userspace.yml).
@@ -62,6 +65,16 @@ def cdhash(path, detached=None):
     return match[1]
 
 
+def _supplicant_job():
+    """build-wifi-userspace.py's supplicant job dict (the file name has a hyphen: load it by path)."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / 'build-wifi-userspace.py'
+    spec = importlib.util.spec_from_file_location('build_wifi_userspace', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.supplicant_job()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('output', type=Path)
@@ -69,6 +82,9 @@ def main():
     parser.add_argument('--apple-auth-store', type=Path, default=None,
                         help='UniXNU/AppleAuthStore checkout (default: drivers/AppleAuthStore submodule)')
     parser.add_argument('--no-sapd', action='store_true', help='skip unixnu-sapd (Unicorn) as fuxi can')
+    parser.add_argument('--with-wifi-daemon', action='store_true',
+                        help='also merge the Wi-Fi supplicant job (build-wifi-userspace.py) into the launchd cache: the add-on '
+                             'xpc/ replaces the Wi-Fi userspace cache, so one cache has to carry both jobs')
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
@@ -144,6 +160,14 @@ def main():
             if key in jobs:
                 raise SystemExit('the OS launchd cache already owns ' + key)
             jobs[key] = job
+            added.append(key)
+        if args.with_wifi_daemon:
+            # The add-on xpc/ is one file: it replaces the Wi-Fi userspace cache (OS + org.unixnu.wifi.supplicant), so this
+            # merge has to carry that job too or the supplicant disappears (the job is build-wifi-userspace.py's own).
+            wifi = _supplicant_job()
+            key = f'/System/Library/LaunchDaemons/{wifi["Label"]}.plist'
+            assert key not in jobs, 'the OS launchd cache already owns ' + key
+            jobs[key] = wifi
             added.append(key)
         assert added, 'no daemons to merge'
         assert all(merged[k] == v for k, v in original.items() if k != 'LaunchDaemons')

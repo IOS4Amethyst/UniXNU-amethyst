@@ -25,6 +25,15 @@ WORKFLOW = ROOT / '.github/workflows/ios27-auth-userspace.yml'
 DYLIB = 'libunixnu_apple_auth_store.dylib'
 ANISETTED = 'unixnu-anisetted'
 
+def load_script(name):
+    """Load a build script module by file name (the names have hyphens)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_').replace('.', '_'), ROOT / 'scripts' / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 script = SCRIPT.read_text()
 owner = (PATCHES / 'owner-compat-inject.patch').read_text()
 mount = (PATCHES / 'ios-auth-compat-addon-mount.patch').read_text()
@@ -75,5 +84,12 @@ assert 'launchd_cache' in wf
 assert 'org.unixnu.anisetted.plist' in wf
 assert 'submodule update --init --recursive drivers/AppleAuthStore' in wf
 assert 'arm64e-apple-ios27.0' in wf
+# The add-on xpc/ is one file: replacing the Wi-Fi userspace cache has to keep the supplicant job.
+assert '--with-wifi-daemon' in wf and '--with-wifi-daemon' in script
+assert 'def supplicant_job' in (ROOT / 'scripts/build-wifi-userspace.py').read_text()
+wifi_job = load_script('build-wifi-userspace.py').supplicant_job()
+assert wifi_job['Label'] == 'org.unixnu.wifi.supplicant'
+assert wifi_job['ProgramArguments'][0] == '/usr/libexec/unixnu-wpa_supplicant'
+assert load_script('build-amethyst-auth-userspace.py')._supplicant_job() == wifi_job
 
 print('PASS: D94 AppleAuthStore staging agrees with the kernel switches and mount names')

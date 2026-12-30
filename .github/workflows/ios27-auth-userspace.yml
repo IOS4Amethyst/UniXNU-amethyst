@@ -148,7 +148,8 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/d94-auth.log") 2>&1
           extra=()
           if [ -n "$LAUNCHD" ]; then
-            extra+=(--os-launchd "$LAUNCHD")
+            # the add-on's xpc/ replaces the Wi-Fi userspace cache: one cache must carry both jobs
+            extra+=(--os-launchd "$LAUNCHD" --with-wifi-daemon)
           fi
           if [ "$UNIXNU_ENABLE_SAPD" != "1" ]; then
             extra+=(--no-sapd)
@@ -167,6 +168,7 @@ jobs:
               assert 'xpc/launchd.plist.sig' in files
               lc = r['launchd_cache']
               assert '/System/Library/LaunchDaemons/org.unixnu.anisetted.plist' in lc['added_jobs']
+              assert '/System/Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist' in lc['added_jobs']
               print('launchd cache jobs added', lc['added_jobs'])
           PY
 

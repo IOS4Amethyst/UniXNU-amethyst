@@ -36,6 +36,7 @@
 #include "BootResetCore.h"
 extern "C" {
 #include "QcomRpmh.h"
+#include "../modem/ModemLayout.h"
 }
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
@@ -145,13 +146,37 @@ struct Arena {uint8_t *va; uint64_t pa, iova; size_t bytes; struct Block {uint32
 // whalRecvDmaLeakRecovery at the first scan. Translating the WLAN stream instead faulted: its boot-loader bank (70) is not the kernel's
 // to program (an SError at the first context register write). wifi-dma-pa=ADDR moves the window; wifi-dma-pa=0 allocates it in XNU's
 // memory.
-constexpr uint64_t kLowWindow = 0x8ac00000, kLowWindowBytes = 230ull << 20;
+// A modem needs its carveout: /chosen amethyst-wifi-window = 1 (u32, device tree) selects the window at 0x84800000 below it instead
+// (ModemLayout.h; not yet tried on the phone), checked with a pattern first. Absent or 0: as before.
+constexpr uint64_t kLowWindow = WIFI_WINDOW_DEFAULT, kLowWindowBytes = WIFI_WINDOW_DEFAULT_BYTES;
+uint64_t windowBytes() {
+    uint32_t mib = 48;
+    PE_parse_boot_argn("wifi-dma", &mib, sizeof mib);
+    return (uint64_t)(mib < 8 || mib > 256 ? 48 : mib) << 20;
+}
+uint64_t windowBase() {
+    uint64_t low = kLowWindow;
+    if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+        uint32_t select = 0;
+        OSData *data = OSDynamicCast(OSData, chosen->getProperty("amethyst-wifi-window"));
+        if (data && data->getLength() == 4) memcpy(&select, data->getBytesNoCopy(), 4);
+        if (select == 1) low = WIFI_WINDOW_CLEAR;
+        chosen->release();
+    }
+    PE_parse_boot_argn("wifi-dma-pa", &low, sizeof low);
+    return low;
+}
+bool patternHolds(volatile uint8_t *va, size_t bytes) {
+    for (size_t at = 0; at < bytes; at += 4096) *reinterpret_cast<volatile uint64_t *>(va + at) = 0x5aa5f00d00000000ull | at;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (size_t at = 0; at < bytes; at += 4096) if (*reinterpret_cast<volatile uint64_t *>(va + at) != (0x5aa5f00d00000000ull | at)) return false;
+    return true;
+}
 bool arenaInit(size_t bytes) {
     gArena.blocks = static_cast<Arena::Block *>(IOMallocData(kArenaBlocks * sizeof(Arena::Block)));
     if (!gArena.blocks) return false;
-    uint64_t low = kLowWindow;
-    PE_parse_boot_argn("wifi-dma-pa", &low, sizeof low);
-    if (low && (low & 0x1fffff || (low == kLowWindow && bytes > kLowWindowBytes) || low + bytes > 0x100000000ull)) return false;
+    const uint64_t low = windowBase();
+    if (low && (low & 0x1fffff || (low == kLowWindow && bytes > kLowWindowBytes) || (low == WIFI_WINDOW_CLEAR && bytes > WIFI_WINDOW_CLEAR_BYTES) || low + bytes > 0x100000000ull)) return false;
     if (low) {
         gArena.pa = low;
     } else {
@@ -169,6 +194,7 @@ bool arenaInit(size_t bytes) {
     if (device) device->release();
     if (!gArena.map) return false;
     gArena.va = reinterpret_cast<uint8_t *>(gArena.map->getVirtualAddress());
+    if (low == WIFI_WINDOW_CLEAR && !patternHolds(gArena.va, bytes)) {logf(3, "wifi: the memory at %llx does not hold data", low); return false;}
     gArena.bytes = bytes;
     gArena.blocks[0] = {0, (uint32_t)bytes, false};
     gArena.count = 1;
@@ -963,9 +989,7 @@ void wifiThread(void *, wait_result_t) {
     const int attached = asteroids_wpss_qrtr_attach(linkRx, linkState, nullptr);
     if (attached) {fail(StWpss, attached); return;}
     stage(StWpss);
-    uint32_t dmaMiB = 48;
-    PE_parse_boot_argn("wifi-dma", &dmaMiB, sizeof dmaMiB);
-    if (dmaMiB < 8 || dmaMiB > 256) dmaMiB = 48;
+    const uint32_t dmaMiB = (uint32_t)(windowBytes() >> 20);
     if (!arenaInit((size_t)dmaMiB << 20)) {fail(StDma, -12); return;}
     logf(6, "wifi: DMA window %llx + %u MiB, write-combined (%s)", gArena.pa, dmaMiB, gArena.memory ? "XNU memory" : "below 4 GiB");
     logMapping("DMA window start", gArena.va);
@@ -1250,3 +1274,6 @@ extern "C" void asteroids_wifi_probe(void) {
     if (kernel_thread_start(wifiThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else fail(StThread, -7);
 }
+
+// The DMA window as this boot selects it, for the modem's conflict check (whether or not Wi-Fi has started). pa 0: XNU's own memory.
+extern "C" void amethyst_wifi_window(uint64_t *pa, uint64_t *bytes) {*pa = windowBase(); *bytes = windowBytes();}

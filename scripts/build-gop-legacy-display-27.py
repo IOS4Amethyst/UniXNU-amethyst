@@ -559,6 +559,14 @@ touch_objects.append(OUT / 'ShengBattery.late.o')
 for stem in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomSmem', 'QcomSmp2p', 'ActivityRecorder', 'ShengQrtr', 'ShengBattmgr'):
     compile_c(WIFI_KIT / (stem + '.c'), OUT / (stem + '.o'), wifi_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
+# The modem (package/modem; nothing runs without /chosen amethyst-modem). ModemCore.c is compiled below, for the video hardware too.
+MODEM_KIT = ROOT / 'kits' / KIT / 'modem'
+modem_flags = ('-I', str(MODEM_KIT)) + wifi_flags
+compile_cpp(MODEM_KIT / 'AmethystModem.cpp', OUT / 'AmethystModem.o', modem_flags + touch_cpp_kept)
+touch_objects.append(OUT / 'AmethystModem.o')
+for stem in ('FatVolume', 'ModemEfs', 'ModemFiles', 'ModemQrtr', 'ModemRmtfs', 'ModemTftp'):
+    compile_c(MODEM_KIT / (stem + '.c'), OUT / (stem + '.o'), modem_flags + touch_c_kept)
+    touch_objects.append(OUT / (stem + '.o'))
 compile_c(WIFI_KIT / 'AsteroidsWifiFiles.c', OUT / 'AsteroidsWifiFiles.bsd.o', wifi_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))
 touch_objects.append(OUT / 'AsteroidsWifiFiles.bsd.o')
 wifi_env = dict(os.environ, NW_KERNEL_TRIPLE=TRIPLE, NW_LLVM_BIN=str(llvm_wifi),
@@ -750,12 +758,9 @@ if os.environ.get('AMETHYST_VIDEO') != '1':   # the choice of a free SMMU bank, 
     compile_c(ROOT / 'kits' / KIT / 'video/AmethystVideoSmmu.c', USB_OUT / 'AmethystVideoSmmu.o', touch_c_kept)
     touch_objects.append(USB_OUT / 'AmethystVideoSmmu.o')
 print(f'USB: {len(usb_bindings)} original AppleUSBXDCI bindings, {usb_vt} matches the original diversities')
-# ModemShared.h's rail votes (package/modem/ModemCore.c), which AmethystWpssRemote.cpp keeps for the video hardware too. The modem driver
-# itself is not in this build.
+# ModemShared.h's rail votes (package/modem/ModemCore.c), which AmethystWpssRemote.cpp keeps for the video hardware too.
 compile_c(ROOT / 'kits' / KIT / 'modem/ModemCore.c', OUT / 'ModemCore.o', ('-I', str(ROOT / 'kits' / KIT / 'modem')) + wifi_flags + touch_c_kept)
 touch_objects.append(OUT / 'ModemCore.o')
-compile_c(ROOT / 'kits' / KIT / 'modem/ModemOff.c', OUT / 'ModemOff.o', touch_c_kept)
-touch_objects.append(OUT / 'ModemOff.o')
 # Bluetooth (bt=N; package/bluetooth/AmethystBluetooth.cpp): drivers/QcaBluetooth, with Linux's btqca.c fetched at its locked commit and checked by
 # hash (QBT_LINUX_TREE names a local tree). BSD flags: the UART.SK front end uses kernel control and sysctls. BluetoothFirmware.c is built by
 # the core's build-sheng-source-storage.py.

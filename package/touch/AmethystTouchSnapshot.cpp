@@ -179,6 +179,7 @@ extern "C" void amethyst_audio_probe(void) __attribute__((weak_import));   // au
 extern "C" void amethyst_video_start(void) __attribute__((weak_import));   // video/AmethystVideo.cpp: the VPU, in steps (/chosen amethyst-video or avid=N)
 extern "C" void amethyst_wpss_remote_start(void) __attribute__((weak_import));   // wifi/AmethystWpssRemote.cpp: the WPSS thread (wifi>=2)
 extern "C" void amethyst_usb_probe(void) __attribute__((weak_import));   // usb/AmethystUsb.cpp: the log over USB (amethyst-usb, usb=N)
+extern "C" void amethyst_modem_start(void) __attribute__((weak_import));   // modem/AmethystModem.cpp: nothing without /chosen amethyst-modem
 extern "C" void asteroids_wifi_probe(void) __attribute__((weak_import));   // wifi/AsteroidsWifi.cpp: ath11k on the WPSS (wifi=5)
 extern "C" void amethyst_bluetooth_probe(void) __attribute__((weak_import));   // bluetooth/AmethystBluetooth.cpp: staged (bt=1..5)
 // iOS 27 D94: no ArmCpu SIGP mask export.
@@ -267,6 +268,7 @@ extern "C" void amethyst_touch_snapshot(void) {
     if(amethyst_video_start)amethyst_video_start();   // once; nothing without its switch
     if(amethyst_usb_probe)amethyst_usb_probe();   // once; nothing without amethyst-usb or usb=N
     if(amethyst_bluetooth_probe)amethyst_bluetooth_probe();   // once; nothing without bt=N
+    if(amethyst_modem_start)amethyst_modem_start();
     if(amethyst_panel_probe)amethyst_panel_probe();   // once; returns at once without amethyst-panel or after its first run
     // AppleKeyStore stand-in (V47): only with sheng-aks=1 here (KeyStoreProbe defaults it on otherwise).
     {unsigned aks=0;if(native_keystore_probe && PE_parse_boot_argn("sheng-aks",&aks,sizeof aks) && aks==1)native_keystore_probe();}

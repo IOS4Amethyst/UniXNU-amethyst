@@ -170,6 +170,9 @@ extern char native_wlan_bss[224] __attribute__((weak_import));
 extern char *native_wlan_lines __attribute__((weak_import));
 extern volatile uint32_t native_wlan_lines_n __attribute__((weak_import));
 extern volatile int32_t amethyst_wpss_remote_stats[12] __attribute__((weak_import));
+extern volatile int32_t native_modem_stats[24] __attribute__((weak_import));
+extern char native_modem_text[100] __attribute__((weak_import));
+extern uint32_t native_ufs_protected_state(void) __attribute__((weak_import));
 extern volatile uint32_t native_dpu_stats[20] __attribute__((weak_import));
 extern volatile uint32_t native_touch_jitter[3] __attribute__((weak_import));
 extern volatile uint32_t native_touch_hold[14] __attribute__((weak_import));
@@ -1702,6 +1705,18 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              amethyst_wpss_remote_stats[0], amethyst_wpss_remote_stats[1], amethyst_wpss_remote_stats[2], amethyst_wpss_remote_stats[3],
              amethyst_wpss_remote_stats[4], amethyst_wpss_remote_stats[5], amethyst_wpss_remote_stats[6], amethyst_wpss_remote_stats[7],
              amethyst_wpss_remote_stats[8], amethyst_wpss_remote_stats[9], amethyst_wpss_remote_stats[10], amethyst_wpss_remote_stats[11]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // The modem (modem/AmethystModem.cpp, /chosen amethyst-modem): see native_modem_stats there. guard: the storage driver's write guard for
+  // modemst1/2, fsg, fsc, persist (ranges known | refused writes << 8; -1 not in this build).
+  if (&native_modem_stats && native_modem_stats[2]) {
+    volatile int32_t *m = native_modem_stats;
+    char row[256];
+    snprintf(row, sizeof row, "[modem] st=%d err=%d lim=%d slave=%x irq=%d ev=%x rdy=%dms fw=%dK meta=%d scm=%d/%d guard=%x efs=%d", m[0], m[1], m[2],
+             m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], native_ufs_protected_state ? (int)native_ufs_protected_state() : -1, m[20]);
+    at = put(out, at, cap, row, sizeof row);
+    snprintf(row, sizeof row, "[modem] rx=%d tx=%d svcs=%d rmtfs=%d/%d rd=%dK ram=%dK tftp=%d/%d dms=%d ipa=%x drop=%d %.95s", m[11], m[12], m[13], m[14],
+             m[15], m[16], m[17], m[18], m[19], m[21], m[22], m[23], native_modem_text);
     at = put(out, at, cap, row, sizeof row);
   }
   // asteroids: the WiFi processor (WpssProbe.cpp, wifi=1 survey, 2 start): stage and error, doorbells, the WPSS's slave-kernel bits, SMEM

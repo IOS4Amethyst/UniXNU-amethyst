@@ -538,7 +538,7 @@ inputs = [
 ]
 configuration = [
   "No cellular component is selected.",
-  "Only the shared rail owner is built (ModemShared.h, ModemCore.c); ModemOff.c stands in for the modem driver, which is not in this tree.",
+  "The modem driver (package/modem) is built but does nothing without /chosen amethyst-modem=N; the firmware is read from the phone's own modem partition, read-only. Not started on the phone yet.",
 ]
 procedure = [
   "Inventory the modem firmware and the remoteproc/QRTR path on Android.",

@@ -54,7 +54,7 @@ int asteroids_wifi_vfs_read(const char *name, uint8_t **data, size_t *size)
  * with UNIXNU_WIFI_JOIN). EAGAIN until the add-on is installed. */
 extern volatile int native_gpu_addon_stage;
 int asteroids_wifi_join_read(uint8_t **data, size_t *size);
-static int read_path(const char *path, uint8_t **data, size_t *size)
+static int read_path(const char *path, size_t limit, uint8_t **data, size_t *size)
 {
     *data = NULL; *size = 0;
     vfs_context_t ctx = vfs_context_kernel();
@@ -67,7 +67,7 @@ static int read_path(const char *path, uint8_t **data, size_t *size)
         VATTR_INIT(&va);
         VATTR_WANTED(&va, va_data_size);
         error = vnode_getattr(vp, &va, ctx);
-        if (!error && (vnode_vtype(vp) != VREG || !va.va_data_size || va.va_data_size > 4096)) error = EINVAL;
+        if (!error && (vnode_vtype(vp) != VREG || !va.va_data_size || va.va_data_size > limit)) error = EINVAL;
         if (!error) {
             length = (size_t)va.va_data_size;
             buffer = IOMallocData(length);
@@ -85,12 +85,12 @@ static int read_path(const char *path, uint8_t **data, size_t *size)
 int asteroids_wifi_join_read(uint8_t **data, size_t *size)
 {
     if (native_gpu_addon_stage < 1) return EAGAIN;
-    return read_path("/private/var/ngpu/wifi-test/join.txt", data, size);
+    return read_path("/private/var/ngpu/wifi-test/join.txt", 4096, data, size);
 }
-/* The sensor settings (sensors/AmethystSensors.cpp), one file in the add-on. */
+/* The sensor settings (sensors/AmethystSensors.cpp), one file in the add-on: about 270 KiB. */
 int amethyst_sensor_pack_read(uint8_t **data, size_t *size);
 int amethyst_sensor_pack_read(uint8_t **data, size_t *size)
 {
     if (native_gpu_addon_stage < 1) return EAGAIN;
-    return read_path("/private/var/ngpu/sensors/pack.bin", data, size);
+    return read_path("/private/var/ngpu/sensors/pack.bin", 4u * 1024 * 1024, data, size);
 }

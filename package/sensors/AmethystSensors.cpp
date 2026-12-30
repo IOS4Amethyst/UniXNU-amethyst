@@ -131,6 +131,13 @@ void rpcThread(void *, wait_result_t) {
         const SsrStatus &s = gRpc->status;
         const int32_t v[] = {s.stage, s.error, (int32_t)s.calls, (int32_t)s.opens, (int32_t)s.missing, (int32_t)s.refused, (int32_t)s.unknown, (int32_t)(s.bytes >> 10)};
         for (unsigned i = 0; i < 8; ++i) native_sensor_stats[10 + i] = v[i];
+        // Never serve the DSP without its settings: its registry sensor then aborts the whole DSP, and sound and battery go with it (seen in
+        // s1). Not answering at all is what it lived with before.
+        if (gRpc->pack_done && !gRpc->pack.count) {
+            trace(nullptr, "file service: no settings, the DSP is left alone");
+            native_sensor_stats[11] = -2;
+            return;
+        }
     }
     native_sensor_stats[10] = gRpc->status.stage;
     native_sensor_stats[11] = gRpc->status.error;

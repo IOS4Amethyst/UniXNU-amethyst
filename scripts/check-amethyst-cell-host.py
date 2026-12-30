@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source = (CELL / 'CellQuery.c').read_text()
     mutants = [('{CellDms, 2, 0x2d}', '{CellDms, 2, 0x2e}'), ('|| u16(body + 5)) return 0', ') return 0'), ('n - at < aid + 7', 'n - at < aid'),
                ('!(q->online && !q->mode) && ', 'q->mode && '), ('!(q->online && !q->mode) && ', ''), ('at += aid;', ''), ('++q->rounds >= CELL_ROUNDS', '0'),
-               ('u16(p + at + 1) > n - at - 3', '0'), ('u16(body + 1) != q->transaction || ', ''), ('s16(v + 2)', 's16(v)')]
+               ('u16(p + at + 1) > n - at - 3', '0'), ('u16(body + 1) != q->transaction || ', ''), ('s16(v + 2)', 's16(v)'),
+               ('!q->mode || ++q->settling', '++q->settling'), ('++q->settling > CELL_SETTLE_LIMIT', '0'), ('q->settling = 0;', '')]
     for old, new in mutants:
         assert source.count(old) == 1, old
         (tmp / 'CellQuery.c').write_text(source.replace(old, new))
@@ -51,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['clang', '-c', '-std=gnu11', *SAN, '-I', CELL, CELL / 'CellQuery.c', '-o', tmp / 'q.o'], check=True)
     subprocess.run(['clang++', '-std=c++17', *SAN, '-I', CELL / 'tests/stub', '-I', CELL, '-I', args.modem, CELL / 'AmethystCell.cpp',
                     CELL / 'tests/cell_flow.cpp', tmp / 'q.o', '-o', tmp / 'flow'], check=True)
-    for mode in '01234':
+    for mode in '012345':
         subprocess.run([tmp / 'flow', mode], check=True, timeout=60)
 
 if args.tree:

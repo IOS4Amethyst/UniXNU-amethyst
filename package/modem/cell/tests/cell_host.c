@@ -71,13 +71,22 @@ int main(void) {
     CHECK(!cell_request_allowed(2, extra, 11) && !cell_request_allowed(2, kind, 7) && !cell_request_allowed(2, size, 7));
     CHECK(!cell_request_allowed(2, 0, 7) && !cell_request_allowed(2, extra, 6));
 
-    /* online ends the questions, unless the radio's switch is set; the other modes never pass */
+    /* online ends the questions at once, unless the radio's switch is set; the modes in between never pass: only the mode is asked again */
     for (unsigned online = 0; online < 2; ++online) for (unsigned m = 0; m < 256; ++m) {
         const uint8_t now[] = {1, 1, 0, (uint8_t)m};
         begin(5);
         q.online = online;
         ask(CellDms, 0x2d); answer(0, now, sizeof now);
-        CHECK((q.state == 1) == (m == 1 || m == 3 || m == 6 || m == 7 || (online && !m)) && (q.state == 1 || q.state == -2));
+        const int fine = m == 1 || m == 3 || m == 6 || m == 7 || (online && !m);
+        if (fine) {ask(CellUim, 0x2f); continue;}
+        if (!m) {CHECK(q.state == -2 && !cell_next(&q, clock_ms, &o)); continue;}
+        for (unsigned i = 0; i < CELL_SETTLE_LIMIT; ++i) {
+            CHECK(q.state == 1 && !cell_next(&q, clock_ms, &o) && !cell_next(&q, clock_ms + CELL_SETTLE_MS - 1, &o));
+            clock_ms += CELL_SETTLE_MS;
+            ask(CellDms, 0x2d); answer(0, now, sizeof now);
+        }
+        clock_ms += CELL_SETTLE_MS;
+        CHECK(q.state == -2 && q.mode == (int)m && !cell_next(&q, clock_ms, &o) && q.sent == CELL_SETTLE_LIMIT + 1);
     }
 
     /* ten full rounds, also over the clock's wrap */
@@ -92,15 +101,18 @@ int main(void) {
     CHECK(q.mode == 1 && q.cards == 2 && q.card[0].state == 1 && q.card[0].app == 7 && q.card[0].pin == 3 && q.card[1].state == 0);
     CHECK(q.registered == 1 && q.radio == 8 && q.lte_rsrp == -95 && q.nr_rsrp == -100);
 
-    /* any mode with a radio ends it, as does a refused mode question */
-    for (int mode = 0; mode < 256; ++mode) {
-        const uint8_t t[] = {1, 1, 0, (uint8_t)mode};
-        begin(5);
-        ask(CellDms, 0x2d); answer(0, t, sizeof t);
-        const int off = mode == 1 || mode == 3 || mode == 6 || mode == 7;
-        CHECK(q.state == (off ? 1 : -2) && cell_next(&q, clock_ms, &o) == off);
-    }
-    begin(5); ask(CellDms, 0x2d); answer(3, 0, 0); CHECK(q.state == -2 && q.error == 3);
+    /* as on the phone: starting (5), a refusal, starting, then low power: a full set of rounds follows, and the count starts again */
+    static const uint8_t starting[] = {1, 1, 0, 5}, online_[] = {1, 1, 0, 0};
+    begin(5);
+    ask(CellDms, 0x2d); answer(0, starting, sizeof starting); clock_ms += CELL_SETTLE_MS;
+    ask(CellDms, 0x2d); answer(3, 0, 0); CHECK(q.state == 1 && q.error == 3 && q.mode == -1); clock_ms += CELL_SETTLE_MS;
+    ask(CellDms, 0x2d); answer(0, starting, sizeof starting); CHECK(q.settling == 3); clock_ms += CELL_SETTLE_MS;
+    for (unsigned r = 0; r < CELL_ROUNDS; ++r) {round_(); CHECK(!q.settling); clock_ms += CELL_ROUND_MS;}
+    CHECK(q.state == 2 && q.answered == 43 && !q.error);
+    /* online after starting still ends it without the switch */
+    begin(5);
+    ask(CellDms, 0x2d); answer(0, starting, sizeof starting); clock_ms += CELL_SETTLE_MS;
+    ask(CellDms, 0x2d); answer(0, online_, sizeof online_); CHECK(q.state == -2 && !cell_next(&q, clock_ms, &o));
 
     /* wrong sender, transaction, message or slot is not an answer */
     begin(5); ask(CellDms, 0x2d);

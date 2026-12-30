@@ -99,6 +99,14 @@ static void test_core(void)
 
     uint8_t mode[] = {0, 1, 0, 0x2e, 0, 4, 0, 1, 1, 0, 1};
     assert(!modem_radio_blocked(2, mode, sizeof mode));
+    for (int allowed = 0; allowed < 3; ++allowed) for (int stage = 0; stage <= ModemStable; ++stage) for (int now = -1; now < 9; ++now) {
+        ModemCore r = {0}; r.stage = stage;
+        assert(modem_radio_want(&r, allowed, now) == -1);                             /* not running */
+        r.running = 1;
+        const int on = allowed == 1 && stage == ModemStable, want = modem_radio_want(&r, allowed, now);
+        assert(want == (now == !on ? -1 : !on));                                     /* online only with the switch, and only when stable */
+        r.fatal = 1; assert(modem_radio_want(&r, allowed, now) == -1);
+    }
     for (unsigned m = 0; m < 256; ++m) {mode[10] = (uint8_t)m; assert(modem_radio_blocked(2, mode, sizeof mode) == (m != 1));}
     mode[10] = 1;
     for (uint32_t n = 0; n < sizeof mode; ++n) assert(modem_radio_blocked(2, mode, n));

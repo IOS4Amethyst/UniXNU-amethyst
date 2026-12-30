@@ -96,6 +96,13 @@ int64_t rail_votes_set(RailVotes *v, const char *name, uint32_t client, uint32_t
     return highest;
 }
 
+int modem_radio_want(const ModemCore *c, int allowed, int mode)
+{
+    if (!c->running || c->fatal || c->stopping) return -1;
+    const int want = allowed == 1 && c->stage == ModemStable ? 0 : 1;
+    return mode == want ? -1 : want;
+}
+
 int modem_radio_blocked(uint32_t service, const uint8_t *m, uint32_t length)
 {
     if (service != 2) return 0;

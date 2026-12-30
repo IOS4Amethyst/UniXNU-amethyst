@@ -170,6 +170,7 @@ extern char native_wlan_bss[224] __attribute__((weak_import));
 extern char *native_wlan_lines __attribute__((weak_import));
 extern volatile uint32_t native_wlan_lines_n __attribute__((weak_import));
 extern volatile int32_t amethyst_wpss_remote_stats[12] __attribute__((weak_import));
+extern volatile int32_t native_cell_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_modem_stats[24] __attribute__((weak_import));
 extern char native_modem_text[100] __attribute__((weak_import));
 extern uint32_t native_ufs_protected_state(void) __attribute__((weak_import));
@@ -1717,6 +1718,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     at = put(out, at, cap, row, sizeof row);
     snprintf(row, sizeof row, "[modem] rx=%d tx=%d svcs=%d rmtfs=%d/%d rd=%dK ram=%dK tftp=%d/%d dms=%d ipa=%x drop=%d %.95s", m[11], m[12], m[13], m[14],
              m[15], m[16], m[17], m[18], m[19], m[21], m[22], m[23], native_modem_text);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // Read-only modem questions (modem/cell/AmethystCell.cpp, /chosen amethyst-cell): see native_cell_stats there.
+  if (&native_cell_stats && native_cell_stats[2]) {
+    volatile int32_t *c = native_cell_stats;
+    char row[224];
+    snprintf(row, sizeof row, "[cell] st=%d err=%d n=%d q=%d/%d late=%d bad=%d mode=%d slots=%d sim=%x/%x reg=%d rat=%d lte=%d nr=%d", c[0], c[1], c[3],
+             c[4], c[5], c[6], c[15], c[7], c[8], c[9], c[10], c[11], c[12], c[13], c[14]);
     at = put(out, at, cap, row, sizeof row);
   }
   // asteroids: the WiFi processor (WpssProbe.cpp, wifi=1 survey, 2 start): stage and error, doorbells, the WPSS's slave-kernel bits, SMEM

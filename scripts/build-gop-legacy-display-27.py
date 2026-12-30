@@ -567,6 +567,11 @@ touch_objects.append(OUT / 'AmethystModem.o')
 for stem in ('FatVolume', 'ModemEfs', 'ModemFiles', 'ModemQrtr', 'ModemRmtfs', 'ModemTftp'):
     compile_c(MODEM_KIT / (stem + '.c'), OUT / (stem + '.o'), modem_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
+# Read-only modem questions (package/modem/cell; nothing runs without /chosen amethyst-cell).
+cell_flags = ('-I', str(MODEM_KIT / 'cell')) + modem_flags
+compile_cpp(MODEM_KIT / 'cell/AmethystCell.cpp', OUT / 'AmethystCell.o', cell_flags + touch_cpp_kept)
+compile_c(MODEM_KIT / 'cell/CellQuery.c', OUT / 'CellQuery.o', cell_flags + touch_c_kept)
+touch_objects += [OUT / 'AmethystCell.o', OUT / 'CellQuery.o']
 compile_c(WIFI_KIT / 'AsteroidsWifiFiles.c', OUT / 'AsteroidsWifiFiles.bsd.o', wifi_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))
 touch_objects.append(OUT / 'AsteroidsWifiFiles.bsd.o')
 wifi_env = dict(os.environ, NW_KERNEL_TRIPLE=TRIPLE, NW_LLVM_BIN=str(llvm_wifi),

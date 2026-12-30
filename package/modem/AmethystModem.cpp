@@ -7,6 +7,7 @@
 // Off by default. Device tree /chosen, all u32:
 //   amethyst-modem = N            run the steps 1..N of ModemCore.h (enum ModemStage) and stop; absent or 0: this file does nothing
 //   amethyst-modem-loadstate = 1  also send the AOSS "load_state" message for the modem (it reset the AOP on SM7475)
+//   amethyst-modem-radio = 1      turns the radio on once the modem is stable (step 14); absent: low power, always
 //   amethyst-wifi-window = 1      needed too: moves the Wi-Fi DMA window out of the modem's carveout (AsteroidsWifi.cpp)
 //
 // EFS: the modem gets a RAM copy, made with the storage driver's read-only lookup (native_ufs_nv_find, native_ufs_nv_read). This file has
@@ -87,6 +88,7 @@ bool gAssigned, gVoted, gInitialised, gLoadStateSent, gGlinkUp;
 volatile bool gIpaWindow, gHold, gLinked, gServed, gEnded;
 volatile uint32_t gItemIpa;
 volatile uint32_t gLimit = ~0u;
+int gRadio;                // /chosen amethyst-modem-radio
 
 uint32_t chosen(const char *name, bool *found = nullptr) {
     uint32_t value = 0;
@@ -278,13 +280,13 @@ void pump() {
 int tftpSend(void *, uint32_t port, uint32_t node, uint32_t to, const uint8_t *data, uint32_t length) {
     return modem_qrtr_send(&gS->qrtr, port, node, to, data, length);
 }
-// DMS: reads the operating mode once the service is there; anything but low power is set to low power (the only mode this port ever sets).
+// DMS: reads the operating mode once the service is there and sets the one modem_radio_want asks for: low power, or online with the switch.
 void dms(uint16_t message, uint8_t mode) {
     State &s = *gS;
     uint8_t m[11] = {QCOM_QMI_REQUEST, (uint8_t)++s.dms_transaction, 0, (uint8_t)message, 0, 0, 0, 1, 1, 0, mode};
     const uint32_t length = message == 0x2e ? sizeof m : QCOM_QMI_HEADER;
     m[5] = (uint8_t)(length - QCOM_QMI_HEADER);
-    if (!modem_radio_blocked(2, m, length)) modem_qrtr_send(&s.qrtr, kPortDms, s.dms_node, s.dms_port, m, length);
+    if (message != 0x2e || !modem_radio_blocked(2, m, length) || (!mode && !modem_radio_want(&s.core, gRadio, 1))) modem_qrtr_send(&s.qrtr, kPortDms, s.dms_node, s.dms_port, m, length);
 }
 void dmsAnswer(const uint8_t *body, uint32_t length) {
     QcomQmiMessage m;
@@ -294,7 +296,8 @@ void dmsAnswer(const uint8_t *body, uint32_t length) {
     const uint8_t *mode = m.message == 0x2d ? qcom_qmi_tlv(&m, 1, &n) : nullptr;
     if (!mode || n != 1) return;
     native_modem_stats[21] = mode[0];
-    if (mode[0] != 1 && gS->dms_transaction < 6) dms(0x2e, 1);
+    const int want = modem_radio_want(&gS->core, gRadio, mode[0]);
+    if (want >= 0 && gS->dms_transaction < 12) dms(0x2e, (uint8_t)want);
 }
 const char *const kGps[] = {"gps/gps_service", nullptr};
 const QcomPdDomain kDomains[] = {   // as ShengQrtr.c and marble
@@ -588,7 +591,12 @@ void run() {
         if (more && s.core.stage == ModemReady && s.glink.version_agreed) done(ModemGlink);
         else if (more && s.core.stage == ModemGlink && s.qrtr.hello_received) done(ModemHello);
         else if (more && s.core.stage == ModemHello && gServed) done(ModemServed);
-        else if (more && s.core.stage == ModemServed && since >= MODEM_STABLE_MS) done(ModemStable);
+        else if (more && s.core.stage == ModemServed && since >= MODEM_STABLE_MS) {
+            done(ModemStable);
+            IORecursiveLockLock(gLock);
+            if (gRadio == 1 && s.dms_port) dms(0x2d, 0);   // its answer turns the radio on
+            IORecursiveLockUnlock(gLock);
+        }
         if (modem_core_brief(&s.core) && since >= MODEM_LOOK_MS) return;
     }
 }
@@ -607,6 +615,7 @@ bool prepare() {   // from registration or the start, whichever comes first: bot
     if (!s) return false;
     bzero(s, sizeof *s);
     modem_core_init(&s->core, limit());
+    gRadio = chosen("amethyst-modem-radio") == 1;
     modem_qrtr_init(&s->qrtr, &kRouter);
     modem_qrtr_publish(&s->qrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, kPortLocator);
     modem_qrtr_publish(&s->qrtr, MODEM_RMTFS_SERVICE, MODEM_RMTFS_INSTANCE, kPortRmtfs);

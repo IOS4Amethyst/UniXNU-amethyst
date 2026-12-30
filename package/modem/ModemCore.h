@@ -66,7 +66,11 @@ typedef struct {struct {char name[8]; uint32_t level[RAIL_CLIENTS];} rail[RAIL_N
 /* Notes client's wish and returns the level to send, or -1 (bad client or name, table full). */
 int64_t rail_votes_set(RailVotes *v, const char *name, uint32_t client, uint32_t level);
 
-/* QMI DMS (service 2) Set Operating Mode (0x2e): 1 when the message asks for anything but low power. The radio stays off in this port. */
+/* The mode to ask the modem for now (1 low power, 0 online), or -1 for nothing. Online only with the switch (/chosen amethyst-modem-radio = 1)
+ * and once the modem is stable (ModemStable); before that, and always without the switch, anything but low power goes back to low power. */
+int modem_radio_want(const ModemCore *c, int allowed, int mode);
+/* QMI DMS (service 2) Set Operating Mode (0x2e): 1 when a client's message asks for anything but low power. Only the driver itself, through
+ * modem_radio_want, ever turns the radio on. */
 int modem_radio_blocked(uint32_t service, const uint8_t *message, uint32_t length);
 
 #ifdef __cplusplus

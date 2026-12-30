@@ -27,4 +27,4 @@ A git hash shown by `clang --version` can be wrong when the source was unpacked 
   that Apple's clang turns on by itself.
 - The kernel is linked with LTO, so ld64 (cctools-port) must be built with LTO support and use the `libLTO` from this same build.
 - Upstream clang writes CPU subtype `0x80000002` in the kernel's Mach-O header where Apple's writes `0xc0000002`. The boot loader
-  refuses the first one; `scripts/prepare-d94-kernel.py --other-compiler` corrects it.
+  refuses the first one; `scripts/bringup-24A446/prepare-d94-kernel.py --other-compiler` corrects it.

@@ -80,10 +80,19 @@ jobs:
             git -C drivers/AppleAuthStore checkout --detach "${{ inputs.apple_auth_store_ref }}"
           fi
           git -C drivers/AppleAuthStore rev-parse HEAD
-          # Xcode 26.6's Apple clang predefines __int128_t, so Unicorn 2.1.1's !CONFIG_INT128
-          # fallback (typedef Int128 __int128_t) fails to build; see the patch header.
-          git -C drivers/AppleAuthStore apply --check "$GITHUB_WORKSPACE/patches/AppleAuthStore/unicorn-int128-typedef.patch"
-          git -C drivers/AppleAuthStore apply "$GITHUB_WORKSPACE/patches/AppleAuthStore/unicorn-int128-typedef.patch"
+          # A reused workspace keeps a modified submodule working tree at the same commit (git
+          # submodule update does not reset it), so the earlier run's patch would still be there.
+          git -C drivers/AppleAuthStore checkout --force HEAD -- .
+          git -C drivers/AppleAuthStore clean -ffdx
+          # Unicorn 2.1.1 patches for a macOS runner (see the patch headers):
+          #   unicorn-int128-typedef.patch   Xcode 26.6's Apple clang predefines __int128_t, so
+          #                                  the !CONFIG_INT128 fallback typedef fails to build
+          #   unicorn-pkg-config-probe.patch qemu/configure errors out without pkg-config, so
+          #                                  config-host.h has no CONFIG_POSIX and config-target.h is missing
+          for p in unicorn-int128-typedef unicorn-pkg-config-probe; do
+            git -C drivers/AppleAuthStore apply --check "$GITHUB_WORKSPACE/patches/AppleAuthStore/$p.patch"
+            git -C drivers/AppleAuthStore apply "$GITHUB_WORKSPACE/patches/AppleAuthStore/$p.patch"
+          done
 
       - name: Verify the Xcode iOS 27 arm64e target
         run: |

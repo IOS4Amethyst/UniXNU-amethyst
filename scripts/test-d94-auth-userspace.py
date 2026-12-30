@@ -92,32 +92,48 @@ assert wifi_job['Label'] == 'org.unixnu.wifi.supplicant'
 assert wifi_job['ProgramArguments'][0] == '/usr/libexec/unixnu-wpa_supplicant'
 assert load_script('build-amethyst-auth-userspace.py')._supplicant_job() == wifi_job
 
-# 6. The Unicorn int128.h fix for Xcode 26.6's Apple clang (predefined __int128_t): a device-repo
-#    patch, applied to the submodule checkout by the workflow before the build, because
-#    UniXNU/AppleAuthStore is read only for us (pin 6721554). The patch must add the anchor
-#    and the self-test must load int128.h; it is checked against the pin's own file, not the
-#    working tree (which may already have the patch applied).
-PATCH = ROOT / 'patches/AppleAuthStore/unicorn-int128-typedef.patch'
-assert PATCH.is_file(), PATCH
-patch_text = PATCH.read_text()
-assert 'defined(__SIZEOF_INT128__)' in patch_text, 'int128 guard missing'
-assert 'int128.h __int128_t typedef' in patch_text, 'replace_once label missing'
-assert "'int128.h'" in patch_text, 'self-test int128.h copy missing'
-assert 'patches/AppleAuthStore/unicorn-int128-typedef.patch' in wf, 'workflow does not apply the patch'
+# 6. The Unicorn fixes for a macOS runner (Xcode 26.6's Apple clang predefines __int128_t; a macOS
+#    runner has no pkg-config): device-repo patches, applied to the submodule checkout by the
+#    workflow before the build, because UniXNU/AppleAuthStore is read only for us (pin 6721554).
+#    They edit sapd/scripts/build-sapd.py's replace_once list and the --self-test-patch copies;
+#    they are checked against the pin's own file, not the working tree (which may already have
+#    the patches applied). The pkg-config patch is a second layer: its context is the
+#    int128-patched file.
+PATCHES = [ROOT / 'patches/AppleAuthStore/unicorn-int128-typedef.patch',
+           ROOT / 'patches/AppleAuthStore/unicorn-pkg-config-probe.patch']
+for patch_path in PATCHES:
+    assert patch_path.is_file(), patch_path
+    assert patch_path.stem in wf, f'workflow does not apply {patch_path.name}'
+assert 'for p in unicorn-int128-typedef unicorn-pkg-config-probe; do' in wf, 'workflow patch loop missing'
 assert wf.count('git -C drivers/AppleAuthStore apply') == 2, 'expected --check + apply in the workflow'
+int128_patch = PATCHES[0].read_text()
+assert 'defined(__SIZEOF_INT128__)' in int128_patch, 'int128 guard missing'
+assert 'int128.h __int128_t typedef' in int128_patch, 'replace_once label missing'
+assert "'int128.h'" in int128_patch, 'self-test int128.h copy missing'
+pkg_patch = PATCHES[1].read_text()
+assert 'qemu/configure pkg-config probe' in pkg_patch, 'pkg-config replace_once label missing'
+assert "'configure'" in pkg_patch, 'self-test configure copy missing'
+assert 'pkg-config binary' in pkg_patch and 'error_exit' in pkg_patch, 'pkg-config error_exit anchor missing'
 if SUBMODULE.is_dir():
     import subprocess
     pin = subprocess.run(['git', '-C', str(SUBMODULE), 'show', 'HEAD:sapd/scripts/build-sapd.py'],
                          capture_output=True, text=True)
     if pin.returncode == 0:
-        # every hunk's removed lines must be in the pin (the patch is anchored to it)
-        removed = [line[1:] for line in patch_text.splitlines()
-                   if line.startswith('-') and not line.startswith('---')]
-        pin_lines = pin.stdout.splitlines()
-        assert all(r in pin_lines for r in removed), 'int128 patch does not match the pinned build-sapd.py'
-        for marker in ('int128.h __int128_t typedef', 'defined(__SIZEOF_INT128__)'):
-            assert not any(marker in line for line in pin_lines), 'int128 patch already applied to the pin'
+        # every hunk's removed lines must be in the file the patch is anchored to: the pin for
+        # the int128 patch, the int128-patched text for the pkg-config patch (pure additions).
+        lines = pin.stdout.splitlines()
+        for patch_text, markers in ((int128_patch, ('int128.h __int128_t typedef', 'defined(__SIZEOF_INT128__)')),
+                                    (pkg_patch, ('qemu/configure pkg-config probe', 'WARNING: pkg-config binary'))):
+            removed = [line[1:] for line in patch_text.splitlines()
+                       if line.startswith('-') and not line.startswith('---')]
+            assert all(r in lines for r in removed), f'{patch_text.splitlines()[1]} does not match the pinned build-sapd.py'
+            added = [line[1:] for line in patch_text.splitlines()
+                     if line.startswith('+') and not line.startswith('+++')]
+            for marker in markers:
+                assert any(marker in line for line in added), f'{marker} missing from the patch'
+                assert not any(marker in line for line in lines), f'{marker} already in the pin'
+            lines = lines + added  # stack the next patch on top
     else:
-        print('SKIP: drivers/AppleAuthStore submodule not checked out; int128 patch apply check skipped')
+        print('SKIP: drivers/AppleAuthStore submodule not checked out; Unicorn patch apply check skipped')
 
 print('PASS: D94 AppleAuthStore staging agrees with the kernel switches and mount names')

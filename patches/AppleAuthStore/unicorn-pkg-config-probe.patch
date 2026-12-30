@@ -1,0 +1,74 @@
+From: UniXNU-amethyst <amethyst@unixnu.com>
+Subject: [PATCH] sapd: qemu/configure: only warn when pkg-config is missing
+
+Unicorn 2.1.1's qemu/configure ends its probes with a hard requirement on
+pkg-config (configure line 1239):
+
+    if ! has "$pkg_config_exe"; then
+      error_exit "pkg-config binary '$pkg_config_exe' not found"
+    fi
+
+but Unicorn never calls it: the pkg_config helper is defined at line 346 and
+never referenced again. A macOS runner has no pkg-config (the self-hosted
+laptop's PATH comes from tools.sh: /usr/local/bin:/usr/bin:/bin; Homebrew is
+not installed), so configure exits there, before it writes config-host.mak and
+<target>/config-target.mak (laptop run 52680986504, "ERROR: pkg-config binary
+'pkg-config' not found").
+
+What follows from the aborted configure:
+  config-host.h is the one-line create_config header only: no CONFIG_POSIX
+  (osdep.h's #ifdef CONFIG_POSIX gates <sys/mman.h>: protected_* / mprotect
+  in qemu/util/osdep.c and qemu/util/oslib-posix.c), no HOST_X86_64,
+  no TARGET_* defines;
+  x86_64-softmmu/config-target.h is never written: qemu/include/qemu/osdep.h
+  includes "config-target.h" for NEED_CPU_H (the softmmu targets), so every
+  x86_64-softmmu object fails with
+  "fatal error: 'config-target.h' file not found".
+
+Change the error_exit to a WARNING echo on stderr; configure then finishes
+and generate_config writes the same config-host.h/config-target.h as on a
+host that has pkg-config (verified with a PATH without pkg-config on Unicorn
+2.1.1: config-host.mak has CONFIG_POSIX=y, x86_64-softmmu/config-target.mak
+has TARGET_X86_64=y).
+
+Also copy qemu/configure in --self-test-patch, so the new anchor is checked on
+the host (`python3 sapd/scripts/build-sapd.py --self-test-patch DIR --output /tmp/x`).
+
+UniXNU/AppleAuthStore is read only for us (6721554), so the device repository
+carries this patch: the auth-userspace workflows apply it to the submodule
+checkout with `git apply` before build-amethyst-auth-userspace.py runs. It is
+applied after unicorn-int128-typedef.patch (both touch sapd/scripts/build-sapd.py).
+--- a/sapd/scripts/build-sapd.py
++++ b/sapd/scripts/build-sapd.py
+@@ -162,6 +162,23 @@
+         'int128.h __int128_t typedef',
+     )
+ 
++    # 5. qemu/configure: the pkg-config probe is a hard error, but Unicorn never calls pkg-config
++    #    (the pkg_config helper is defined and never used). A macOS runner has no pkg-config, so
++    #    configure exits before writing config-host.mak / <target>/config-target.mak; the empty
++    #    config-host.h then has no CONFIG_POSIX (no <sys/mman.h>: PROT_READ, mmap, mprotect
++    #    undeclared) and config-target.h is missing (no TARGET_X86_64 / TARGET_AARCH64).
++    #    Only warn when it is missing.
++    replace_once(
++        src_dir / 'qemu/configure',
++        'if ! has "$pkg_config_exe"; then\n'
++        '  error_exit "pkg-config binary \'$pkg_config_exe\' not found"\n'
++        'fi',
++        'if ! has "$pkg_config_exe"; then\n'
++        '  echo "WARNING: pkg-config binary \'$pkg_config_exe\' not found; Unicorn does not use pkg-config" >&2\n'
++        'fi',
++        'qemu/configure pkg-config probe',
++    )
++
+ 
+ UNICORN_ARCHES = 'aarch64;x86'
+ 
+@@ -265,6 +282,7 @@
+             shutil.copy2(args.self_test_patch / 'translate-all.c', root / 'qemu/accel/tcg/translate-all.c')
+             shutil.copy2(args.self_test_patch / 'cpu-exec.c', root / 'qemu/accel/tcg/cpu-exec.c')
+             shutil.copy2(args.self_test_patch / 'int128.h', root / 'qemu/include/qemu/int128.h')
++            shutil.copy2(args.self_test_patch / 'configure', root / 'qemu/configure')
+             patch_unicorn_ios_wx(root)
+             print('PASS: Unicorn v2.1.1 iOS arm64 W^X patch anchors verified')
+         return

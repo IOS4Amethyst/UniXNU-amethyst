@@ -10,7 +10,7 @@ static struct cell_data_out o;
 static uint32_t now;
 static const uint32_t kService[5] = {11, 3, 0x2f, 0x1a, 1};
 /* the modem */
-static int app, pin, activations, starts, refuse_starts, up, stops, mute, registered, no_effect, stubborn, drop_at, reply_packets;
+static int roaming = 1, app, pin, activations, starts, refuse_starts, up, stops, mute, registered, no_effect, stubborn, drop_at, reply_packets;
 static uint32_t messages, packets, bytes_out;
 static uint16_t seen[64];
 
@@ -86,9 +86,9 @@ static void modem(void) {
         activations++; app = stubborn ? 1 : 7;
         answer(no_effect ? 26 : 0, 0, 0);
     } else if (service == 3) {
-        const uint8_t s[] = {1, 6, 0, (uint8_t)(registered > 0 ? 1 : 2), 1, (uint8_t)(registered > 0 ? 1 : 2), 2, 1, 8};
+        const uint8_t s[] = {1, 6, 0, (uint8_t)(registered > 0 ? 1 : 2), 1, (uint8_t)(registered > 0 ? 1 : 2), 2, 1, 8, 0x10, 1, 0, (uint8_t)roaming};
         if (registered < 0 && !++registered) registered = 1;
-        answer(0, s, 9);
+        answer(0, s, roaming < 0 ? 9 : 13);
     } else if (service == 0x2f) {
         CHECK(n == 20 && !memcmp(f, "\x11\x11\0\1\4\0\0\0\1\0\0\0\2\0\0\0\x12\0\0\0", 20));
         answer(no_effect ? 26 : 0, 0, 0);
@@ -117,7 +117,7 @@ static void modem(void) {
 }
 static void reset(void) {
     now = 0xfffffff0u;
-    app = 7; pin = 3; registered = -2; activations = starts = refuse_starts = up = stops = mute = no_effect = stubborn = drop_at = 0; reply_packets = 1;
+    app = 7; pin = 3; roaming = 1; registered = -2; activations = starts = refuse_starts = up = stops = mute = no_effect = stubborn = drop_at = 0; reply_packets = 1;
     messages = packets = bytes_out = 0;
     cell_data_init(&t);
     cell_data_link(&t, 1);
@@ -170,6 +170,9 @@ int main(void) {
     reset(); app = 2; pin = 1; run_(200000); CHECK(t.state == DataFailPin && !activations && !starts);
     reset(); app = 0; run_(200000); CHECK(t.state == DataFailCard && !activations);
     reset(); registered = -100000; run_(200000); CHECK(t.state == DataFailNetwork && !starts);
+    reset(); roaming = 0; run_(200000); CHECK(t.state == DataFailNetwork && !starts && t.registered == DataRoaming);
+    reset(); roaming = 2; run_(200000); CHECK(t.state == DataFailNetwork && !starts);
+    reset(); roaming = -1; run_(200000); CHECK(t.state == DataFailNetwork && !starts && t.registered == DataRoamingUnknown);
     /* the second name after a refusal, and what the network said */
     reset(); refuse_starts = 1; run_(200000); CHECK(t.state == 2 && starts == 2 && t.apn == 1 && t.call_end == 7 && t.verbose_type == 6 && t.verbose_reason == 33);
     reset(); refuse_starts = 9; run_(200000); CHECK(t.state == DataFailRefused && starts == 2 && !stops && t.error == 14 && t.step == DsStart);

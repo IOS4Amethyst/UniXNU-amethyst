@@ -17,6 +17,7 @@ enum {DataUim, DataNas, DataDpm, DataWda, DataWds, DataServices};   /* also the 
 enum {DsOnline, DsCard, DsActivate, DsServing, DsPort, DsFormat, DsMux, DsBind, DsFamily, DsStart, DsSettings, DsTraffic, DsStop, DsDone};
 enum {DataFailPin = -2, DataFailLink = -3, DataFailSilent = -4, DataFailRefused = -5, DataFailNetwork = -6, DataFailCard = -7, DataFailDropped = -8,
       DataFailSettings = -9};
+enum {DataRoaming = 10, DataRoamingUnknown = 11};   /* in registered: a network, but not (surely) the home one: no connection */
 #define DATA_MUX 1u
 #define DATA_PINGS 8u             /* DNS questions, and as many pings; under 2 KB in all */
 #define DATA_PACKET 128u

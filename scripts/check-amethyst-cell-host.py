@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print(result.stdout + result.stderr, end='')
     result.check_returncode()
     mutants = [('now - t->step_at >= 3000', '1'), ('&& !t->activated', ''), ('t->pin == 1 || t->pin == 4', 't->pin == 4'), ('n16(p + 2) == n', '1'),
-               ('!memcmp(p + 12, t->dns, 4)', '1'), ('mux != DATA_MUX', 'mux > 9'), ('v[0] == 1 && v[2] == 1', 'v[0]'), ('++t->apn < Apns', '0'),
+               ('!memcmp(p + 12, t->dns, 4)', '1'), ('mux != DATA_MUX', 'mux > 9'), ('v[0] == 1 && v[2] == 1', 'v[0]'), ('home && *home == 1', '1'), ('home && *home == 1', '!home || *home == 1'), ('home && *home == 1', 'home && *home'), ('++t->apn < Apns', '0'),
                ('t->step == DsStart || t->step == DsActivate || ', ''), ('t->handle && t->link && t->step != DsStop', '0'), ('v[3 - i]', 'v[i]'),
                ('if (n - at < length + 7u) return;', ''), ('n - at < 3 || u16(p + at + 1) > n - at - 3', '0'), ('2, 0, 0, 0, 18, 0, 0, 0}', '18, 0, 0, 0, 2, 0, 0, 0}'),
                ('t->prepared ? DsStart : DsPort', 'DsPort'), ('.up = t->prepared = 0', '.up = 0'), ('t->state == DataFailPin) return 0', '0) return 0'),

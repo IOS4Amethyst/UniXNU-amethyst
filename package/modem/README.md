@@ -92,7 +92,7 @@ stream slot under `SmmuTableLock`, as **every** driver must: without it two driv
 | --- | --- | --- |
 | UIM (11) | 0x2f | card state |
 | UIM (11) | 0x38 | activates the card, only if the modem left it at "detected"; that happens on some boots |
-| NAS (3) | 0x24 | waits until registered with packet service |
+| NAS (3) | 0x24 | waits until registered at home with packet service |
 | DPM (0x2f) | 0x20 | opens the data port |
 | WDA (0x1a) | 0x20 | data format of the running modem |
 | WDS (1) | 0xa2, 0xaf, 0x4d | mux 1, first SIM, IPv4 |
@@ -169,8 +169,8 @@ also breaks the code on purpose and checks that a test notices. Add a case there
 
 - A few packets are lost: 4 of 16 in the first test, 1 of 16 in the second. The first ping was lost both times. The cause is not known.
 - About one empty 4-byte frame arrives per ping. They are counted and dropped; their origin is not known.
-- **Roaming is not checked.** The session starts on any network the SIM registers with, so abroad it can cost money. Leave
-  `amethyst-cellnet` and `amethyst-data` off there.
+- No data while roaming: it connects only when the modem says the network is the home one. `[data] reg=10` = roaming, `11` = the modem
+  didn't say. This check is newer than the last phone test. It is made before connecting, not again during a session.
 - IPv4 only, first SIM slot only.
 - No 5G signal was reported in the tests; only LTE has been used.
 - The modem never sleeps on purpose; power use with the radio on has not been measured.

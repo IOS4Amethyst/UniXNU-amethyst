@@ -336,7 +336,11 @@ void cell_data_message(struct cell_data_test *t, uint32_t now, uint32_t slot, ui
     case DsServing:
         v = ok ? field(body, n, 1, 5, 0) : 0;
         t->registered = v ? v[0] : -1;
-        if (v && v[0] == 1 && v[2] == 1) {go(t, now, t->prepared ? DsStart : DsPort); return;}   /* registered (roaming is not checked), packet service attached */
+        if (v && v[0] == 1 && v[2] == 1) {   /* registered, packet service attached; the Roaming Indicator must say home (1): roaming costs money */
+            const uint8_t *home = field(body, n, 0x10, 1, 0);
+            if (home && *home == 1) {go(t, now, t->prepared ? DsStart : DsPort); return;}
+            t->registered = home ? DataRoaming : DataRoamingUnknown;
+        }
         t->due = now + 3000;
         return;
     case DsStart:

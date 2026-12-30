@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,20 +130,24 @@ with tempfile.TemporaryDirectory() as tmp:
     if result.returncode:
         raise SystemExit(result.stderr)
     subprocess.run([out / 'ipa'], check=True, timeout=300)
-    survivors = []
-    for name, old, new in [] if options.no_mutants else MUTANTS:
-        tree = out / 'tree'
-        shutil.rmtree(tree, ignore_errors=True)
+    def mutant(item):   # in a tree of its own; returns the failure or None
+        index, (name, old, new) = item
+        tree, program = out / f'tree{index}', out / f'mutant{index}'
         shutil.copytree(IPA, tree)
         text = (tree / name).read_text()
         if text.count(old) < 1:
             raise SystemExit(f'mutant text not found in {name}: {old}')
         (tree / name).write_text(text.replace(old, new, 1))
-        result = build(tree, out / 'mutant')
+        result = build(tree, program)
         if result.returncode:
             raise SystemExit(f'mutant does not build: {old}\n{result.stderr[:800]}')
-        if subprocess.run([out / 'mutant'], capture_output=True, timeout=300).returncode == 0:
-            survivors.append(f'{name}: {old} -> {new}')
+        code = subprocess.run([program], capture_output=True, timeout=300).returncode
+        shutil.rmtree(tree)
+        program.unlink()
+        return f'{name}: {old} -> {new}' if code == 0 else None
+
+    with ThreadPoolExecutor(6) as pool:
+        survivors = [s for s in pool.map(mutant, enumerate([] if options.no_mutants else MUTANTS)) if s]
     if survivors:
         raise SystemExit('not caught:\n' + '\n'.join(survivors))
     if not options.no_mutants:

@@ -320,6 +320,8 @@ extern volatile uint64_t native_gpu_idle_timeouts __attribute__((weak_import));
 extern volatile uint64_t native_gpu_idle_spins __attribute__((weak_import));
 extern volatile uint32_t native_adreno_coherent_skips[4] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_io_coherent __attribute__((weak_import));
+extern volatile uint32_t amethyst_gpu_bank[3] __attribute__((weak_import));   // GPU archive, GpuPowerProbe.cpp
+extern volatile uint32_t amethyst_l3_stats[16] __attribute__((weak_import));
 extern char native_cpufreq_row[120] __attribute__((weak_import));
 extern uint32_t native_gpu_perf_vote[2] __attribute__((weak_import));
 extern volatile uint32_t native_gpu_real_mhz[32] __attribute__((weak_import));
@@ -1315,6 +1317,16 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                &native_cpufreq_boosts ? native_cpufreq_boosts : 0, &native_cpufreq_frame ? native_cpufreq_frame[0] : 0,
                &native_cpufreq_frame ? native_cpufreq_frame[1] : 0);
       at = put(out, at, cap, row, sizeof row);
+      if (&amethyst_gpu_bank && amethyst_gpu_bank[0]) {
+        snprintf(row, sizeof row, "[gpu bank] bit=%u sp=%x tpl1=%x", amethyst_gpu_bank[0], amethyst_gpu_bank[1], amethyst_gpu_bank[2]);
+        at = put(out, at, cap, row, sizeof row);
+      }
+      if (&amethyst_l3_stats && amethyst_l3_stats[0]) {
+        const volatile uint32_t *l = amethyst_l3_stats;
+        snprintf(row, sizeof row, "[l3] mode=%u rows=%u %u-%u MHz before=%u vote=%u | changes=%u voted=%u ran=%u now=%u | memory MHz frames %u/%u/%u else %u/%u/%u",
+                 l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8], l[9], l[10], l[11], l[12], l[13], l[14], l[15]);
+        at = put(out, at, cap, row, sizeof row);
+      }
       // cpu-top=1 (BootProcessWorker.c): what the CPU time above went to, per process and thread.
       if (&boot_cpu_top_rows) {
         static char top[20][120];

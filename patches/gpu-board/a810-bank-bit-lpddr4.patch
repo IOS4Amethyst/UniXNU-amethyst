@@ -1,0 +1,75 @@
+--- a/GpuPowerBoard.h
++++ b/GpuPowerBoard.h
+@@ -756,6 +756,11 @@
+ #define GPB_UBWC_RB_CMP 0x1001eu                // mode 2 << 15 | rgba8888 << 4 | fp16 << 3 | rgb565 << 2 | amsbc << 1
+ #define GPB_UBWC_SP 0x2024u                     // level3 off << 13 | uavflagprd_inv 2 << 4 | hbb_lo 2 << 1
+ #define GPB_UBWC_TPL1 0x84u                     // level3 off << 7 | hbb_lo 2 << 1
++// amethyst: with LPDDR4X (ddr type 7) Android's adreno_gen8.c takes highest bank bit 14 instead of 15 (gen8_probe) and leaves every
++// swizzle bit 0 (gen8_start); ubwc_config.c has the same as a TODO. /chosen amethyst-gpu-bank=14 selects those values. Only the GPU
++// tiles and untiles pictures, so nothing else depends on them. The compressor's own register is the same in both.
++static unsigned gpb_bank_bit = 15;
++#define GPB_BANK(old, android14) (gpb_bank_bit == 14 ? (android14) : (old))
+ #define GPB_HW_CHECKS 8u
+ struct gpb_hw {
+     unsigned step;          // last step started, 1-8; 9 when all finished
+@@ -808,20 +813,21 @@
+     GPB_GPU_W(A810_CP_PERFCTR_CP_SEL(0), 1u);
+     h->step = 3;
+     GPB_PIPE(A810_PIPE_BV);
+-    GPB_GPU_W(A810_GRAS_NC_MODE_CNTL, GPB_UBWC_GRAS);
++    GPB_GPU_W(A810_GRAS_NC_MODE_CNTL, GPB_BANK(GPB_UBWC_GRAS, 0x20u));
+     GPB_PIPE(A810_PIPE_BR);
+-    GPB_GPU_W(A810_GRAS_NC_MODE_CNTL, GPB_UBWC_GRAS);
++    GPB_GPU_W(A810_GRAS_NC_MODE_CNTL, GPB_BANK(GPB_UBWC_GRAS, 0x20u));
+     GPB_PIPE(A810_PIPE_BR);
+-    GPB_GPU_W(A810_RB_CCU_NC_MODE_CNTL, GPB_UBWC_RB_CCU);
++    GPB_GPU_W(A810_RB_CCU_NC_MODE_CNTL, GPB_BANK(GPB_UBWC_RB_CCU, 0x2u));
+     GPB_PIPE(A810_PIPE_BR);
+     GPB_GPU_W(A810_RB_CMP_NC_MODE_CNTL, GPB_UBWC_RB_CMP);
+     GPB_PIPE(A810_PIPE_NONE);
+-    GPB_GPU_W(A810_SP_NC_MODE_CNTL, GPB_UBWC_SP);
+-    GPB_GPU_W(A810_TPL1_NC_MODE_CNTL, GPB_UBWC_TPL1);
++    GPB_GPU_W(A810_SP_NC_MODE_CNTL, GPB_BANK(GPB_UBWC_SP, 0x22u));
++    GPB_GPU_W(A810_TPL1_NC_MODE_CNTL, GPB_BANK(GPB_UBWC_TPL1, 0x2u));
+     h->step = 4;
+     for (unsigned i = 0; i < NATIVE_ADRENO_A810_BICUBIC_COUNT; ++i)
+         GPB_GPU_W(A810_TPL1_BICUBIC_WEIGHTS_TABLE(i), NativeAdrenoA810Bicubic[i]);
+     GPB_GPU_W(A810_UCHE_CLIENT_PF, A810_INIT_UCHE_CLIENT_PF);
++    if (gpb_bank_bit == 14) GPB_GPU_W(0x0e04u, 0x00080000u);   // UCHE_CACHE_WAYS, in adreno-gpulist.h's gen8_3_0 list only
+     for (unsigned pipe = A810_PIPE_NONE; pipe <= A810_PIPE_DDE_BV; ++pipe) {
+         if (pipe == A810_PIPE_LPAC) continue;
+         GPB_PIPE(pipe);
+--- a/GpuPowerProbe.cpp
++++ b/GpuPowerProbe.cpp
+@@ -569,6 +569,9 @@
+     gGpuReady = !bad;
+     native_gpu_power_stage = gGpuReady ? 0xbb : 0xbf;
+ }
++extern "C" bool amethyst_chosen_u32(const char *name, uint32_t *value) __attribute__((weak_import));
++// [0] highest bank bit in use, [1] SP and [2] TPL1 NC_MODE_CNTL read back after hw_init
++extern "C" {volatile uint32_t amethyst_gpu_bank[3];}
+ // Mode 13: gpb_hw_init over the same adapter, now allowed to write the GPU block. Nothing starts the CP.
+ void gpuHwInit() {
+     native_gpu_power_stage = 0xc0;
+@@ -577,7 +580,13 @@
+     gGpuWrites = true;
+     gpb_gx_io io{nullptr, gxRead, gxWrite, gxVote, gxDelay};
+     gpb_hw &h = native_gpu_hw;
++    uint32_t bank = 0;
++    if (amethyst_chosen_u32 && amethyst_chosen_u32("amethyst-gpu-bank", &bank) && bank == 14) gpb_bank_bit = 14;
+     gpb_hw_init(&io, &h);
++    amethyst_gpu_bank[0] = gpb_bank_bit;
++    uint32_t seen = 0;
++    if (!h.failed && !gxRead(nullptr, GPB_WIN_GPU, GPB_GPU_REG(A810_SP_NC_MODE_CNTL), &seen)) amethyst_gpu_bank[1] = seen;
++    if (!h.failed && !gxRead(nullptr, GPB_WIN_GPU, GPB_GPU_REG(A810_TPL1_NC_MODE_CNTL), &seen)) amethyst_gpu_bank[2] = seen;
+     IOLog("ASTEROIDS GPU: hw_init %s step=%u writes=%u aperture=%u protect=%u nonctxt=%u mismatches=%u halt=%08x/%08x\n",
+           h.failed ? "io" : "ok", h.step, h.writes, h.aperture_writes, h.protect_writes, h.nonctxt_writes, h.mismatches,
+           h.gbif_halt, h.rbbm_gbif_halt);
+@@ -1511,6 +1520,7 @@
+     native_gpu_power_stage = 0x103;
+     if (bootArg("asteroids-gpu-cp-aperture", 0) == 1) openCpAperture();
+     const unsigned ias = NativeAdrenoGpuContextInputBits();
++    if (gpb_bank_bit == 14) {gDeviceInfo.highest_bank_bit = 14; gDeviceInfo.ubwc_swizzle = 6;}   // NativeAdrenoProfile.cpp's A810
+     gDeviceInfo.va_size = ias > 32 ? (1ull << ias) - GpuClientVaStart : 0;
+     // Installed before publication, as sheng does: the hangcheck the publish starts restarts a hung GPU through it.
+     if (native_adreno_set_restart && bootArg("sheng-gpu-restart", 1)) native_adreno_set_restart(gpuRestart, nullptr);

@@ -7,8 +7,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // asteroids (T35): sheng's CpuFreqProbe.cpp (UniXNU-sheng 08cde20) for the SM7635 EPSS frequency domains. The three domain
 // windows are at sheng's addresses (the 3a's live DT: qcom,cpufreq-epss, iomem freq-domain0/1/2 at 17d91000/17d92000/17d93000);
-// the domains hold 4, 3 and 1 CPUs (volcano.dtsi qcom,freq-domain: cpus 0-3 A520, 4-6 A720, 7 the A720 prime). The 3a has no
-// EPSS L3 node (no qcom,epss-l3 in the live DT, nothing at 17d90000 in iomem), so sheng's L3 vote is left out.
+// the domains hold 4, 3 and 1 CPUs (volcano.dtsi qcom,freq-domain: cpus 0-3 A520, 4-6 A720, 7 the A720 prime).
+// amethyst: the L3 cache does have its own speed (volcano.dtsi qcom_l3_dcvs_hw, mainline milos.dtsi qcom,milos-epss-l3, 0x17d90000).
+// /chosen amethyst-l3: 1 reads it only, 2 lets mode 4 vote it from the clusters' speeds (AmethystL3Policy.h). Both also sample the
+// memory's speed, apart for windows with and without GPU frames, screen on.
 // Default-off CPU frequency control for the EPSS frequency domains. `sheng-cpufreq=<n>`:
 //   1  read-only: report each domain's enable bit, current/requested level and its highest LUT entry
 //   2  additionally request that highest non-turbo level in domain 0 (the boot CPU's cluster)
@@ -49,6 +51,7 @@
 #include <mach/mach_time.h>
 #include "AmethystRest.h"
 #include "AmethystThermalPolicy.h"
+#include "AmethystL3Policy.h"
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -61,6 +64,10 @@ volatile uint32_t native_cpufreq_boosts;
 volatile uint32_t native_cpufreq_frame[2];
 // Mode 4, per domain: busy windows (busiest CPU >= 50 %), throttled ones among them, lowest domain state (MHz) in a throttled one
 volatile uint32_t native_cpufreq_throttle[9];
+// /chosen amethyst-l3: [0] switch, [1] table rows (0: refused), [2] lowest and [3] highest MHz, [4] state and [5] vote register before the
+// first vote; over the last 10 s: [6] changes, [7] mean MHz voted, [8] mean MHz run; [9] vote register now;
+// memory MHz low/mean/high with GPU frames [10..12] and without [13..15]
+volatile uint32_t amethyst_l3_stats[16];
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 extern volatile uint32_t amethyst_thermal_limits[8] __attribute__((weak_import));
@@ -214,6 +221,26 @@ unsigned thermalTop(unsigned d) {
 
 bool panelOff() {return &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);}
 int gRestEvent;
+
+Window gL3, gMemoryClock;
+AmethystL3 gL3Levels;
+uint32_t gL3Mode;
+constexpr uint32_t kRegL3Vote = 0x90, kRegMemoryPeriod = 0x50;
+struct MemorySpeed {uint32_t low, high, reads; uint64_t sum;} gMemorySpeed[2];
+
+void l3Start() {
+    if (!gL3Mode || !mapWindow(gL3, 0x17d90000)) return;
+    mapWindow(gMemoryClock, 0x240ba000);
+    if (!(rd32(gL3.va, kRegEnable) & 1)) return;
+    uint32_t rows[AMETHYST_L3_ROWS];
+    for (unsigned i = 0; i < AMETHYST_L3_ROWS; ++i) rows[i] = rd32(gL3.va, kRegFreqLut + i * 4);
+    amethyst_l3_stats[4] = (rd32(gL3.va, kRegDomainState) & 0xff) * kXoKHz / 1000;
+    amethyst_l3_stats[5] = rd32(gL3.va, kRegL3Vote);
+    if (!amethyst_l3_table(&gL3Levels, rows)) return;
+    amethyst_l3_stats[1] = gL3Levels.count;
+    amethyst_l3_stats[2] = gL3Levels.khz[0] / 1000;
+    amethyst_l3_stats[3] = gL3Levels.khz[gL3Levels.count - 1] / 1000;
+}
 uint32_t gRestOn;        // /chosen amethyst-loop-rest
 uint64_t gRestBeat;      // AMETHYST_BEAT_MS in mach time
 }
@@ -251,7 +278,8 @@ void governorThread(void *, wait_result_t) {
     nanoseconds_to_absolutetime((uint64_t)gFrameMs * 1000000, &frameAbs);
     uint32_t submits = &native_adreno_method_stats ? native_adreno_method_stats[5][0] : 0, recent = 0;
     uint64_t winNs = 0, khzNs[3] = {}, busyNs[3] = {};
-    uint32_t changes[3] = {};
+    uint32_t changes[3] = {}, l3Changes = 0;
+    uint64_t l3VotedNs = 0, l3RunNs = 0;
     for (;;) {
         if (calm) amethyst_rest_sleep(16, AMETHYST_REST_CPU); else IOSleep(16);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
@@ -338,6 +366,31 @@ void governorThread(void *, wait_result_t) {
             khzNs[d] += (uint64_t)l.khz[cur[d]] / 1000 * ns;
             busyNs[d] += busy[d] * ns / 10;
         }
+        if (gL3Levels.count) {
+            if (gL3Mode == 2) {
+                uint32_t need = 0;
+                for (unsigned d = 0; d < 3; ++d) {
+                    const uint32_t khz = ready[d] ? amethyst_l3_need(d, gLevels[d].khz[cur[d]]) : 0;
+                    if (khz > need) need = khz;
+                }
+                if (amethyst_l3_step(&gL3Levels, need) || gL3.voted < 0) {
+                    wr32(gL3.va, kRegL3Vote, gL3Levels.at);
+                    gL3.voted = (int)gL3Levels.at;
+                    ++l3Changes;
+                }
+                l3VotedNs += (uint64_t)gL3Levels.khz[gL3Levels.at] / 1000 * ns;
+            }
+            l3RunNs += (uint64_t)(rd32(gL3.va, kRegDomainState) & 0xff) * kXoKHz / 1000 * ns;
+        }
+        if (gMemoryClock.va && !screenOff) {
+            const uint32_t period = rd32(gMemoryClock.va, kRegMemoryPeriod), mhz = period ? 1000000u / period : 0;
+            MemorySpeed &m = gMemorySpeed[framing ? 0 : 1];
+            if (mhz) {
+                if (!m.reads || mhz < m.low) m.low = mhz;
+                if (mhz > m.high) m.high = mhz;
+                m.sum += mhz; ++m.reads;
+            }
+        }
         IOLockUnlock(gLock);
         if (winNs >= 10000000000ull) {
             for (unsigned d = 0; d < 3; ++d) {
@@ -345,6 +398,20 @@ void governorThread(void *, wait_result_t) {
                 native_cpufreq_gov[d * 3 + 1] = (uint32_t)(khzNs[d] / winNs);
                 native_cpufreq_gov[d * 3 + 2] = (uint32_t)(busyNs[d] / winNs);
                 changes[d] = 0; khzNs[d] = busyNs[d] = 0;
+            }
+            if (gL3Levels.count) {
+                amethyst_l3_stats[6] = l3Changes;
+                amethyst_l3_stats[7] = (uint32_t)(l3VotedNs / winNs);
+                amethyst_l3_stats[8] = (uint32_t)(l3RunNs / winNs);
+                amethyst_l3_stats[9] = rd32(gL3.va, kRegL3Vote);
+                l3Changes = 0; l3VotedNs = l3RunNs = 0;
+            }
+            for (unsigned i = 0; i < 2; ++i) {
+                MemorySpeed &m = gMemorySpeed[i];
+                amethyst_l3_stats[10 + i * 3] = m.low;
+                amethyst_l3_stats[11 + i * 3] = m.reads ? (uint32_t)(m.sum / m.reads) : 0;
+                amethyst_l3_stats[12 + i * 3] = m.high;
+                m = {};
             }
             winNs = 0;
         }
@@ -387,6 +454,8 @@ extern "C" void sheng_cpufreq_probe(void) {
     native_cpufreq_stage = 1;
     gCapKHz = capMHz * 1000;
     for (unsigned d = 0; d < 3; ++d) mapWindow(gDomain[d], kDomainBase[d]);
+    if (amethyst_chosen_u32("amethyst-l3", &gL3Mode) && gL3Mode <= 2) {amethyst_l3_stats[0] = gL3Mode; l3Start();}
+    else gL3Mode = 0;
     gMode = mode;
     sheng_cpufreq_poll();
     if (mode >= 4) {

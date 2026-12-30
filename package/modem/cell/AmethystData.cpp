@@ -26,6 +26,7 @@ volatile int32_t native_data_stats[18] __attribute__((used));
 extern volatile int32_t native_net_stats[19];     // AmethystCellNet.cpp
 extern volatile int32_t native_modem_stats[24];   // [21]: the operating mode, 0 online (AmethystModem.cpp)
 void amethyst_data_start(void);
+uint32_t amethyst_cellnet_limit(void);            // megabytes, 0 off; BootWatchdogPolicy.c asks too
 }
 
 namespace {
@@ -145,10 +146,11 @@ void dataThread(void *, wait_result_t) {
 }
 } // namespace
 
+extern "C" uint32_t amethyst_cellnet_limit(void) {return chosen("amethyst-cellnet");}
 extern "C" void amethyst_data_start(void) {
     static volatile uint32_t once;
     if (__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
-    const uint32_t megabytes = chosen("amethyst-cellnet");
+    const uint32_t megabytes = amethyst_cellnet_limit();
     if ((!megabytes && chosen("amethyst-data") != 1) || !(gLock = IOLockAlloc())) return;
     cell_data_init(&gTest);
     if (megabytes) {

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Mobile data as iOS sees it: a wired Ethernet interface with a tiny network behind it. configd gives every new interface DHCP by itself
- * (Apple's configd, InterfaceNamer updateNetworkConfigurationAsync), so this answers DHCP and ARP with the session's own address and name
+ * once its setting ConfigureNewInterfaces is there (BootWatchdogPolicy.c writes it), so this answers DHCP and ARP with the session's own address and name
  * servers and passes everything else on as bare IPv4. No CommCenter, no cellular service, no signal bars.
  *
  * Plain C without kernel calls: AmethystCellNet.cpp owns the interface, tests/net_host.c tests this. Never logged: any address. */

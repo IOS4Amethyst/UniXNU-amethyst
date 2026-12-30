@@ -189,6 +189,19 @@ static void amethyst_user_session(proc_t p,uint64_t scratch) {
  if(!error)amethyst_user_sessions=1;
 }
 
+// Mobile data for iOS (/chosen amethyst-cellnet, modem/cell/AmethystCellNet.cpp): configd sets up an interface it has not seen before only on a
+// first boot, or with its own setting ConfigureNewInterfaces (Apple's InterfaceNamer, what `scutil --configure-new-interfaces 1` stores). Without it
+// en8 got its link but no service, so nobody asked it for an address (kernel m9). Written once, before configd starts; en0 keeps its service.
+extern uint32_t amethyst_cellnet_limit(void) __attribute__((weak_import));
+static void amethyst_new_interfaces(proc_t p,uint64_t scratch) {
+ if(!amethyst_cellnet_limit || !amethyst_cellnet_limit())return;
+ int error=skip_setup_mkdir(p,scratch,"/private/var/preferences",0);
+ if(!error)error=skip_setup_mkdir(p,scratch,"/private/var/preferences/SystemConfiguration",0);
+ if(!error)error=skip_setup_write(p,scratch,"/private/var/preferences/SystemConfiguration/com.apple.InterfaceNamer.control.plist",
+  SKIP_PLIST_HEAD "<key>ConfigureNewInterfaces</key><true/>" SKIP_PLIST_TAIL,0,0);
+ printf("amethyst cellnet: new interfaces setting %d\n",error);
+}
+
 // One comma-separated label at *c into the policy as a disabled key; advances *c past it.
 static int append_job(const char **cursor) {
  const char *c=*cursor,*e=c;while(*e && *e!=',')++e;
@@ -224,6 +237,7 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  int skip=1;PE_parse_boot_argn("amethyst-skip-setup",&skip,sizeof(skip));
  if(skip==1 && setup!=1)(void)amethyst_skip_setup(p,scratch);
  amethyst_user_session(p,scratch);   // not fatal either: without it every passcode gets the full keyboard
+ amethyst_new_interfaces(p,scratch);   // nor this: without it only mobile data is missing
  if(!enabled && !jobs[0] && !lite)return 0;
  policy[0]=0;strlcat(policy,policy_head,sizeof(policy));
  if(enabled)strlcat(policy,policy_watchdogd,sizeof(policy));

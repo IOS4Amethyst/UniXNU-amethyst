@@ -101,7 +101,8 @@ stream slot under `SmmuTableLock`, as **every** driver must: without it two driv
 
 It uses the first SIM slot. The access points are `kApn` in `CellData.c`, tried in order: **change them for your carrier.**
 
-**`en8`** (`cell/CellNet.c`, `cell/AmethystCellNet.cpp`) looks like a wired Ethernet port to iOS. iOS gives a new port DHCP by itself, so
+**`en8`** (`cell/CellNet.c`, `cell/AmethystCellNet.cpp`) looks like a wired Ethernet port to iOS. iOS gives a new port DHCP by itself
+once its setting `ConfigureNewInterfaces` is on (normally only on a first boot; `BootWatchdogPolicy.c` writes the setting before iOS starts). So
 the driver answers DHCP and ARP with the session's real address and DNS servers and passes the rest on as bare IPv4. No CommCenter is
 involved, so there are no signal bars.
 

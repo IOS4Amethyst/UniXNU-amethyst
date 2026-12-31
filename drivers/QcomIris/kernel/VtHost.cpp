@@ -65,6 +65,7 @@ using namespace vtwire;
 extern "C" {
 
 int proc_selfpid(void);
+int proc_get_effective_thread_policy(thread_t thread, int flavor);
 ipc_space_t get_task_ipcspace(task_t task);
 kern_return_t mach_port_deallocate(ipc_space_t space, mach_port_name_t name);
 
@@ -3407,7 +3408,9 @@ void stepTime(int64_t frame, const Atom &sbuf, const uint8_t *m, uint32_t n) {
     vt_host_late_out[slot] = 0;
     vt_host_late_in[slot] = mach_absolute_time();
     vt_host_late_pts[slot] = presentationUs(sbuf);
-    vt_host_late_flags[slot] = uint32_t(flags);
+    // The player's thread gives the frame: its timer class (XNU lets a timer of class 3 fire up to 75 ms late) and background state.
+    vt_host_late_flags[slot] = (uint32_t(flags) & 0xff) | (uint32_t(proc_get_effective_thread_policy(current_thread(), 0x2f)) & 15) << 8 |
+                               (uint32_t(proc_get_effective_thread_policy(current_thread(), 0x21)) & 1) << 12;
     __atomic_fetch_add(&vt_host_late_count, 1, __ATOMIC_RELAXED);
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The camera LED. /chosen amethyst-torch=N lights it three times, 30 s after the start, for one second at N mA (5 to 100): a test of the hardware.
+// The camera LED. /chosen amethyst-torch=N blinks the four LED outputs in turn, 45 s after the start and once more, at N mA (5 to 100): a test.
 // iOS has no way to it yet, its flashlight button needs a camera service. Nothing runs without the switch.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -51,23 +51,32 @@ int openPort() {
     return gPort.read && gPort.write ? 0 : -12;
 }
 void testThread(void *, wait_result_t) {
-    IOSleep(30000);
     const TorchBus bus = {nullptr, readReg, writeReg};
-    uint8_t before = 0, during = 0, status = 0;
-    int off = 0, e = openPort();
-    const int port = e;
-    for (unsigned blink = 0; blink < 3 && !e && !off; ++blink) {
-        if (blink) IOSleep(1000);
-        if ((e = torch_on(&bus, gMa, 1))) break;
-        IOSleep(500);
-        readReg(nullptr, TORCH_STATUS1, &before);
-        readReg(nullptr, TORCH_STATUS2, &status);
-        readReg(nullptr, TORCH_CHANNELS, &during);
-        IOSleep(500);
-        off = torch_off(&bus);
-    }
     char line[100];
-    snprintf(line, sizeof line, "[torch] ma=%u port=%d apid=%d on=%d off=%d channels=%x status=%x/%x", gMa, port, gPort.apid, e, off, during, before, status);
+    unsigned used = 0;
+    const int port = openPort();
+    for (unsigned round = 0; round < 2 && !port; ++round) {
+        IOSleep(round ? 20000 : 45000);
+        // LED n blinks n + 1 times: whoever watches can tell which one it is. Per LED: errors on/off, channels, the two fault registers.
+        used = (unsigned)snprintf(line, sizeof line, "[torch] ma=%u apid=%d", gMa, gPort.apid);
+        for (uint8_t led = 0; led < TORCH_LEDS; ++led) {
+            uint8_t first = 0, second = 0, during = 0;
+            int off = 0, e = 0;
+            for (unsigned blink = 0; blink <= led && !e && !off; ++blink) {
+                if ((e = torch_on(&bus, led, gMa, 1))) break;
+                IOSleep(350);
+                readReg(nullptr, TORCH_STATUS1, &first);
+                readReg(nullptr, TORCH_STATUS2, &second);
+                readReg(nullptr, TORCH_CHANNELS, &during);
+                IOSleep(350);
+                off = torch_off(&bus, led);
+                IOSleep(400);
+            }
+            if (used < sizeof line) used += (unsigned)snprintf(line + used, sizeof line - used, " | %d/%d %x %x/%x", e, off, during, first, second);
+            IOSleep(2000);
+        }
+    }
+    if (port) snprintf(line, sizeof line, "[torch] ma=%u port=%d", gMa, port);
     // The log is a ring: say it again now and then, or the sensors' own rows push it out.
     for (unsigned i = 0; i < 60; ++i) {
         if (amethyst_sensor_log) amethyst_sensor_log(line);

@@ -57,6 +57,7 @@ extern volatile uint32_t iris_media_stats[14];
 task_t kernel_task = reinterpret_cast<task_t>(0x1);
 task_t current_task(void) { return reinterpret_cast<task_t>(0x2); }
 extern "C" int proc_selfpid(void) { return 4242; }
+extern "C" int proc_get_effective_thread_policy(thread_t, int) { return 1; }
 extern "C" ipc_space_t get_task_ipcspace(task_t) { return reinterpret_cast<ipc_space_t>(0x3); }
 extern "C" kern_return_t mach_port_deallocate(ipc_space_t, mach_port_name_t) { return 0; }
 

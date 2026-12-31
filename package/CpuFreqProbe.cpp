@@ -243,11 +243,26 @@ void l3Start() {
 }
 uint32_t gRestOn;        // /chosen amethyst-loop-rest
 uint64_t gRestBeat;      // AMETHYST_BEAT_MS in mach time
+void timerSlop();
 }
 
 extern "C" {
 // [0] switch, [1] waits on the slow beat, [2] wakes asked for
 volatile uint32_t amethyst_rest_stats[3];
+// /chosen amethyst-timer-slop=N (1 to 20): user timers of the latency classes 1 to 3 (index 1, 2, 3 here) fire at most N ms late.
+// XNU allows 5, 20 and 75 ms; WebKit's decode timer is suspected of the last one: it refills the video about 100 ms after it should.
+// The background and the two "suspended" classes stay as they are, they save power. [0] the limit in force, [1] error,
+// [2] to [4] the limits found, in us.
+volatile uint32_t amethyst_timer_slop[5];
+typedef struct {   // timer_coalescing_priority_params_t, osfmk/kern/timer_call.h
+    uint32_t powergate, idleEntry, interruptLatency, resort;
+    int32_t shift[5];
+    uint64_t max[5];
+    uint32_t qosShift[6];
+    uint64_t qosMax[6];
+    boolean_t qosLimited[6];
+} TimerParams;
+extern TimerParams tcoal_prio_params;
 bool amethyst_chosen_u32(const char *name, uint32_t *value);
 void amethyst_rest_sleep(unsigned awakeMs, unsigned beats) {
     if (!gRestOn || !panelOff()) {IOSleep(awakeMs); return;}
@@ -456,10 +471,31 @@ extern "C" void sheng_cpufreq_probe(void) {
     for (unsigned d = 0; d < 3; ++d) mapWindow(gDomain[d], kDomainBase[d]);
     if (amethyst_chosen_u32("amethyst-l3", &gL3Mode) && gL3Mode <= 2) {amethyst_l3_stats[0] = gL3Mode; l3Start();}
     else gL3Mode = 0;
+    timerSlop();
     gMode = mode;
     sheng_cpufreq_poll();
     if (mode >= 4) {
         thread_t thread = nullptr;
         if (kernel_thread_start(governorThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     }
+}
+
+namespace {
+// Only on the table this file knows (XNU's embedded one): anything else is left alone.
+void timerSlop() {
+    uint32_t limit = 0;
+    if (!amethyst_chosen_u32("amethyst-timer-slop", &limit) || !limit || limit > 20) return;
+    static const uint32_t kKnownMs[3] = {5, 20, 75}, kKnownShift[3] = {2, 1, uint32_t(-2)};
+    uint64_t wanted, ns;
+    clock_interval_to_absolutetime_interval(limit, kMillisecondScale, &wanted);
+    bool same = true;
+    for (unsigned i = 0; i < 3; ++i) {
+        absolutetime_to_nanoseconds(tcoal_prio_params.qosMax[i + 1], &ns);
+        amethyst_timer_slop[i + 2] = uint32_t(ns / 1000);
+        same = same && (ns + 500000) / 1000000 == kKnownMs[i] && tcoal_prio_params.qosShift[i + 1] == kKnownShift[i];
+    }
+    if (!same) {amethyst_timer_slop[1] = 1; return;}
+    for (unsigned i = 0; i < 3; ++i) if (kKnownMs[i] > limit) __atomic_store_n(&tcoal_prio_params.qosMax[i + 1], wanted, __ATOMIC_RELAXED);
+    amethyst_timer_slop[0] = limit;
+}
 }

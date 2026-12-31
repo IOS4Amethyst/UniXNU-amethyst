@@ -123,7 +123,9 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([*CXX, '-I', ROOT / 'package', '-o', work / 'core', ROOT / 'scripts/test-dpu-scanout.cpp'], check=True)
     failed = subprocess.run([work / 'core']).returncode
     copy = work / 'src'
-    shutil.copytree(Path(sys.argv[1]).resolve(), copy, ignore=shutil.ignore_patterns('.git'))
+    pinned = Path(sys.argv[1]).resolve()
+    assert (pinned / 'NativeLegacyDisplay.cpp').is_file(), 'usage: test-dpu-scanout.py <pinned GopFramebuffer>'
+    shutil.copytree(pinned, copy, ignore=shutil.ignore_patterns('.git'))
     for fix in sorted((ROOT / 'patches/gop-framebuffer').glob('*.patch')):
         subprocess.run(['patch', '-p1', '--fuzz=0', '--batch', '--forward', '-i', fix], cwd=copy, check=True, stdout=subprocess.DEVNULL)
     text = (copy / 'NativeLegacyDisplay.cpp').read_text()

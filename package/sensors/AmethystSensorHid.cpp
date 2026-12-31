@@ -3,6 +3,8 @@
 //   orientation (0x20/0x8a)  CoreMotion of this hardware does not work the orientation out itself but expects it from Apple's always-on processor:
 //                            events of this service, and the last one on request through that processor's user client ('ashd'). Ours comes from
 //                            upstream/SensorsOrient.c. Without it the screen never turns.
+//   device motion (0xff0c/5, 4)  attitude, turn rate, movement and heading, also Apple's processor's work: ours is upstream/SensorsCompass.c.
+//                            CoreMotion gives an app nothing at all, not even the accelerometer, while the one it asked for is missing.
 //   accelerometer, gyroscope, compass (0xff00/3, 9, 10)  samples for apps, at the rate iOS writes into feature report 2.
 // Protocol from UniXNU/QcomQshSensors (QcomQshHidService.cpp, FuxiSpuClient.cpp), class set-up as in touch/AmethystButtonsHid.cpp.
 // The initializer below runs late, under the kext lock (OSKextRegisterBoardClasses): IOHIDDevice belongs to a kext.
@@ -18,7 +20,8 @@ extern "C" void proc_selfname(char *buf, int size);
 class AmethystSensorHid;
 static AmethystSensorHid *volatile gDevices[SHR_KINDS];
 static volatile int gState = -1;            // the last orientation, SensorsOrient.h
-static volatile uint32_t gStats[8];         // [0..3] reports per kind, [4] failed, [5] client opens, [6] client commands, [7] last failure
+static volatile uint32_t gStats[SHR_KINDS];  // reports per kind
+static volatile uint32_t gCounts[4];         // [0] failed, [1] client opens, [2] client commands, [3] last failure
 
 static uint64_t nowUs() {
     uint64_t ns = 0;
@@ -41,8 +44,8 @@ public:
     void select(unsigned k) {kind = k;}
     void send(uint8_t *report, size_t length) {
         const IOReturn rc = loop->runAction(sendAction, this, report, reinterpret_cast<void *>(length));
-        __atomic_fetch_add(&gStats[rc ? 4 : kind], 1u, __ATOMIC_RELAXED);
-        if (rc) gStats[7] = static_cast<uint32_t>(rc);
+        __atomic_fetch_add(rc ? &gCounts[0] : &gStats[kind], 1u, __ATOMIC_RELAXED);
+        if (rc) gCounts[3] = static_cast<uint32_t>(rc);
     }
     IOWorkLoop *getWorkLoop() const override {return loop;}
     OSString *newTransportString() const override {return OSString::withCString("ADSP");}
@@ -125,7 +128,7 @@ public:
         args->structureOutputSize = 0;
         if (selector < 4 || selector > 6) return kIOReturnUnsupported;
         if (selector == 6) {
-            __atomic_fetch_add(&gStats[6], 1u, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&gCounts[2], 1u, __ATOMIC_RELAXED);
             if (args->structureInputSize == 1 && room >= SHR_REPLY_BYTES
                 && shr_reply(static_cast<uint8_t *>(args->structureOutput), command, __atomic_load_n(&gState, __ATOMIC_ACQUIRE), nowUs()))
                 args->structureOutputSize = SHR_REPLY_BYTES;
@@ -143,7 +146,7 @@ IOReturn AmethystSensorHid::newUserClient(task_t task, void *security, UInt32 ty
     if (!client) return kIOReturnNoMemory;
     if (!client->initWithTask(task, security, type, properties) || !client->attach(this)) {client->release(); return kIOReturnError;}
     if (!client->start(this)) {client->detach(this); client->release(); return kIOReturnError;}
-    __atomic_fetch_add(&gStats[5], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&gCounts[1], 1u, __ATOMIC_RELAXED);
     *handler = client;
     return kIOReturnSuccess;
 }
@@ -167,8 +170,16 @@ void amethyst_sensor_hid_motion(unsigned kind, const int32_t q16[3]) {
     shr_motion(r, q16);
     device->send(r, sizeof r);
 }
+// report: SHR_COMPASS_BYTES; to: SHR_FUSED6 or SHR_FUSED9
+void amethyst_sensor_hid_fused(unsigned kind, const uint8_t *report) {
+    uint8_t r[SHR_FUSED9_BYTES];
+    AmethystSensorHid *device = kind == SHR_FUSED6 || kind == SHR_FUSED9 ? __atomic_load_n(&gDevices[kind], __ATOMIC_ACQUIRE) : nullptr;
+    if (!device) return;
+    if (kind == SHR_FUSED6) shr_fused6(r, report); else shr_fused9(r, report);
+    device->send(r, kind == SHR_FUSED6 ? SHR_FUSED6_BYTES : SHR_FUSED9_BYTES);
+}
 void amethyst_sensor_hid_row(char *line, size_t size) {
-    snprintf(line, size, "[sens-hid] state=%d rep=%u/%u/%u/%u bad=%u/%x client=%u cmd=%u", gState, gStats[0], gStats[1], gStats[2], gStats[3], gStats[4], gStats[7],
-             gStats[5], gStats[6]);
+    snprintf(line, size, "[sens-hid] state=%d rep=%u/%u/%u/%u/%u/%u bad=%u/%x client=%u cmd=%u", gState, gStats[0], gStats[1], gStats[2], gStats[3], gStats[4], gStats[5],
+             gCounts[0], gCounts[3], gCounts[1], gCounts[2]);
 }
 }

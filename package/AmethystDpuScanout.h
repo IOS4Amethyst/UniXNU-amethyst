@@ -263,6 +263,19 @@ void amethyst_scan_unlink(IOMemoryDescriptor *companion) {
     for (unsigned i = 0; i < found; ++i) companion->release();      // the caller holds its own reference
     if (found) native_board_packed[10] = native_board_packed[10] + found;
 }
+// The driver draws into the surface itself again (a turned screen buffer): no companion until it links a new one.
+int amethyst_scan_forget(uint64_t anchor) {
+    using namespace amethyst_scan;
+    if (!gLinkLock || !anchor) return kIOReturnUnsupported;
+    IOMemoryDescriptor *old = nullptr;
+    IOLockLock(gLinkLock);
+    for (Link &link : gLinks) if (link.memory && link.anchor == anchor) {old = link.memory; link = {}; break;}
+    IOLockUnlock(gLinkLock);
+    if (!old) return kIOReturnNotFound;
+    old->release();
+    native_board_packed[10] = native_board_packed[10] + 1;
+    return kIOReturnSuccess;
+}
 // The companion of a surface, with a reference for the caller.
 IOMemoryDescriptor *native_board_scan_companion(uint64_t anchor, uint32_t layout[3]) {
     using namespace amethyst_scan;

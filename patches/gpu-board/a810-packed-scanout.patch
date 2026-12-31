@@ -1,24 +1,48 @@
 --- a/NativeAdreno/NativeAdrenoUserClient.cpp
 +++ b/NativeAdreno/NativeAdrenoUserClient.cpp
-@@ -779,6 +779,9 @@
+@@ -196,6 +196,9 @@
+     const Entry &entry=at(token-1);
+     return entry.used && entry.token==token?entry.mapping_leases:0;
+ }
++/* amethyst: flags bits 10..11 tell the driver whether the display can show compressed pictures (2: for every process). Upstream's sysctl for it is
++ * refused by the app sandboxes; this reply reaches every process that may use the GPU. */
++extern "C" bool native_board_scan_packed_ready(void) __attribute__((weak_import));
+ IOReturn NativeAdrenoUserClient::query(NativeAdrenoAbiParams *params)
+ {
+     if(!params)return kIOReturnBadArgument;
+@@ -204,7 +207,9 @@
+     params->abi_version=NativeAdrenoAbiVersion;
+     params->input_bits=input_bits_;params->output_bits=output_bits_;
+     params->flags=NativeAdrenoParamsHostImport|(ownedCoherent()?NativeAdrenoParamsOwnedCoherent:0u)|
+-        (NativeAdrenoMemory::memoryPressure()?NativeAdrenoParamsMemoryPressure:0u);params->max_bo_bytes=maxBoBytes();
++        (NativeAdrenoMemory::memoryPressure()?NativeAdrenoParamsMemoryPressure:0u)|
++        (native_board_scan_packed_ready && native_board_scan_packed_ready()?2u<<10:0u);
++    params->max_bo_bytes=maxBoBytes();
+     return kIOReturnSuccess;
+ }
+ /* Per client slot (4, the kernel's own client last): [0] live objects now, [1] their peak, [2] refused BoAllocs, [3] last refusal status,
+@@ -779,6 +784,10 @@
  extern "C" {volatile uint32_t native_adreno_tiletime[16];}
  /* T60: the client's passes by size with the autotune's draws and samples passed (SetMetadata tagged FRAG, 16 words). */
  extern "C" {volatile uint32_t native_adreno_fragstats[16];}
 +/* amethyst: which imported surfaces the display shows, and the compressed picture that belongs to one (AmethystDpuScanout.h). The requests are
-+ * upstream's: "DPUQ" asks about a surface; "UBWC", the companion's handle, then pixel offset, pixel pitch, flag pitch and size. */
++ * upstream's: "DPUQ" asks about a surface; "UBW0" ends the link, the surface itself is shown again; "UBWC", the companion's handle, then pixel offset, pixel pitch, flag pitch and size. */
 +extern "C" int amethyst_scan_link(uint64_t anchor,IOMemoryDescriptor *companion,uint64_t bytes,const uint32_t *layout) __attribute__((weak_import));
++extern "C" int amethyst_scan_forget(uint64_t anchor) __attribute__((weak_import));
  IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *request)
  {
      if(!request)return kIOReturnBadArgument;
-@@ -810,6 +813,19 @@
+@@ -810,6 +819,21 @@
      if(request->reserved || request->bytes>NativeAdrenoAbiMetadataBytes)return kIOReturnBadArgument;
      Entry *entry=find(request->handle);
      if(!entry || entry->unreleasable)return kIOReturnBadArgument;
 +    const bool ask=request->bytes==4 && !memcmp(request->text,"DPUQ",4),link=request->bytes==28 && !memcmp(request->text,"UBWC",4);
-+    if(entry->imported && (ask || link)) {
++    const bool forget=request->bytes==4 && !memcmp(request->text,"UBW0",4);
++    if(entry->imported && (ask || link || forget)) {
 +        if(!amethyst_scan_link)return kIOReturnUnsupported;
 +        if(!entry->memory.spanCount())return kIOReturnBadArgument;
 +        const uint64_t anchor=entry->memory.spans()[0].physical;
++        if(forget)return amethyst_scan_forget?amethyst_scan_forget(anchor):kIOReturnUnsupported;
 +        if(ask)return amethyst_scan_link(anchor,nullptr,0,nullptr);
 +        uint64_t handle=0;uint32_t layout[4]={};
 +        memcpy(&handle,request->text+4,sizeof(handle));memcpy(layout,request->text+12,sizeof(layout));

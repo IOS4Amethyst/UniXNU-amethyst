@@ -346,9 +346,8 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
     if(!properties)return nullptr;
     const char *keys[]={"IOSurfaceWidth","IOSurfaceHeight","IOSurfaceBytesPerRow",
                         "IOSurfaceBytesPerElement","IOSurfacePixelFormat","IOSurfaceAllocSize"};
-    // Not the screen's own format ('BGRA'): CoreAnimation takes a default surface of that format into its screen buffers and marks it as one the
-    // GPU may draw turned (MTLTextureDescriptor rotation, IOMFBDisplay::finish_update). Only Apple's GPU can, so the first frame of a turned
-    // phone failed on that buffer, over and over, and the picture stood still. 'RGBA' is as black, and is never adopted.
+    // Not the screen's own format ('BGRA'): CoreAnimation takes a default surface of that format into its screen buffers. 'RGBA' is as black and
+    // is never adopted. (This was once meant to cure the frozen rotated screen; the cause was the driver refusing turned screen buffers.)
     const uint32_t format=0x52474241;
     const uint64_t values[]={width,height,stride,4,format,bytes};
     bool valid=true;
@@ -576,7 +575,7 @@ for stem in ('QcomGlink', 'QcomMdt', 'QcomQmp', 'QcomSmem', 'QcomSmp2p', 'Activi
 sensor_flags = ('-I', str(SENSOR_KIT / 'upstream')) + wifi_flags
 compile_cpp(SENSOR_KIT / 'AmethystSensors.cpp', OUT / 'AmethystSensors.o', sensor_flags + touch_cpp_kept)
 touch_objects += [OUT / 'AmethystSensors.o', sensor_hid_late]
-for stem in ('SensorsCore', 'SensorsSsc', 'SensorsPb', 'SensorsFixed', 'SensorsOrient', 'SensorsCompassStub', 'SensorsRpc', 'SensorsPack'):
+for stem in ('SensorsCore', 'SensorsSsc', 'SensorsPb', 'SensorsFixed', 'SensorsOrient', 'SensorsCompass', 'SensorsRpc', 'SensorsPack'):
     compile_c(SENSOR_KIT / 'upstream' / (stem + '.c'), OUT / (stem + '.o'), sensor_flags + touch_c_kept)
     touch_objects.append(OUT / (stem + '.o'))
 # The modem (package/modem; nothing runs without /chosen amethyst-modem). ModemCore.c is compiled below, for the video hardware too.

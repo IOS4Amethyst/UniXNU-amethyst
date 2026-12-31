@@ -10,6 +10,7 @@ void amethyst_sensor_hid_static_init(void) __asm__("__GLOBAL__sub_I_AmethystSens
 IOService *amethyst_sensor_hid_allocate(unsigned kind);                 // SHR_*
 void amethyst_sensor_hid_orientation(int state);
 void amethyst_sensor_hid_motion(unsigned kind, const int32_t q16[3]);
+void amethyst_sensor_hid_fused(unsigned kind, const uint8_t *report);     // SHR_FUSED6 or SHR_FUSED9; the 88 bytes of SensorsCompass.c
 void amethyst_sensor_hid_row(char *line, size_t size);
 // AmethystSensors.cpp
 void amethyst_sensor_demand(unsigned kind, uint32_t interval_us);

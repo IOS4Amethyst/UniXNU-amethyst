@@ -225,6 +225,14 @@ uint64_t gTestStart, gTestLine;
 void hubSample(void *, const SnsSample *s) {
     if (s->kind >= PaganiSensorKinds) return;
     if ((gHid & 1u << s->kind) && s->kind <= PaganiSensorMag && gDemand[s->kind]) amethyst_sensor_hid_motion(s->kind, s->value);
+    // Bit 128: what the light sensor on the back reports, for a decision about automatic brightness. The one under the screen only ever said 0.
+    static uint32_t logged;
+    if ((gMode & 128) && s->kind == PaganiSensorLight && logged < 60 && (!gSamples[s->kind] || s->value[0] != gLast[s->kind].value[0])) {
+        ++logged;
+        char line[60];
+        snprintf(line, sizeof line, "[sensors] back light %d raw %d n=%u", s->value[0], s->value[1], gSamples[s->kind]);
+        trace(nullptr, line);
+    }
     gLast[s->kind] = *s;
     ++gSamples[s->kind];
 }
@@ -381,6 +389,7 @@ bool startHub() {
     config.log = 1;
     for (unsigned i = 0; i < 3; ++i) sfx_axes_identity(&config.axes[i]);
     for (unsigned i = 0; i < sizeof types / sizeof *types; ++i) strlcpy(config.type[i], types[i], sizeof config.type[i]);
+    if (gMode & 128) strlcpy(config.type[PaganiSensorLight], "ambient_light_back", sizeof config.type[0]);
     if (gMode & 64) {
         config.compass = 1;
         config.compass_mode = SNS_COMPASS_MODE_FUSION;
@@ -403,7 +412,7 @@ bool startHub() {
 extern "C" void amethyst_sensors_start(void) {
     static volatile uint32_t once;
     if (__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) return;
-    if (!amethyst_chosen_u32("amethyst-sensors", &gMode) || !(gMode &= 127)) return;
+    if (!amethyst_chosen_u32("amethyst-sensors", &gMode) || !(gMode &= 255)) return;
     native_sensor_stats[0] = (int32_t)gMode;
     native_sensor_lines = static_cast<char *>(IOMallocZeroData(kLines * kLineBytes));
     if ((gMode & 1) && !startRpc()) native_sensor_stats[11] = -12;

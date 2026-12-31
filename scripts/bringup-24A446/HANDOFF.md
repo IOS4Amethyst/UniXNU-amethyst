@@ -1,9 +1,20 @@
-# iOS 27 on amethyst: current state (2026-12-28)
+# iOS 27 on amethyst: current state (2026-12-31)
 
 iOS 27.0.1 (`24A446`), iPhone17,2 / D94AP identity, 16 KB pages, started from RAM with `fastboot boot`. Older entries, from the
 iPhone15,4 images to b43, are in [HISTORY.md](HISTORY.md). User-visible status is in the [README](../../README.md).
 
-## Last image tested on the phone: `gpu42-16kaud67-clockfix`
+## Last image tested on the phone: `perf-sensors-s13-packed-land-saved` (2026-12-31)
+
+- Kernel: this tree, kernel `sensors-s13`, with the GPU archive rebuilt from the patches here. Metal driver: NativeMetal `710fe11`.
+- Switches in `/chosen`: `amethyst-sensors=115`, `amethyst-l3=2`, `amethyst-gpu-bank=14`, `amethyst-scan-packed=1`. All are off by default.
+- Works: rotation, compass and level, edge swipes in both directions, glass elements in landscape, the compressed screen buffer
+  (a full-screen tiled pass takes 2.1 ms instead of 4.4), the lock screen wallpaper in portrait.
+- Fixed: drawings were lost when the kernel answered "busy" (missing wallpaper). `a810-submit-retry.patch` waits and submits again.
+- Open: no lock screen wallpaper in landscape or after using it (cause not known); landscape is not faster with the compressed turned
+  picture; 1080p60 video drops about 19 % of its frames although GPU, display and decoder keep up.
+- Every boot, `lsd` registers all apps again and Shortcuts then indexes about 400. `ls-store-reuse=1` should end that; not run on the phone.
+
+## Earlier: `gpu42-16kaud67-clockfix`
 
 - Kernel: this tree. Metal driver: [NativeMetal](https://github.com/IOS4Amethyst/NativeMetal) `17e5d03` (its `main`).
 - Result: the lock screen's glass clock is back, Safari's tab view is right, WebGL pages start in seconds instead of a minute.
@@ -30,14 +41,14 @@ iPhone15,4 images to b43, are in [HISTORY.md](HISTORY.md). User-visible status i
   that pass is not known. Everything is drawn directly, not in tiles.
 - **Shader compile time.** 32 WebGL shader libraries take 16 s (88 s before), still about 0.5 s each.
 - **5 GHz join** can go unanswered.
-- **Persistent Data** is in the tree but off, and has not been tested on the phone. `sheng-data-persist=0` everywhere.
-- Bluetooth, USB and modem code is off or incomplete. No microphone, motion sensors or cameras.
+- **Persistent Data** works on the phone and is off by default (`sheng-data-persist=0`).
+- **Modem:** registers on LTE and carried test data, off by default. iOS has no mobile data. No cameras, light or proximity sensor.
 
 ## Building
 
-- Kernel: [OBJECT-BUILD.md](../../OBJECT-BUILD.md) for Linux, or `ios27-kernel.yml` with `gpu_full_link=true`. Then `prepare-d94-kernel.py`.
+- Kernel: [scripts/local-linux-build](../local-linux-build/README.md) for Linux (this is how the tested kernels are made; see also [OBJECT-BUILD.md](../../OBJECT-BUILD.md)), or `ios27-kernel.yml` with `gpu_full_link=true`. Then `prepare-d94-kernel.py`.
 - **The GPU archive pinned in `scripts/prepare-d94-gpu-link.py` is older than the patches here.** It has neither the driver map call nor the
-  two service classes. Build and qualify it again (`d94-gpu-compile.yml`) before expecting a CI kernel to match the image above.
+  two service classes, nor the submit retry, the LPDDR4X bank setting or the compressed screen support. Build and qualify it again (`d94-gpu-compile.yml`) before expecting a CI kernel to match the image above.
 - Driver: `d94-native-metal-addon.yml` with `nativemetal_ref`.
 - The command line has room for 1,023 bytes.
 

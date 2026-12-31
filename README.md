@@ -16,11 +16,11 @@ Device port of [UniXNU](https://github.com/UniXNU/UniXNU) for the Xiaomi Redmi N
 | Fallback OS target | iPadOS 17.7.11 (`21H461`) |
 | Device repository | [IOS4Amethyst/UniXNU-amethyst](https://github.com/IOS4Amethyst/UniXNU-amethyst) |
 | UEFI repository | [IOS4Amethyst/uefi-amethyst](https://github.com/IOS4Amethyst/uefi-amethyst/tree/amethyst) |
-| Status | **iOS 27 boots from RAM to the lock screen and home screen with 16 KB pages; GPU, touch, buttons, sound, haptics, Wi-Fi, video decoding and battery level work** |
+| Status | **iOS 27 boots from RAM to the lock screen and home screen with 16 KB pages; GPU, touch, buttons, sound, microphone, haptics, Wi-Fi, Bluetooth, USB, motion sensors, video decoding, saved data and passcode work** |
 
-## iOS 27 status (2026-12-28)
+## iOS 27 status (2026-12-31)
 
-**gpu42-16kaud67-clockfix** boots to the home screen with 16 KB CPU pages (`ios27_data_16k_defconfig`), the
+**perf-sensors-s13-packed-land-saved** is the last image tested on the phone. It boots to the home screen with 16 KB CPU pages (`ios27_data_16k_defconfig`), the
 native page size of the D94 kernel and userspace.
 
 - **16 KB pages:** kernel, GPU driver and DarwinBoot all run with 16 KB pages; the 4 KB page-shift
@@ -33,7 +33,12 @@ native page size of the D94 kernel and userspace.
   motor (NativeIOA2Audio). iOS needs the D94 `product-id` in the device tree for its audio routes, and
   the Data seed's `CAEnableMedina=false` with it: otherwise SpringBoard aborts looking for the
   iPhone17,2's secure camera indicator.
-- **Wi-Fi:** joins WPA3 networks and shows Wi-Fi 6. The password box opens at once with the seed's sharingd entry.
+- **Wi-Fi:** joins WPA3 networks on 2.4 and 5 GHz by itself and sleeps with the screen off.
+- **Bluetooth and USB:** Bluetooth headphones play; over USB a PC sees an iPhone.
+- **Motion sensors:** accelerometer, gyroscope, compass and automatic rotation, through the audio DSP. They need the phone's own
+  settings files, which are not in this repository.
+- **Saved data and passcode:** optional. Data can stay between boots, and a passcode can be set, changed and turned off.
+- **Battery:** about 1 W with the screen off. The memory never reaches its deepest sleep yet.
 - **Safari:** pages, WebGL 2 and video work. The hardware decoder plays H.264; 1080p60 drops about 20 % of its frames.
 - **Heat:** the CPU and GPU slow down as the battery passes 41, 43 and 45 degrees.
 - **Keyboard:** the lag was a dictation query loop in UIKit; two seed preferences end it.
@@ -60,12 +65,13 @@ native page size of the D94 kernel and userspace.
 
 - **Speaker protection:** only a fixed 6 dB cut, no temperature or excursion limit. Avoid long loud
   playback.
-- **GPU:** some stutter remains, and full-screen drawing is slower than it should be.
-- **Wi-Fi:** a 5 GHz access point sometimes does not answer the join.
+- **GPU:** some stutter remains. Landscape is a little slower than portrait, and the lock screen wallpaper can be missing in landscape
+  or after using it.
+- **CPU load after a start:** iOS registers every app again at each boot, then indexes their Shortcuts actions.
 - **Power off from iOS panics** on the way down: launchd unmounts the system cryptex and then
   faults running code from it (`initproc exited`). Data is already unmounted; harmless.
-- **No persistence:** Data is fresh on every boot (`sheng-data-persist=0`). Saved Data is written but off and untested.
-- **Not implemented:** microphone, earpiece, Bluetooth, cellular, cameras, sensors, suspend.
+- **Data is fresh on every boot by default** (`sheng-data-persist=0`). Images with saved data are made separately.
+- **Not implemented:** earpiece, calls and mobile data in iOS, cameras, light and proximity sensor, fingerprint, full system sleep.
   Brightness levels use estimated panel values (2–500 nits).
 
 ### iOS 27 hardware support
@@ -75,7 +81,7 @@ native page size of the D94 kernel and userspace.
 | UEFI boot (`fastboot boot`) | ✅ Working | RAM only, nothing is flashed |
 | XNU kernel, SMP, CPU frequency | ✅ Working | RELEASE arm64e kernel with the D94 prelink |
 | 16 KB CPU pages | ✅ Working | `ios27_data_16k_defconfig` with the 16 KB DarwinBoot |
-| Root and Data | ✅ Working | Root from the `unixnu` partition; Data is volatile |
+| Root and Data | ✅ Working | Root from the `unixnu` partition; Data is volatile unless an image asks for saved data |
 | Display | ✅ Working | GPU-composited frames, scanned out directly |
 | Brightness | 🟡 Working | Calibration values are estimates |
 | GPU (Adreno 810, Metal) | 🟡 Working | WebGL 2 works; some stutter |
@@ -85,11 +91,17 @@ native page size of the D94 kernel and userspace.
 | Lock screen / Setup | ✅ Working | Setup skipped in-kernel; swipe up to the home screen |
 | Battery level / charging | 🟡 Working | Level updates while charging |
 | Keyboard | ✅ Working | Needs the seed's dictation entries (`scripts/bringup-24A446/seed-keyboard-dictation.py`) |
-| Persistence | ⏳ Untested | In the tree, off |
+| Saved data | ✅ Working | Off by default |
+| Passcode | ✅ Working | Off by default (`amethyst-keybag`, `amethyst-acm`) |
 | Speaker | ✅ Working | iOS sounds and volume. No real speaker protection yet, only a fixed 6 dB cut: avoid long loud playback |
 | Haptics | ✅ Working | The vibration motor as the iOS Actuator |
-| Wi-Fi | ✅ Working | WPA3 and Wi-Fi 6 |
-| Microphone, Bluetooth, cellular, cameras, sensors | ⏳ Not started | |
+| Wi-Fi | ✅ Working | WPA3 and Wi-Fi 6, 2.4 and 5 GHz |
+| Bluetooth | ✅ Working | Audio to headphones |
+| USB | ✅ Working | Apple's USB device stack |
+| Microphone, screen recording | ✅ Working | The start of a voice memo can stutter |
+| Motion sensors | ✅ Working | Off by default (`amethyst-sensors`); needs the phone's own settings files |
+| Cellular | 🟡 Experimental | Off by default. The modem registers on LTE and carried test data; iOS does not use it. See [`package/modem/README.md`](package/modem/README.md) |
+| Cameras, light and proximity sensor | ⏳ Not started | |
 
 Current work and open faults are in [`scripts/bringup-24A446/HANDOFF.md`](scripts/bringup-24A446/HANDOFF.md). Older
 records: [`HISTORY.md`](scripts/bringup-24A446/HISTORY.md) and [IOS27-BRINGUP.md](IOS27-BRINGUP.md).
@@ -180,7 +192,8 @@ in [ROOT-BRINGUP.md](ROOT-BRINGUP.md), [UFS-AUDIT.md](UFS-AUDIT.md) and
 - iPadOS 17 board default: automatic UFS controller takeover is off (`native-ufs-root=0`).
   The iOS 27 D94 test images set `native-ufs-root=1` to read the root from the `unixnu` partition.
   See [UFS-AUDIT.md](UFS-AUDIT.md).
-- iOS 27 images keep `sheng-data-persist=0`; the boot log is the only thing written to the phone.
+- iOS 27 images keep `sheng-data-persist=0` by default; then the boot log is the only thing written to the phone. Images with saved data
+  also write iOS's own Data volume in the `unixnu` partition. Android's partitions and the modem's are never written.
 - Proprietary firmware, IPSW-derived files and decrypted artifacts are kept out
   of git.
 

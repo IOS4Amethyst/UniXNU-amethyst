@@ -1,0 +1,26 @@
+diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
+index cfbf24f..abc7759 100644
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -655,6 +655,21 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
+     } else {
+         IOLockLock(g.lock);
+         status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;
++        /* Busy: the GPU was still working for another process when the table had to change, or the ring was full. Nothing was written. Turnip
++         * submits again by itself, NativeMetal counts the picture as failed and drops it (sensors-s12: no wallpaper on the lock screen, the
++         * poster draws once). So wait here, without the lock, until the work queued so far is done, and submit again, for up to 3 s. */
++        if(method==NativeAdrenoMethodSubmit && status==kIOReturnBusy && g.clock.now_us) {
++            const uint64_t began=g.clock.now_us(g.clock.cookie);
++            bool interrupted=false;
++            while(status==kIOReturnBusy && !interrupted && g.clock.now_us(g.clock.cookie)-began<3000000) {
++                const uint32_t queued=g.ring?g.ring->lastSubmitted():0;
++                IOLockUnlock(g.lock);
++                do interrupted=!g.clock.idle || g.clock.idle(g.clock.cookie);
++                while(!interrupted && fencePending(queued) && g.clock.now_us(g.clock.cookie)-began<3000000);
++                IOLockLock(g.lock);
++                status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;
++            }
++        }
+         if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)
+             if(NativeAdrenoClientRecord *record=clientRecord(connection->name_))
+                 if(connection->core_->windowPeak()>>20>record->peak_mib)record->peak_mib=uint32_t(connection->core_->windowPeak()>>20);

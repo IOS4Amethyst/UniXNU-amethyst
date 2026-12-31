@@ -346,7 +346,11 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
     if(!properties)return nullptr;
     const char *keys[]={"IOSurfaceWidth","IOSurfaceHeight","IOSurfaceBytesPerRow",
                         "IOSurfaceBytesPerElement","IOSurfacePixelFormat","IOSurfaceAllocSize"};
-    const uint64_t values[]={width,height,stride,4,0x42475241,bytes};
+    // Not the screen's own format ('BGRA'): CoreAnimation takes a default surface of that format into its screen buffers and marks it as one the
+    // GPU may draw turned (MTLTextureDescriptor rotation, IOMFBDisplay::finish_update). Only Apple's GPU can, so the first frame of a turned
+    // phone failed on that buffer, over and over, and the picture stood still. 'RGBA' is as black, and is never adopted.
+    const uint32_t format=0x52474241;
+    const uint64_t values[]={width,height,stride,4,format,bytes};
     bool valid=true;
     for(unsigned i=0;i<6 && valid;++i) {
         OSNumber *number=OSNumber::withNumber(values[i],64);
@@ -360,7 +364,7 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
     valid=status==kIOReturnSuccess && memory && memory->getLength()>=bytes &&
           native_legacy_surface_width(surface)==width && native_legacy_surface_height(surface)==height &&
-          native_legacy_surface_stride(surface)==stride && native_legacy_surface_format(surface)==0x42475241 &&
+          native_legacy_surface_stride(surface)==stride && native_legacy_surface_format(surface)==format &&
           native_legacy_surface_planes(surface)==0;
     printf("sheng-fb: default surface %p status 0x%x valid %u %ux%u stride %llu bytes %llu\\n",
            surface,status,valid,width,height,stride,bytes);

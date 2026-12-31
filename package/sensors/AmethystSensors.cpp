@@ -9,6 +9,7 @@
 // 8 take samples for the first two minutes (counts, and every 5 s one line with gravity, brightness and near/far),
 // 16 give iOS the orientation of the phone (automatic rotation), 32 the accelerometer, gyroscope and compass for apps (AmethystSensorHid.cpp).
 // With the screen off the orientation is not worked out, so the accelerometer rests then.
+#include <IOKit/IOCatalogue.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -283,6 +284,22 @@ void startHid(uint32_t wanted) {
     IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ull) : nullptr;
     OSSafeReleaseNULL(match);
     if (!resource) {trace(nullptr, "[sens-hid] no HID resource"); return;}
+    // Before the devices: the catalogue is asked when a device registers.
+    if (OSArray *rules = OSArray::withCapacity(SHR_KINDS)) {
+        char *text = static_cast<char *>(IOMallocData(1024));
+        for (unsigned k = 0; text && k < SHR_ORIENT; ++k) {
+            OSObject *rule = wanted & 1u << k && shr_rule(text, 1024, k) ? OSUnserializeXML(text, static_cast<OSString **>(nullptr)) : nullptr;
+            if (OSDictionary *d = OSDynamicCast(OSDictionary, rule)) rules->setObject(d);
+            OSSafeReleaseNULL(rule);
+        }
+        if (text) IOFreeData(text, 1024);
+        const unsigned count = rules->getCount();
+        const bool added = count && gIOCatalogue->addDrivers(rules);
+        char line[60];
+        snprintf(line, sizeof line, "[sens-hid] rules %u added %u", count, added);
+        trace(nullptr, line);
+        rules->release();
+    }
     uint32_t up = 0;
     for (unsigned k = 0; k < SHR_KINDS; ++k) {
         if (!(wanted & 1u << k)) continue;

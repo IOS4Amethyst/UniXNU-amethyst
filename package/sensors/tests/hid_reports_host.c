@@ -1,6 +1,7 @@
 // cc -Wall -Wextra -Werror -fsanitize=address,undefined -I.. -I../upstream hid_reports_host.c ../upstream/SensorsOrient.c && ./a.out
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "SensorHidReports.h"
 #include "SensorsOrient.h"
@@ -42,6 +43,14 @@ int main(void) {
     uint32_t us = 0;
     assert(shr_interval((const uint8_t[]){2, 0x10, 0x27, 0, 0, 0, 0, 0, 0}, 9, &us) && us == 10000);
     assert(shr_interval((const uint8_t[]){0x20, 0x4e, 0, 0, 0, 0, 0, 0}, 8, &us) && us == 20000 && !shr_interval(m, 3, &us));
+    char rule[1024];
+    for (unsigned k = 0; k < SHR_ORIENT; ++k) {
+        const unsigned n = shr_rule(rule, sizeof rule, k);
+        assert(n && n == strlen(rule) && strstr(rule, shr_kind(k)->product) && !strncmp(rule, "<dict>", 6) && !strcmp(rule + n - 7, "</dict>"));
+        assert(!shr_rule(rule, n, k) && shr_rule(rule, n + 1, k) == n);
+        if (getenv("SHR_RULES")) puts(rule);
+    }
+    assert(!shr_rule(rule, sizeof rule, SHR_ORIENT));
     // The poses measured on this phone (s6; Android's frame, m/s2), as iOS's 16.16 g: upright, top to the left, screen up.
     static const struct {double v[3]; int state;} poses[] = {{{0.3, 7.8, 5.6}, SNO_PORTRAIT}, {{9.0, 0.4, 3.5}, SNO_LANDSCAPE_LEFT}, {{0, 0.1, 9.8}, SNO_FACE_UP},
         {{-9.0, 0.4, 3.5}, SNO_LANDSCAPE_RIGHT}, {{0.3, -7.8, 5.6}, SNO_UPSIDE_DOWN}};

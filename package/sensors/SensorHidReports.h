@@ -29,6 +29,19 @@ static inline const ShrKind *shr_kind(unsigned kind) {
         {kShrMag, sizeof kShrMag, 0xff00, 0x0a, "Compass"}, {kShrOrient, sizeof kShrOrient, 0x0020, 0x8a, "Orientation"}};
     return kind < SHR_KINDS ? &kinds[kind] : NULL;
 }
+// iOS starts its event driver only for devices a matching rule names, and no rule of its own names Apple's motion usages without Apple's motion
+// processor: an app then finds no accelerometer ("service is not ready"). One rule per motion device, for IOHIDFamily's own driver, tied to our
+// product names. The orientation has a driver already. Rules as in UniXNU/QcomQshSensors SensorsHid.c. Returns the length, 0 if it does not fit.
+static inline unsigned shr_rule(char *out, size_t room, unsigned kind) {
+    const ShrKind *k = shr_kind(kind);
+    if (!k || kind == SHR_ORIENT) return 0;
+    const int n = snprintf(out, room, "<dict><key>IOClass</key><string>IOHIDEventDriver</string><key>IOProviderClass</key><string>IOHIDInterface</string>"
+        "<key>CFBundleIdentifier</key><string>com.apple.iokit.IOHIDFamily</string><key>IOProbeScore</key><integer>6000</integer>"
+        "<key>IOPropertyMatch</key><dict><key>Product</key><string>%s</string><key>Transport</key><string>ADSP</string></dict>"
+        "<key>DeviceUsagePairs</key><array><dict><key>DeviceUsagePage</key><integer>%u</integer><key>DeviceUsage</key><integer>%u</integer></dict></array></dict>",
+        k->product, k->page, k->usage);
+    return n > 0 && (size_t)n < room ? (unsigned)n : 0;
+}
 static inline void shr_put(uint8_t *out, uint64_t v, unsigned bytes) {for (unsigned i = 0; i < bytes; ++i) out[i] = (uint8_t)(v >> (8 * i));}
 static inline void shr_motion(uint8_t out[SHR_MOTION_BYTES], const int32_t q16[3]) {
     out[0] = 1;

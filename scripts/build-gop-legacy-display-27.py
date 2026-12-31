@@ -720,12 +720,17 @@ if os.environ.get('AMETHYST_VIDEO') == '1':
                 IRIS / 'amethyst/AmethystVideoTest.c', *sorted((IRIS / 'src').glob('*.c')), iris_linux / 'iris_vpu_buffer.c'):
         compile_c(src, IRIS_OUT / (src.stem + '.o'), video_flags + touch_c_kept)
         touch_objects.append(IRIS_OUT / (src.stem + '.o'))
-    for src in (VIDEO_KIT / 'AmethystVideo.cpp', IRIS / 'kernel/IrisMedia.cpp', IRIS / 'kernel/VtHost.cpp', IRIS / 'kernel/VtParavirt.cpp'):
+    CAMERA_KIT = ROOT / 'kits' / KIT / 'camera'     # uses the video driver's SMMU code; nothing runs without /chosen amethyst-camera
+    video_flags += ('-I', str(CAMERA_KIT))
+    for src in (CAMERA_KIT / 'CameraClock.c', CAMERA_KIT / 'CameraRaw.c'):
+        compile_c(src, IRIS_OUT / (src.stem + '.o'), video_flags + touch_c_kept)
+        touch_objects.append(IRIS_OUT / (src.stem + '.o'))
+    for src in (CAMERA_KIT / 'AmethystCamera.cpp', VIDEO_KIT / 'AmethystVideo.cpp', IRIS / 'kernel/IrisMedia.cpp', IRIS / 'kernel/VtHost.cpp', IRIS / 'kernel/VtParavirt.cpp'):
         compile_cpp(src, IRIS_OUT / (src.stem + '.o'), video_flags + touch_cpp_kept)
     # Registered under the kext lock when step 8 is reached (VtParavirt.cpp VT_BOARD_REGISTER).
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_VtParavirt.cpp',
          IRIS_OUT / 'VtParavirt.o', IRIS_OUT / 'VtParavirt.late.o'])
-    touch_objects += [IRIS_OUT / (stem + '.o') for stem in ('AmethystVideo', 'IrisMedia', 'VtHost', 'VtParavirt.late')]
+    touch_objects += [IRIS_OUT / (stem + '.o') for stem in ('AmethystCamera', 'AmethystVideo', 'IrisMedia', 'VtHost', 'VtParavirt.late')]
     print('Video: QcomIris for SM7635 built (off without its switch)')
 else:
     compile_c(ROOT / 'kits' / KIT / 'video/AmethystVideoOff.c', OUT / 'AmethystVideoOff.o', touch_c_kept)

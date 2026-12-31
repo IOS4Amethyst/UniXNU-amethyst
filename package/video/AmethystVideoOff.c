@@ -16,3 +16,5 @@ int amethyst_video_wanted(void);
 int amethyst_video_wanted(void) {return 0;}
 void amethyst_video_start(void);
 void amethyst_video_start(void) {}
+void amethyst_camera_start(void);
+void amethyst_camera_start(void) {}

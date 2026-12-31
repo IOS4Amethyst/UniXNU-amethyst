@@ -657,9 +657,14 @@ void runShared() {
         rc = voteLevels(r.client, r.x, r.y, r.a, r.b);
         if (!rc && !gVoteDone) rc = -60;
     } else if (r.op == SharedOpBcm) {
+        // MM1 with several users: r.client is this one's bit, r.a whether it wants the bus. Only this thread touches the set.
+        static uint32_t mm1Users;
+        const uint32_t users = r.a ? mm1Users | r.client : mm1Users & ~r.client;
+        if (r.client) r.a = users ? 1u << 30 | 1u << 29 | 1u : 1u << 30;   // commit, valid, the enable mask (milos.c); commit alone drops it
         QcomRpmhResource bcm;
         rc = qcom_cmd_db_find(gDb, kCmdDbSize, r.x, &bcm) ? -2 : voteResources(bcm, bcm, r.a, r.a, 1);
         if (!rc && !gVoteDone) rc = -60;
+        if (r.client && (!rc || users == (users & mm1Users))) mm1Users = users;    // a failed wish is not kept, a failed drop is
     } else if (r.op == SharedOpAoss) {
         rc = asteroids_remote::qmp(r.x);
     } else if (r.op == SharedOpSmem) {
@@ -895,6 +900,11 @@ extern "C" int amethyst_shared_rails(uint32_t client, const char *a, uint32_t le
 extern "C" int amethyst_shared_bcm(const char *name, uint32_t value) {
     if (!name) return -22;
     SharedRequest r = {}; r.op = SharedOpBcm; r.x = name; r.a = value;
+    return sharedCall(r);
+}
+extern "C" int amethyst_shared_mm1(uint32_t client, bool on) {
+    if (!client || client > 31) return -22;
+    SharedRequest r = {}; r.op = SharedOpBcm; r.x = "MM1"; r.client = 1u << client; r.a = on;
     return sharedCall(r);
 }
 extern "C" int amethyst_shared_aoss(const char *message) {

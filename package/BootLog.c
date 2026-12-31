@@ -1924,8 +1924,8 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   if (&amethyst_video_stats && amethyst_video_stats[3]) {
     char row[240];
     const volatile int32_t *n = amethyst_video_stats;
-    snprintf(row, sizeof row, "[video] st=%d/%d fail=%d err=%d dom=%x irq=%d/%d core=%d sys=%x rec=%d fw=%d/%dK clk=%x scm=%x/%x tlb=%x pg=%d buf=%d test=%x hfi=%x own=%d",
-             n[0], n[3], n[1], n[2], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16], n[17], n[18], n[19], n[20]);
+    snprintf(row, sizeof row, "[video] st=%d/%d fail=%d err=%d dom=%x irq=%d/%d core=%d sys=%x rec=%d fw=%d/%dK clk=%x scm=%x/%x tlb=%x pg=%d buf=%d test=%x hfi=%x own=%d mhz=%d",
+             n[0], n[3], n[1], n[2], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16], n[17], n[18], n[19], n[20], n[21]);
     at = put(out, at, cap, row, sizeof row);
     const volatile uint32_t *u = amethyst_video_survey;
     snprintf(row, sizeof row, "[video-survey] id=%x/%x/%x scr0=%x free=%d busy=%d:%x/%x gcc=%x/%x/%x gdsc=%x/%x pll=%x/%x mvs0=%x",

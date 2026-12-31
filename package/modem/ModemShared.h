@@ -5,6 +5,7 @@
  * -60 no answer in time, -2 no such name, -22 bad argument. TCS 0 (AsteroidsWifi.cpp) and TCS 2 (touch) stay with their owners. */
 #ifndef AMETHYST_MODEM_SHARED_H
 #define AMETHYST_MODEM_SHARED_H
+#include <stdbool.h>
 #include <stdint.h>
 #include "ModemCore.h"
 #include "QcomSmem.h"
@@ -19,6 +20,8 @@ int amethyst_shared_ready(void);   /* 1 usable, 0 not yet, -1 failed */
 /* This client's wish for one or two ARC rails (cmd-db names, RPMh level values, 0 drops it); the highest wish of all clients is sent. */
 int amethyst_shared_rails(uint32_t client, const char *a, uint32_t level_a, const char *b_or_null, uint32_t level_b);
 int amethyst_shared_bcm(const char *name, uint32_t value);   /* a bus clock resource, its raw command word; one user per name */
+/* The media bus (MM1) has several users: on while at least one client wants it. */
+int amethyst_shared_mm1(uint32_t client, bool on);
 int amethyst_shared_aoss(const char *message);
 int amethyst_shared_smem_alloc(const QcomSmemPartition *part, uint16_t item, uint32_t bytes);   /* 0 also when it exists */
 const QcomSmem *amethyst_shared_smem(void);

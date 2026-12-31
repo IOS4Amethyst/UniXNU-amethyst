@@ -39,14 +39,15 @@ int asteroids_modem_file(const char *path, uint8_t **data, size_t *size) __attri
 /* package/modem/ModemShared.h */
 int amethyst_shared_ready(void) __attribute__((weak_import));
 int amethyst_shared_rails(uint32_t client, const char *a, uint32_t level_a, const char *b, uint32_t level_b) __attribute__((weak_import));
-int amethyst_shared_bcm(const char *name, uint32_t value) __attribute__((weak_import));
+bool amethyst_chosen_u32(const char *name, uint32_t *value);
+int amethyst_shared_mm1(uint32_t client, bool on) __attribute__((weak_import));
 int amethyst_shared_scm(uint32_t service, uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c, uint64_t d, int64_t *x0,
                         uint64_t *x1) __attribute__((weak_import));
 int vt_paravirt_attach(void) __attribute__((weak_import));
 /* [0] last step passed, [1] step that failed, [2] its error, [3] limit, [4] bank | asid << 8 | output bits << 24, [5] interrupts, [6] thread
  * passes, [7] core state, [8] last system error, [9] recoveries, [10] firmware load result, [11] firmware KiB, [12] clock step that failed |
  * value << 8, [13] secure call x0, [14] its x1, [15] last table status, [16] mapped 4 KiB pages, [17] live buffers, [18] test step |
- * different samples << 8, [19] HFI error, [20] owner state */
+ * different samples << 8, [19] HFI error, [20] owner state, [21] MHz */
 volatile int32_t amethyst_video_stats[24];
 /* Step 1's readings: [0] SMMU ID0, [1] ID1, [2] ID2, [3] sCR0, [4] free groups, [5] group of a video stream (-1 none), [6] its SMR, [7] its
  * S2CR, [8] GCC video AHB, [9] XO, [10] AXI0, [11] MVS0C GDSCR (0xffffffff: not read, its bus clock is off), [12] MVS0 GDSCR, [13] PLL0 mode,
@@ -61,9 +62,23 @@ volatile uint32_t amethyst_video_trace[25];
 namespace {
 constexpr uint64_t kCarveout = 0x9d400000, kCarveoutSize = 0x700000;
 constexpr uint32_t kIntid = 32 + QCOM_IRIS_SPI;
-constexpr uint32_t kMvs0Hz = 720000000u;             // /3: 240 MHz, the lowest stock rate (msm_vidc_volcano.c:6052)
-constexpr uint32_t kLevelCx = 64, kLevelMx = 128;    // LOW_SVS and SVS: milos.dtsi opp-240000000, videocc-volcano.c rate_max of 720 MHz
-constexpr uint32_t kBcmOn = 1u << 30 | 1u << 29 | 1u, kBcmOff = 1u << 30;   // commit, valid, MM1's enable mask (milos.c); commit alone drops it
+// The stock rates (msm_vidc_volcano.c:6052) with their rails (iris_opp_table in milos.dtsi, videocc-volcano.c rate_max). The clock is the
+// PLL's, divided by 3. /chosen amethyst-video-mhz picks one; without it the lowest, enough for 1080p60.
+constexpr struct Speed {uint32_t mhz, mvs0Hz, cx, mx;} kSpeeds[] = {
+    {240, 720000000u, 64, 128}, {338, 1014000000u, 128, 128}, {366, 1098000000u, 192, 128}, {444, 1332000000u, 256, 192}};
+const Speed &speed()
+{
+    static const Speed *chosen;     // the same answer from every caller
+    if (!chosen) {
+        uint32_t mhz = 0;
+        const Speed *found = &kSpeeds[0];
+        if (amethyst_chosen_u32("amethyst-video-mhz", &mhz))
+            for (const Speed &one : kSpeeds) if (one.mhz == mhz) found = &one;
+        chosen = found;
+        amethyst_video_stats[21] = static_cast<int32_t>(found->mhz);
+    }
+    return *chosen;
+}
 constexpr uint32_t kSharedClient = 3;                // ModemShared.h has 0 WPSS, 1 modem, 2 IPA
 constexpr uint32_t kUbwcHbb = 14;                    // GUESS: LPDDR4X (msm_vidc_volcano.c:6346 takes 14 for it, 15 for LPDDR5)
 constexpr unsigned kPipes = 2;
@@ -226,15 +241,15 @@ constexpr uint32_t kSvcBoot = 0x01, kBootSetRemoteState = 0x0a, kSvcMp = 0x0c, k
 int vote(bool on)
 {
     if (v.voted == on) return 0;
-    if (!amethyst_shared_ready || !amethyst_shared_rails || !amethyst_shared_bcm) return -11;
+    if (!amethyst_shared_ready || !amethyst_shared_rails || !amethyst_shared_mm1) return -11;
     int rc = 0;
     if (on) {
         v.voted = true;   // from here a drop is owed
-        rc = amethyst_shared_rails(kSharedClient, "mx.lvl", kLevelMx, "cx.lvl", kLevelCx);
-        if (!rc) rc = amethyst_shared_bcm("MM1", kBcmOn);
+        rc = amethyst_shared_rails(kSharedClient, "mx.lvl", speed().mx, "cx.lvl", speed().cx);
+        if (!rc) rc = amethyst_shared_mm1(kSharedClient, true);
         if (!rc) return 0;
     }
-    (void)amethyst_shared_bcm("MM1", kBcmOff);
+    (void)amethyst_shared_mm1(kSharedClient, false);
     (void)amethyst_shared_rails(kSharedClient, "cx.lvl", 0, "mx.lvl", 0);
     v.voted = false;
     return rc;
@@ -243,7 +258,7 @@ int clockFailure() {amethyst_video_stats[12] = (int32_t)(v.cc.failed_step | v.cc
 int powerOnController(void *)
 {
     if (const int rc = vote(true)) return rc;
-    if (amethyst_video_cc_configure(&v.ccIo, &v.cc, kMvs0Hz) && amethyst_video_cc_controller_on(&v.ccIo, &v.cc)) return 0;
+    if (amethyst_video_cc_configure(&v.ccIo, &v.cc, speed().mvs0Hz) && amethyst_video_cc_controller_on(&v.ccIo, &v.cc)) return 0;
     (void)clockFailure();
     (void)vote(false);
     return -EIO;

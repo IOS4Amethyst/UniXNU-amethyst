@@ -178,6 +178,38 @@ the text is logged (it may name the account), so the line reads
 "codes=ICLOUD_UNSUPPORTED_DEVICE" when that is the refusal, or "codes=none"
 when it is some other 409. Diagnostics only: no change to the sign-in flow,
 nac_macos_version_for_build() is untouched (25F84 -> 26.6).
+
+kaud183b (boot B34969AD, the same kaud183 image, after the user accepted the
+iCloud terms on the account): the 409 is gone. Preferences's sign-in went out
+with nas=0 nas_e=0 and came back HTTP 400 reason=3005 ("could not communicate
+with the server", the 400 alert); AATokenExchWire/AATokenExchResp show nas=0
+nas_e=0 at 08:14:00.501 and .554 and 08:14:00.550 opened the sapd nac backoff.
+The same boot, sapd's own lines: 08:14:00.501 "absinthe sign nil (http=0
+resp=0 conn_err=0 in_len=692)" - the loopback POST got no answer at all - then
+08:14:00.570 "Unicorn x86-64 NAC engine ready", 08:14:00.639 "NAC handshake
+#1 OK in 3587 ms", 08:14:00.712 "signed #1 (692 B -> 1221 B, type=0x02)", and
+no retry after that because the 1.2 s nac backoff (sapd_absinthe backoff) was
+already open and the sign-in had given up.
+
+So the engine is created lazily inside the first /absinthe-sign handler
+(NacService::ensure_engine_locked -> ensure_session_locked -> qualify
+handshake, seconds: kaud177 2105 ms, kaud183b 3587 ms) and that first sign-in
+arrived before the engine could answer; the 400/3005 is the missing
+X-MMe-Nas-E.
+
+kaud184: two changes, no new /chosen:
+  - sapd: NacService::prewarm() locks mu, runs ensure_session_locked() and
+    logs "fuxi-sapd[nac]: prewarm OK|failed (engine= nac_ctx=)". main() calls
+    it on a global-queue background block right after the "listening on
+    127.0.0.1" line, so the engine is loaded and the session is in nac_ctx
+    before the first sign-in (a sign-in later than the 540 s session TTL just
+    refreshes it inside sign_bytes, which blocks the HTTP answer for the
+    handshake - still within the 12 s client timeout).
+  - compat: unixnu_sapd_absinthe_sign() retries the POST up to 4 times
+    (usleep 1200 ms between) only when the connection succeeded and the
+    answer was not 200, logging "sapd absinthe sign retry %d (http= resp=
+    conn_err= in_len=)". A connection error still arms the backoff at once.
+    The retry also re-checks after a session refresh / a slow first prewarm.
 diff --git a/anisetted/unixnu_anisetted.mm b/anisetted/unixnu_anisetted.mm
 index 4934637..fe60be3 100644
 --- a/anisetted/unixnu_anisetted.mm
@@ -192,7 +224,7 @@ index 4934637..fe60be3 100644
  //     X-Mme-Device-Id from generic responses so non-GSA callers (AppStore/appstored) preserve
  //     authentic native iOS headers.
 diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm
-index 51860c7..ec16414 100644
+index 51860c7..8a0d84c 100644
 --- a/compat/AppleAuthStoreCompat.mm
 +++ b/compat/AppleAuthStoreCompat.mm
 @@ -2217,6 +2217,14 @@ rw_aa_should_skip_absinthe_ex(bool anisette_enabled, bool has_completion, bool n
@@ -526,7 +558,7 @@ index 51860c7..ec16414 100644
  
  static void
  rw_apply_gsa_identity_to_mreq(NSMutableURLRequest *mreq, NSDictionary *hdrs, const char *hook_name)
-@@ -10009,27 +10239,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
+@@ -10009,27 +10239,78 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
  
  static pthread_mutex_t g_sapd_nac_cb_mu = PTHREAD_MUTEX_INITIALIZER;
  static rw_backoff_state_t g_sapd_nac_cb = { 0u, 0LL };
@@ -565,10 +597,38 @@ index 51860c7..ec16414 100644
  	NSData *payload = body != nil ? body : [NSData data];
  	long status = 0;
  	int conn_err = 0;
- 	NSData *resp = rw_loopback_http_request(8099u, "/absinthe-sign", @"POST",
- 	    @{ @"Content-Type": @"application/octet-stream" }, payload,
+-	NSData *resp = rw_loopback_http_request(8099u, "/absinthe-sign", @"POST",
+-	    @{ @"Content-Type": @"application/octet-stream" }, payload,
 -	    250, 8000, 65536u, &status, &conn_err);
-+	    1000, 12000, 65536u, &status, &conn_err);
++	NSData *resp = nil;
++	/*
++	 * amethyst (kaud184): the first sign-in after a boot can arrive while unixnu-sapd is still
++	 * bringing its NAC engine up (kaud183b: the engine-ready line came 70 ms after the 400 and
++	 * "signed #1" 140 ms after it; the POST had gone out nas=0 nas_e=0 -> HTTP 400 reason=3005).
++	 * sapd now prewarms the engine at start, and this loop retries the POST a few times so the
++	 * page-in / a session refresh (9 min TTL, handshake seconds) does not cost the sign-in its
++	 * X-MMe-Nas-E. Only a non-200 answer is retried; a connection error still arms the backoff.
++	 */
++	const int kTries = 4;
++	for (int attempt = 0; attempt < kTries; ++attempt) {
++		status = 0;
++		conn_err = 0;
++		resp = rw_loopback_http_request(8099u, "/absinthe-sign", @"POST",
++		    @{ @"Content-Type": @"application/octet-stream" }, payload,
++		    1000, 12000, 65536u, &status, &conn_err);
++		if (status == 200 && resp != nil && resp.length > 0u && resp.length <= 16384u) {
++			break;
++		}
++		if (conn_err != 0 || attempt + 1 == kTries) {
++			break;
++		}
++		if (want_log) {
++			rw_log("unixnu_auth[%s]: sapd absinthe sign retry %d (http=%ld resp=%lu conn_err=%d in_len=%lu)\n",
++			    g_proc, attempt + 1, status, (unsigned long)resp.length, conn_err,
++			    (unsigned long)payload.length);
++		}
++		(void)usleep(1200000u);
++	}
  	if (status == 200 && resp != nil && resp.length > 0u && resp.length <= 16384u) {
  		rw_cb_ok(&g_sapd_nac_cb_mu, &g_sapd_nac_cb);
  		__atomic_store_n(&g_sapd_alive_until_ms, rw_monotonic_ms() + 5000LL, __ATOMIC_RELEASE);
@@ -581,7 +641,7 @@ index 51860c7..ec16414 100644
  	int64_t base_ms = 3000LL, max_ms = 30000LL;
  	rw_sapd_backoff_bounds_ms(conn_err, &base_ms, &max_ms);
  	rw_cb_fail(&g_sapd_nac_cb_mu, &g_sapd_nac_cb, base_ms, max_ms);
-@@ -10272,8 +10527,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
+@@ -10272,8 +10553,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
   * When loopback nac_signer.conf bridge is explicitly active in Preferences/appleaccountd,
   * allow execution to proceed into hooked -[AAAbsintheSigner signatureForData:completion:].
   */
@@ -623,7 +683,7 @@ index 51860c7..ec16414 100644
  
  static void
  hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(NSDictionary *, NSError *))
-@@ -10285,6 +10573,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10285,6 +10599,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		nac_bridge_active = nac_conf.bridge_enabled;
  	}
  	if (rw_aa_should_skip_absinthe_ex(rw_anisette_configured_url() != nil, completion != nil, nac_bridge_active)) {
@@ -663,7 +723,7 @@ index 51860c7..ec16414 100644
  		if (__atomic_fetch_add(&g_aa_absinthe_log_cnt, 1, __ATOMIC_RELAXED) < 4) {
  			rw_log("unixnu_auth[%s]: AAURLSessionContext skip local Absinthe (omit X-MMe-Nas-E)\n",
  			    g_proc);
-@@ -10296,6 +10617,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10296,6 +10643,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		return;
  	}
  	if (orig_aa_absinthe_hdrs != NULL) {
@@ -675,7 +735,7 @@ index 51860c7..ec16414 100644
  		orig_aa_absinthe_hdrs(self, _cmd, data, flowID, completion);
  	}
  }
-@@ -10585,6 +10911,38 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
+@@ -10585,6 +10937,38 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
  					    reqHasAuth, reqHasMd, hasImd, hasRinfo,
  					    hasNas, hasNasE, hadDevId, srlLen, reqBodyLen);
  					rw_aa_raw_diag_append("AATokenExchWire", wbuf);
@@ -714,7 +774,7 @@ index 51860c7..ec16414 100644
  				}
  				cb(shouldRetry, [m copy]);
  				return;
-@@ -10826,16 +11184,87 @@ hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd,
+@@ -10826,16 +11210,87 @@ hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd,
  					strlcpy(msgBuf, "binary", sizeof(msgBuf));
  				}
  			}
@@ -827,7 +887,7 @@ index 852ac4b..28ebf67 100644
      static const uint8_t kRom[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
      static const uint8_t kVol[16] = {
 diff --git a/sapd/unixnu_sapd.mm b/sapd/unixnu_sapd.mm
-index 7080dda..ef1f00c 100644
+index 7080dda..189de50 100644
 --- a/sapd/unixnu_sapd.mm
 +++ b/sapd/unixnu_sapd.mm
 @@ -1215,7 +1215,28 @@ static void nac_plat_log_msg(void * /*ctx*/, const char *msg) {
@@ -878,3 +938,41 @@ index 7080dda..ef1f00c 100644
          for (NSString *k in headers) {
              [req setValue:headers[k] forHTTPHeaderField:k];
          }
+@@ -1738,6 +1759,24 @@ struct NacService {
+         pthread_mutex_unlock(&mu);
+     }
+ 
++    /*
++     * amethyst (kaud184): build the NAC engine and establish a NAC session before the first
++     * sign-in request arrives. The engine is otherwise created lazily inside the first
++     * /absinthe-sign call, and the qualify handshake takes seconds (kaud177 2105 ms, kaud183b
++     * 3587 ms); kaud183b showed the first signin_v2_login POST after a boot going out with
++     * nas=0 nas_e=0 (HTTP 400 reason=3005) because that call answered nil while the engine was
++     * still coming up, then "signed #1" 140 ms later. A background prewarm at daemon start means
++     * the engine is loaded and a session is already in nac_ctx when the sign-in arrives.
++     * Failures are only logged: sign_bytes() still does its own ensure_session_locked().
++     */
++    void prewarm() {
++        pthread_mutex_lock(&mu);
++        bool ok = ensure_session_locked();
++        pthread_mutex_unlock(&mu);
++        os_log_error(g_log, "fuxi-sapd[nac]: prewarm %s (engine=%d nac_ctx=%d)",
++                     ok ? "OK" : "failed", engine != nullptr ? 1 : 0, nac_ctx != 0 ? 1 : 0);
++    }
++
+     void shutdown() {
+         pthread_mutex_lock(&mu);
+         teardown_session_locked();
+@@ -2018,6 +2057,12 @@ int main(int argc, char **argv) {
+                  (unsigned)port, g_sap.eng.lib_dir.c_str(), g_sap.eng.fallback_lib_dir.c_str(),
+                  g_nac.aoskit_available() ? 1 : 0, g_sap.libs_available() ? 1 : 0);
+ 
++    /* amethyst (kaud184): warm the NAC engine in the background (its lazy first-use start raced the
++     * kaud183b sign-in: nas=0 nas_e=0 -> HTTP 400 reason=3005, signed #1 140 ms later). */
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
++        g_nac.prewarm();
++    });
++
+     while (!g_stop) {
+         struct pollfd pfd = { lfd, POLLIN, 0 };
+         int pr = poll(&pfd, 1, -1);

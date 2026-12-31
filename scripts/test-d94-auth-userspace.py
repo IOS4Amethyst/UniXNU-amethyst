@@ -116,6 +116,13 @@ compat_text = compat_patch.read_text()
 assert 'rw_aa_absinthe_sapd_headers' in compat_text, 'compat patch: sapd header builder missing'
 assert 'X-MMe-Nas-Qualify' in compat_text and 'X-MMe-Nas-E' in compat_text, 'compat patch: headers missing'
 assert 'unixnu_sapd_absinthe_sign' in compat_text, 'compat patch: sapd signer route missing'
+# kaud184: the lazy NAC engine start (~3.6 s handshake) raced the first sign-in (nas=0 nas_e=0 ->
+# HTTP 400 reason=3005); sapd prewarms it at start and the compat signer retries the POST.
+assert 'void prewarm()' in compat_text, 'compat patch: sapd prewarm missing'
+assert 'g_nac.prewarm();' in compat_text, 'compat patch: sapd prewarm call missing'
+assert 'fuxi-sapd[nac]: prewarm %s (engine=%d nac_ctx=%d)' in compat_text, 'compat patch: prewarm log missing'
+assert 'sapd absinthe sign retry %d' in compat_text, 'compat patch: sign retry log missing'
+assert 'const int kTries = 4;' in compat_text, 'compat patch: sign retry loop missing'
 assert '-	if (proc == NULL || strcmp(proc, "ind") != 0) {' in compat_text, 'compat patch: ind gate change missing'
 assert '+	if (proc == NULL || !rw_proc_wants_nac_signer_hooks(proc)) {' in compat_text, \
     'compat patch: signer gate change missing'

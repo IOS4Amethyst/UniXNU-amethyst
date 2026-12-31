@@ -83,8 +83,9 @@ static void install(IORegistryEntry *) {}
 #else
 enum {kSlots=256,kDispatch=198,kGetType=18,kGetInteger=23,kSetInteger=24,kGetFixed=25,kContacts=256};
 enum : uint32_t {kDigitizer=11,kX=0xB0000,kY=0xB0001,kIndex=0xB0005,kMask=0xB0007,kTouch=0xB0009,kMaskTouch=2,kFromEdgeTip=0x800};
-// 48 panel pixels of 3048 x 2032 (the sweet reference uses 48 px), in the driver's normalised IOFixed coordinates.
-static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;
+// 64 of 1220 x 2712 panel pixels (3.6 mm) on every side, in the driver's normalised IOFixed coordinates. The tablet's values used before
+// left 1.1 mm on the long sides: too little for the swipes from the lower edge with the phone turned (Control Center, home).
+static const int32_t kEdgeX=64*65536/1220,kEdgeY=64*65536/2712;
 #if __has_feature(ptrauth_calls)
 static void (*originalDispatch)(IOService *,OSObject *,IOOptionBits);
 #else

@@ -135,8 +135,22 @@ the sapd ciStr fallback), and keep only the client-info / User-Agent version
 fix: nac_macos_version_for_build() derives "26.5.2" from 25F84 instead of the
 fixed "26.6" (25G72). The state.json device_id/serial/MLB/MAC/SMC derivation
 is unchanged.
+
+kaud181 got the same 851 B + "setError: 2:selected protocol key missing" as
+kaud180 with the model back to MacBookPro13,3, so the model was not the
+lever: the VERSION STRING is. The anisette fetch answer size told them apart
+(kaud179 "Mac OS X;26.6;25F84" -> 587/588 B -> 1452 B success; kaud180 and
+kaud181 "26.5.2" -> 589 B, the +2 chars -> 851 B + setError). GSA refuses a
+client-info claiming 26.5.2 for build 25F84 and accepts 26.6.
+
+kaud182: the untested cell of the 2x2 - model MacBookPro16,1 (16-inch 2019,
+board Mac-E1008331FDC96864) with the 26.6 version strings (kaud179's, the
+one GSA accepted). The nac_macos_version_for_build() helper stays but maps
+25F84 back to "26.6" (the version, not the version it "should" be), so the
+sapd client-info/User-Agent and the anisetted client-info all say 26.6
+again. This tells whether the 3001 is about the model at all.
 diff --git a/anisetted/unixnu_anisetted.mm b/anisetted/unixnu_anisetted.mm
-index 4934637..e0c238a 100644
+index 4934637..bed9403 100644
 --- a/anisetted/unixnu_anisetted.mm
 +++ b/anisetted/unixnu_anisetted.mm
 @@ -7,7 +7,7 @@
@@ -144,7 +158,7 @@ index 4934637..e0c238a 100644
  //     profiles atomically (0600 tmp+fsync+rename) under /private/var/db/unixnu-auth/adi,
  //     and serves all subsequent OTPs offline (<0.2 ms).
 -//   - Provisions with Mac OS X 26.6 identity (required by Apple GSA policy) and exposes it under
-+//   - Provisions with a macOS 26.5.2 identity (required by Apple GSA policy) and exposes it under
++//   - Provisions with a macOS 26.6 / MacBookPro16,1 identity (required by Apple GSA policy) and exposes it under
  //     X-Redwood-GSA-Client-Info / X-Redwood-GSA-Device-Id while omitting raw X-MMe-Client-Info /
  //     X-Mme-Device-Id from generic responses so non-GSA callers (AppStore/appstored) preserve
  //     authentic native iOS headers.
@@ -153,7 +167,7 @@ index 4934637..e0c238a 100644
  #define FUXI_ANI_PROFILE_NAME      "adi.pb"
  #define FUXI_ANI_STORE_PROF_NAME   "adi.pb"
 -#define FUXI_ANI_PROV_CLIENT_INFO  "<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-+#define FUXI_ANI_PROV_CLIENT_INFO  "<MacBookPro13,3> <Mac OS X;26.5.2;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
++#define FUXI_ANI_PROV_CLIENT_INFO  "<MacBookPro16,1> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
  #define FUXI_ANI_PROV_USER_AGENT   "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
  #define FUXI_ANI_PROV_APP_NAME     "Setup"
  #define FUXI_ANI_STORE_USER_AGENT  "Configurator/2.17 (Macintosh; OS X 15.2; 24C101) AppleWebKit/0620.1.16.11.6"
@@ -638,7 +652,7 @@ index 51860c7..04996c4 100644
  		} else if (u != nil && (long)hr.statusCode == 401L &&
  		    strstr(u.UTF8String, "icloud.com") != NULL &&
 diff --git a/sapd/absinthe_nac.c b/sapd/absinthe_nac.c
-index 852ac4b..9e45d95 100644
+index 852ac4b..ba7e36b 100644
 --- a/sapd/absinthe_nac.c
 +++ b/sapd/absinthe_nac.c
 @@ -230,8 +230,13 @@ static void nac_fill_random(fuxi_nac_engine_t *eng, uint8_t *buf, size_t len) {
@@ -647,18 +661,29 @@ index 852ac4b..9e45d95 100644
  void fuxi_nac_identity_default(fuxi_nac_identity_t *id) {
 -    /* Genuine Apple OUI (3C:22:FB) + MacBookPro13,3 aligned with fuxi-anisetted (Mac OS X 26.6 / 25F84).
 -     * OS X 10.9 AOSKit NACInit requires all 5 IOPower SMC keys to be present (omitting them returns -44006). */
-+    /* Genuine Apple OUI (3C:22:FB) + MacBookPro13,3 aligned with fuxi-anisetted (Mac OS X 26.5.2 / 25F84).
-+     * kaud180: MacBookPro16,1 made the akd GSA step fail earlier ("setError: 2:selected protocol
-+     * key missing", 851 B reply), so the model stays MacBookPro13,3 and the version is fixed here.
-+     * The client-info / User-Agent version comes from nac_macos_version_for_build() in sapd
-+     * (26.5.2 for 25F84, not 26.6, which is 25G72).
++    /* Genuine Apple OUI (3C:22:FB) + a Mac model macOS 26 (Tahoe) still supports, because the NAC
++     * identity is what the sign-in server sees (kaud179 HTTP 409 reason=3001 with MacBookPro13,3;
++     * kaud180/kaud181's 851 B GSA "setError: 2" was the 26.5.2 client-info, not the model, so the
++     * version strings are back to 26.6 here - kaud182 tests the model alone).
++     * MacBookPro16,1 (16-inch 2019, board Mac-E1008331FDC96864, in the 25F84 device map).
 +     * OS X 10.9 AOSKit NACInit requires all 5 IOPower SMC keys to be present (omitting them
 +     * returns -44006). */
      static const uint8_t kMac[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
      static const uint8_t kRom[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
      static const uint8_t kVol[16] = {
+@@ -263,8 +268,8 @@ void fuxi_nac_identity_default(fuxi_nac_identity_t *id) {
+     snprintf(id->serial_number, sizeof(id->serial_number), "%s", "C02SM0A0GTFM");
+     snprintf(id->mlb, sizeof(id->mlb), "%s", "C02646302QXGTFM1H");
+     snprintf(id->platform_uuid, sizeof(id->platform_uuid), "%s", "D4A8C31E-6F2B-4E91-9A7C-5B8E2D1F4C63");
+-    snprintf(id->board_id, sizeof(id->board_id), "%s", "Mac-A5C67F76ED83108C");
+-    snprintf(id->product_name, sizeof(id->product_name), "%s", "MacBookPro13,3");
++    snprintf(id->board_id, sizeof(id->board_id), "%s", "Mac-E1008331FDC96864");
++    snprintf(id->product_name, sizeof(id->product_name), "%s", "MacBookPro16,1");
+     snprintf(id->os_version, sizeof(id->os_version), "%s", "25F84");
+     snprintf(id->os_release, sizeof(id->os_release), "%s", "25.6.0");
+     id->os_revision = 199506U;
 diff --git a/sapd/unixnu_sapd.mm b/sapd/unixnu_sapd.mm
-index 7080dda..3552977 100644
+index 7080dda..ae4cc94 100644
 --- a/sapd/unixnu_sapd.mm
 +++ b/sapd/unixnu_sapd.mm
 @@ -1215,7 +1215,28 @@ static void nac_plat_log_msg(void * /*ctx*/, const char *msg) {
@@ -666,22 +691,22 @@ index 7080dda..3552977 100644
  static NSString *const kNacCertURL    = @"https://setup.icloud.com/setup/qualify/cert?ver=P3.13.0";
  static NSString *const kNacSessionURL = @"https://setup.icloud.com/setup/qualify/session";
 -static NSString *const kNacUserAgent  = @"com.apple.iCloudHelper/1.0 (Macintosh; Mac OS X 26.6; 25F84)";
-+/* amethyst (kaud181, kept from kaud180): the macOS marketing version that matches the build the
-+ * NAC identity reports. kaud179 claimed MacBookPro13,3 with 25F84 (26.5.2) and called the version
-+ * 26.6 (25G72); kaud180's MacBookPro16,1 model was rejected by GSA before the sign-in exchange
-+ * (akd "setError: 2:selected protocol key missing", 851 B reply), so the model is back to
-+ * MacBookPro13,3 and only the version is fixed. */
++/* amethyst (kaud182): the version the client-info and User-Agent name for the build. kaud180/181
++ * used "26.5.2" for 25F84 and GSA answered the akd AIASSession request with 851 B +
++ * "setError: 2:selected protocol key missing"; kaud179's "26.6" for the same build reached the
++ * token exchange (HTTP 409 reason=3001). So the helper is kept, but 25F84 -> 26.6 again: the
++ * server accepts the kaud179 version string and the model is the variable now. */
 +static const char *nac_macos_version_for_build(const char *build) {
-+    if (build == nullptr) return "26.5.2";
-+    if (strcmp(build, "25F84") == 0) return "26.5.2"; /* 26.5.2 (the 25F84 restore version 25.6.84) */
-+    if (strcmp(build, "25F80") == 0) return "26.5.1";
-+    if (strcmp(build, "25F71") == 0) return "26.5";
++    if (build == nullptr) return "26.6";
++    if (strcmp(build, "25F84") == 0) return "26.6"; /* what the GSA server accepted (kaud179) */
++    if (strcmp(build, "25F80") == 0) return "26.6";
++    if (strcmp(build, "25F71") == 0) return "26.6";
 +    if (strcmp(build, "25G72") == 0) return "26.6";
 +    if (strcmp(build, "25G76") == 0) return "26.6.1";
 +    if (strcmp(build, "25G83") == 0) return "26.6.2";
-+    if (strncmp(build, "25", 2) == 0) return "26.5.2";
++    if (strncmp(build, "25", 2) == 0) return "26.6";
 +    if (strncmp(build, "24", 2) == 0) return "15.4";
-+    return "26.5.2";
++    return "26.6";
 +}
 +static const char *kNacUserAgentBuild = "25F84";
 +static NSString *kNacUserAgent(void) {
@@ -714,7 +739,7 @@ index 7080dda..3552977 100644
  
          int64_t t0 = monotonic_ms();
 -        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AOSKit/282>";
-+        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro13,3> <Mac OS X;26.5.2;25F84> <com.apple.AOSKit/282>";
++        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro16,1> <Mac OS X;26.6;25F84> <com.apple.AOSKit/282>";
  
          if (cached_cert.empty()) {
              NSInteger code = 0;

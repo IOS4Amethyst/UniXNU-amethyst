@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The camera LED. /chosen amethyst-torch=N lights it once, 20 s after the start, for one second at N mA (5 to 100): a test of the hardware.
+// The camera LED. /chosen amethyst-torch=N lights it three times, 30 s after the start, for one second at N mA (5 to 100): a test of the hardware.
 // iOS has no way to it yet, its flashlight button needs a camera service. Nothing runs without the switch.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -51,13 +51,14 @@ int openPort() {
     return gPort.read && gPort.write ? 0 : -12;
 }
 void testThread(void *, wait_result_t) {
-    IOSleep(20000);
+    IOSleep(30000);
     const TorchBus bus = {nullptr, readReg, writeReg};
     uint8_t before = 0, during = 0, status = 0;
     int off = 0, e = openPort();
     const int port = e;
-    if (!e) e = torch_on(&bus, gMa, 1);
-    if (!e) {
+    for (unsigned blink = 0; blink < 3 && !e && !off; ++blink) {
+        if (blink) IOSleep(1000);
+        if ((e = torch_on(&bus, gMa, 1))) break;
         IOSleep(500);
         readReg(nullptr, TORCH_STATUS1, &before);
         readReg(nullptr, TORCH_STATUS2, &status);
@@ -67,7 +68,11 @@ void testThread(void *, wait_result_t) {
     }
     char line[100];
     snprintf(line, sizeof line, "[torch] ma=%u port=%d apid=%d on=%d off=%d channels=%x status=%x/%x", gMa, port, gPort.apid, e, off, during, before, status);
-    if (amethyst_sensor_log) amethyst_sensor_log(line);
+    // The log is a ring: say it again now and then, or the sensors' own rows push it out.
+    for (unsigned i = 0; i < 60; ++i) {
+        if (amethyst_sensor_log) amethyst_sensor_log(line);
+        IOSleep(60000);
+    }
     thread_terminate(current_thread());
 }
 } // namespace

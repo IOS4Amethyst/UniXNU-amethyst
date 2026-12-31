@@ -197,6 +197,7 @@ extern volatile uint32_t native_gop_wait_reasons[4] __attribute__((weak_import))
 extern volatile uint32_t native_legacy_direct[13] __attribute__((weak_import));
 extern volatile uint32_t native_board_scan[26] __attribute__((weak_import));       // AmethystDpuScanout.h
 extern volatile uint32_t native_board_packed[16] __attribute__((weak_import));
+extern volatile uint32_t native_display_stamp[3] __attribute__((weak_import));     // patches/gop-framebuffer/scanout-stamp.patch
 void native_board_scan_packed_stats(void) __attribute__((weak_import));
 extern volatile uint32_t native_board_scan_raw[16] __attribute__((weak_import));
 extern void native_board_scan_vsync_stats(uint32_t *vsyncs, uint32_t *strays) __attribute__((weak_import));
@@ -1611,6 +1612,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     }
     snprintf(row + n, sizeof row - (size_t)n, " | vsync irq=%u stray=%u attach=%d", vsyncs, strays, (int)b[22]);
     at = put(out, at, cap, row, sizeof row);
+    if (&native_display_stamp && native_display_stamp[0]) {   // frames that no longer waited for later GPU work, how much of it, shown at once
+      snprintf(row, sizeof row, "[scan stamp] frames=%u work=%u at once=%u", native_display_stamp[0], native_display_stamp[1], native_display_stamp[2]);
+      at = put(out, at, cap, row, sizeof row);
+    }
     if (&native_board_packed && native_board_packed[0] && native_board_scan_packed_stats) {   // see there
       const volatile uint32_t *p = native_board_packed;
       native_board_scan_packed_stats();

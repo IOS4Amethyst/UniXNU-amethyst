@@ -1,0 +1,50 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -84,6 +84,8 @@
+ void native_board_scan_vsync_lost(void) __attribute__((weak_import));
+ void native_board_scan_vsync_stats(uint32_t *vsyncs,uint32_t *strays) __attribute__((weak_import));
+ bool native_gpu_fences(uint32_t *submitted,uint32_t *completed) __attribute__((weak_import));
++// Frames whose GPU work was fixed at hand-over while others submitted more, how much more, and those that could be shown at once because of it.
++volatile uint32_t native_display_stamp[3];
+ }
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+@@ -238,10 +240,20 @@
+             }
+         }
+     }
++    // amethyst: the GPU work this frame waits for, fixed when the client hands the frame over: its rendering is submitted before that. Taken
++    // at the first look instead, a frame that queued behind another one also waited for everything any app had submitted meanwhile.
++    uint32_t stampedFence[8];   // no initializers (see validatedAt)
++    bool stamped[8];
++    void stampFence(unsigned at) {
++        uint32_t submitted=0,retired=0;
++        stamped[at]=boardMode && &native_gpu_fences && native_gpu_fences(&submitted,&retired);
++        stampedFence[at]=submitted;
++    }
+     void addValidated(const OriginalLegacySwapRequest *request) {
+         if(isValidated(request))return;
+-        for(unsigned i=0;i<8;++i)if(!validated[i]){validated[i]=request;validatedAt[i]=nowUs();return;}
+-        validated[0]=request;validatedAt[0]=nowUs();
++        unsigned at=0;
++        for(unsigned i=0;i<8;++i)if(!validated[i]){at=i;break;}
++        validated[at]=request;validatedAt[at]=nowUs();stampFence(at);
+     }
+     const OriginalLegacySwapRequest *gpuRequest=nullptr;
+     uint64_t gpuTraceRequest=0;
+@@ -459,6 +471,15 @@
+             (&native_adreno_fences && native_adreno_fences(&submitted,&retired));
+         if(known && !fenceCaptured) {
+             fenceTarget=submitted;fenceCaptured=true;
++            for(unsigned i=0;i<8;++i)if(boardMode && validated[i]==request && stamped[i]) {
++                const int32_t later=int32_t(submitted-stampedFence[i]);
++                if(later<=0)break;
++                fenceTarget=stampedFence[i];
++                native_display_stamp[0]=native_display_stamp[0]+1;
++                native_display_stamp[1]=native_display_stamp[1]+uint32_t(later);
++                if(int32_t(retired-fenceTarget)>=0 && int32_t(retired-submitted)<0)native_display_stamp[2]=native_display_stamp[2]+1;
++                break;
++            }
+         }
+         if(known && int32_t(retired-fenceTarget)>=0) {
+             traceGpuComplete=true;

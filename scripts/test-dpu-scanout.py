@@ -30,7 +30,7 @@ enum{GpuTraceDisplayFence,GpuTraceDisplayLatch}; constexpr int kIOReturnIOError=
 static uint32_t native_legacy_direct[14],native_legacy_early_retires,native_legacy_early_failures,boardFlips,vsyncsSent;
 static void native_legacy_vsync_observed(unsigned,unsigned){} static void native_legacy_vsync_notify(void *,uint64_t,uint64_t,uint64_t){++vsyncsSent;}
 static void native_legacy_transfer_observed(int,const void *,uint64_t){} static void native_legacy_gpu_fallback_observed(int){}
-static unsigned stages[3];static void native_legacy_swap_stage(unsigned stage){++stages[stage];}
+static uint32_t native_display_stamp[3];static unsigned stages[3];static void native_legacy_swap_stage(unsigned stage){++stages[stage];}
 // The board and the GPU, as the tests set them.
 static int pollState=1;static bool settles=true,offers=true,fencesKnown=true;static unsigned shown,failedWhy;static uint32_t fSubmitted,fRetired,vIrq;static bool vOn,vLost;
 static std::vector<int> order;   // 1xx plane shows xx, 2 retired, 3 offered, 4 CPU copy
@@ -55,6 +55,8 @@ struct Display {
     const OriginalLegacySwapRequest *fenceFor=nullptr,*latchRequest=nullptr,*gpuRequest=nullptr,*head=nullptr;
     IOTimerEventSource fence,latch,vsync,*fenceTimer=&fence,*latchTimer=&latch,*vsyncTimer=&vsync;
     struct {uint32_t iova=0x10000000;IOMemoryDescriptor *packed=nullptr;uint32_t layout[3]={};} directSlots[4];int slotAnswer=0,kicks=0;bool half=false;
+    const OriginalLegacySwapRequest *validated[8]={};uint32_t stampedFence[8]={};bool stamped[8]={};
+    void hand(const OriginalLegacySwapRequest *r,unsigned at){validated[at]=r;stampFence(at);}
     uint64_t traceId(const void *){return 0;} void stat(unsigned){} void note(unsigned,int,const void *){} void noteFlipDelay(const void *){}
     static unsigned halfOfferFormat(){return 1;}
     bool vsyncWanted() const {return wanted;}
@@ -106,6 +108,14 @@ int main(){
      now+=50000;d.vsyncTick();CHECK(vLost && !d.boardVsyncUp && vsyncsSent==6 && d.vsyncArmed);              // no interrupts: the timer again
      now+=8333;d.vsyncTick();CHECK(vsyncsSent==7);}
     {fresh();Display d;d.boardVsyncUp=true;d.armVsync();d.wanted=false;d.boardVsyncTick();CHECK(!vOn && !d.vsyncArmed);}
+    // A frame handed over while another one is shown: it waits for its own work (5), not for what an app submitted later (9).
+    {fresh();memset(native_display_stamp,0,sizeof native_display_stamp);Display d;d.head=&a;d.hand(&a,0);d.kick();pollState=0;now+=500;d.latchTick();
+     fSubmitted=5;d.hand(&b,1);fSubmitted=9;pollState=1;fRetired=4;d.latchTick();order.clear();d.validated[0]=nullptr;d.head=&b;d.kick();
+     CHECK(order.empty() && d.fenceTarget==5);                                                               // its own work is not done: still waiting
+     fRetired=5;now+=200;d.fenceTick();CHECK((order==V{102}) && native_display_stamp[0]==1 && native_display_stamp[1]==4);}
+    {fresh();Display d;fencesKnown=false;d.hand(&a,0);fencesKnown=true;fSubmitted=7;fRetired=6;d.head=&a;d.kick();CHECK(order.empty() && d.fenceTarget==7);}   // no stamp: as before
+    {fresh();Display d;fSubmitted=0xfffffffe;fRetired=0xfffffffd;d.hand(&a,0);fSubmitted=3;d.head=&a;d.kick();CHECK(order.empty() && d.fenceTarget==0xfffffffe);
+     fRetired=0xfffffffe;d.fenceTick();CHECK((order==V{102}));}                                              // the counter wraps
     printf("driver: %d failure(s)\n",bad);return bad!=0;
 }
 """
@@ -129,7 +139,7 @@ with tempfile.TemporaryDirectory() as work:
     for fix in sorted((ROOT / 'patches/gop-framebuffer').glob('*.patch')):
         subprocess.run(['patch', '-p1', '--fuzz=0', '--batch', '--forward', '-i', fix], cwd=copy, check=True, stdout=subprocess.DEVNULL)
     text = (copy / 'NativeLegacyDisplay.cpp').read_text()
-    names = ['void boardFail(', 'bool boardShow(', 'void boardVsyncTick(', 'void flip(uint32_t iova', 'bool gpuWrote(', 'void fenceTick(', 'void latchTick(',
+    names = ['void boardFail(', 'bool boardShow(', 'void boardVsyncTick(', 'void flip(uint32_t iova', 'void stampFence(', 'bool gpuWrote(', 'void fenceTick(', 'void latchTick(',
              'void directToBoot(', 'void armVsync(', 'void vsyncTick(', 'void finishGpuSwap(']
     first = text.index('        if(directOn && !half && !gpuBypass && latchRequest)stat(5);')
     last = text.index('        // Surfaces may be write-combined', first)

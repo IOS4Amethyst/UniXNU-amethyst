@@ -245,6 +245,11 @@ extern volatile uint32_t vt_paravirt_stage __attribute__((weak_import)), vt_para
     vt_host_error_stage __attribute__((weak_import)), vt_host_unknown __attribute__((weak_import)),
     vt_host_last_unknown __attribute__((weak_import)), vt_host_trace_count __attribute__((weak_import));
 extern volatile int32_t vt_host_error_value __attribute__((weak_import));
+extern volatile uint64_t vt_host_step_sum[4] __attribute__((weak_import)), vt_host_step_max[4] __attribute__((weak_import));
+extern volatile uint32_t vt_host_step_frames __attribute__((weak_import)), vt_host_step_sync __attribute__((weak_import));
+extern volatile int64_t vt_host_late_pts[16] __attribute__((weak_import));
+extern volatile uint64_t vt_host_late_in[16] __attribute__((weak_import)), vt_host_late_out[16] __attribute__((weak_import));
+extern volatile uint32_t vt_host_late_flags[16] __attribute__((weak_import)), vt_host_late_count __attribute__((weak_import));
 extern char vt_host_trace[8][112] __attribute__((weak_import));   // QCOM_IRIS_HEAP_TABLES
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
@@ -1952,6 +1957,43 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              vt_paravirt_buffer_fail, vt_host_sessions, vt_host_frames_in, vt_host_frames_out, vt_host_frames_dropped, vt_host_errors,
              vt_host_error_stage, vt_host_error_value, vt_host_unknown, vt_host_last_unknown, vt_host_trace_count);
     at = put(out, at, cap, row, sizeof row);
+    // A frame's time in us, mean over the frames since the last row, and the longest so far: the app, decoding, preparing, its answer.
+    static uint64_t step_before[4];
+    static uint32_t step_frames, step_sync;
+    const uint32_t step_now = &vt_host_step_frames ? vt_host_step_frames : 0;
+    if (step_now != step_frames) {
+      const uint32_t frames = step_now - step_frames, sync = vt_host_step_sync;
+      uint32_t mean[4], longest[4];
+      for (unsigned i = 0; i < 4; ++i) {
+        const uint64_t sum = vt_host_step_sum[i];
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(sum - step_before[i], &ns);
+        mean[i] = (uint32_t)(ns / 1000 / frames);
+        absolutetime_to_nanoseconds(vt_host_step_max[i], &ns);
+        longest[i] = (uint32_t)(ns / 1000);
+        step_before[i] = sum;
+      }
+      snprintf(row, sizeof row, "[video-time] frames=%u sync=%u us: app=%u decode=%u prepare=%u answer=%u | longest %u/%u/%u/%u", frames,
+               sync - step_sync, mean[0], mean[1], mean[2], mean[3], longest[0], longest[1], longest[2], longest[3]);
+      step_frames = step_now;
+      step_sync = sync;
+      at = put(out, at, cap, row, sizeof row);
+      // Eight of the last frames, "own time:arrival+till handed over" in ms on the clock iOS logs as "host" (+-: still out).
+      if (&vt_host_late_count && vt_host_late_count >= 8) {
+        unsigned used = (unsigned)snprintf(row, sizeof row, "[video-late] f=%x", vt_host_late_flags[0]);
+        for (unsigned i = 0; i < 16 && used + 34 < sizeof row; i += 2) {
+          const uint64_t in = vt_host_late_in[i], handed = vt_host_late_out[i];
+          uint64_t in_ns = 0, took_ns = 0;
+          absolutetime_to_nanoseconds(in, &in_ns);
+          if (handed > in) absolutetime_to_nanoseconds(handed - in, &took_ns);
+          used += (unsigned)snprintf(row + used, sizeof row - used, " %lld:%llu+", (long long)(vt_host_late_pts[i] / 1000),
+                                     (unsigned long long)(in_ns / 1000000));
+          used += (unsigned)(handed > in ? snprintf(row + used, sizeof row - used, "%llu", (unsigned long long)(took_ns / 1000000))
+                                         : snprintf(row + used, sizeof row - used, "-"));
+        }
+        at = put(out, at, cap, row, sizeof row);
+      }
+    }
     const uint32_t all = vt_host_trace_count, shown = all < 8 ? all : 8;
     for (uint32_t i = 0; i < shown; ++i) {
       char line[112];

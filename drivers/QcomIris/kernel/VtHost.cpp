@@ -82,6 +82,15 @@ char vt_host_trace[8][112];
 char vt_host_trace[64][112];
 #endif
 volatile uint32_t vt_host_trace_count;
+// Where a decoded frame's time goes, for the boot log: sums and longest of each step, in mach ticks (enum FrameStep), and the frames
+// counted, the synchronous ones among them. Two streams at once mix their numbers.
+volatile uint64_t vt_host_step_sum[4], vt_host_step_max[4];
+volatile uint32_t vt_host_step_frames, vt_host_step_sync;
+// The last 16 frames given, a ring by frame number, for the boot log: the frame's own time in us (the player's clock), its arrival and
+// the end of its hand-over in mach ticks (0: not yet), the dfrm's ,dfl.
+volatile int64_t vt_host_late_pts[16];
+volatile uint64_t vt_host_late_in[16], vt_host_late_out[16];
+volatile uint32_t vt_host_late_flags[16], vt_host_late_count;
 }
 
 namespace {
@@ -97,6 +106,48 @@ void trace(const char *format, ...) {
     vsnprintf(vt_host_trace[n % 64], sizeof vt_host_trace[0], format, arguments);
 #endif
     va_end(arguments);
+}
+
+enum FrameStep : unsigned {
+    StepApp,      // from the last answer to the app's next frame
+    StepDecode,   // from the frame's arrival to the device's picture
+    StepPrepare,  // from the picture to its hand-over: the worker's wake-up and the caches
+    StepAnswer,   // the hand-over, till the app's process has answered it
+};
+struct { int64_t frame; uint64_t at; } gStepStart[32], gStepDone[32];
+uint64_t gStepAnswered;
+void stepAdd(FrameStep step, uint64_t from, uint64_t to) {
+    if (!from || to < from) return;
+    const uint64_t took = to - from;
+    __atomic_fetch_add(&vt_host_step_sum[step], took, __ATOMIC_RELAXED);
+    if (took > vt_host_step_max[step]) vt_host_step_max[step] = took;
+}
+void stepFrameIn(int64_t frame, bool sync) {
+    const uint64_t now = mach_absolute_time(), last = __atomic_exchange_n(&gStepAnswered, 0, __ATOMIC_RELAXED);
+    uint64_t second;
+    nanoseconds_to_absolutetime(1000000000ULL, &second);
+    if (last && now - last < second) stepAdd(StepApp, last, now);   // longer: a pause, not the player's pace
+    gStepStart[uint64_t(frame) % 32] = {frame, now};
+    if (sync) __atomic_fetch_add(&vt_host_step_sync, 1, __ATOMIC_RELAXED);
+}
+void stepPicture(int64_t frame) {
+    const uint64_t now = mach_absolute_time();
+    const auto start = gStepStart[uint64_t(frame) % 32];
+    if (start.frame == frame) stepAdd(StepDecode, start.at, now);
+    gStepDone[uint64_t(frame) % 32] = {frame, now};
+}
+uint64_t stepHandOver(int64_t frame) {
+    const uint64_t now = mach_absolute_time();
+    const auto done = gStepDone[uint64_t(frame) % 32];
+    if (done.frame == frame) stepAdd(StepPrepare, done.at, now);
+    return now;
+}
+void stepAnswered(int64_t frame, uint64_t handedOver) {
+    const uint64_t now = mach_absolute_time();
+    vt_host_late_out[uint64_t(frame) % 16] = now;
+    stepAdd(StepAnswer, handedOver, now);
+    __atomic_fetch_add(&vt_host_step_frames, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&gStepAnswered, now, __ATOMIC_RELAXED);
 }
 
 // Every line the host writes to the kernel's message buffer is kept in the ring too: the buffer is gone at a reset, and the
@@ -573,6 +624,7 @@ void mediaSink(void *context, const uint8_t *event, uint32_t size) {
         memcpy(&b, event + 8, 88);
         memcpy(&b.plane, event + 8 + 88, sizeof b.plane);
         e.type = b.type; e.index = b.index; e.bytesused = b.plane.bytesused; e.flags = b.flags; e.sec = b.sec;
+        if (e.type == TypeCaptureMplane && e.bytesused) stepPicture(e.sec);
     } else if (kind == MediaEvtEvent && size >= 12) {
         memcpy(&e.type, event + 8, 4);
     }
@@ -1083,7 +1135,9 @@ bool emitFrame(Session *s, unsigned index, int64_t frame, uint32_t bytesused) {
         e.s32(cc(",err"), 0);
         e.u32(cc(",inf"), sync ? 0 : 1);
         e.uuid(cc(",uui"), buffer.uuid);
+        const uint64_t handedOver = stepHandOver(frame);
         if (sendDemt(s, e, message, request, frame, sync)) vt_host_frames_out = vt_host_frames_out + 1;
+        stepAnswered(frame, handedOver);
         ++s->statOut;
         s->lastOutAt = mach_absolute_time();
         return true;
@@ -3324,6 +3378,7 @@ constexpr int Deferred = 1;
 int queueFrameAnswered(Session *s, const uint8_t *m, uint32_t n, uint64_t request, bool sync) {
     int64_t frame = 0;
     paramS64(m, n, cc(",frm"), frame);
+    stepFrameIn(frame, sync);
     IOLockLock(s->lock);
     const bool deferred = sync && s->decodeOrder && s->syncReplyCount < MaxSyncReplies;
     if (deferred) s->syncReplies[s->syncReplyCount++] = {frame, request, 0, false};
@@ -3344,6 +3399,18 @@ int queueFrameAnswered(Session *s, const uint8_t *m, uint32_t n, uint64_t reques
     return Deferred;
 }
 
+// The frame's own time beside when it came, for the boot log.
+void stepTime(int64_t frame, const Atom &sbuf, const uint8_t *m, uint32_t n) {
+    const unsigned slot = uint64_t(frame) % 16;
+    int32_t flags = 0;
+    paramS32(m, n, cc(",dfl"), flags);
+    vt_host_late_out[slot] = 0;
+    vt_host_late_in[slot] = mach_absolute_time();
+    vt_host_late_pts[slot] = presentationUs(sbuf);
+    vt_host_late_flags[slot] = uint32_t(flags);
+    __atomic_fetch_add(&vt_host_late_count, 1, __ATOMIC_RELAXED);
+}
+
 int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
     IOLockLock(s->lock);   // the worker's idle close reads them
     s->lastInputAt = mach_absolute_time();
@@ -3356,6 +3423,7 @@ int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
     Atom sbuf, sdat;
     if (!param(m, n, cc(",sbf"), sbf) || !find(sbf.value, sbf.size, cc("sbuf"), sbuf) || !find(sbuf.body, sbuf.size, cc("sdat"), sdat))
         return -12902;
+    stepTime(frame, sbuf, m, n);
     const bool sync = syncSample(s, sdat.body, sdat.body + sdat.size);
     // Its device session let go, or behind: nothing till a sync sample, which (re)starts the device session as the dsta did.
     // A session let go with every frame since its last sync sample kept starts again at any frame, from those.

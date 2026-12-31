@@ -149,8 +149,37 @@ one GSA accepted). The nac_macos_version_for_build() helper stays but maps
 25F84 back to "26.6" (the version, not the version it "should" be), so the
 sapd client-info/User-Agent and the anisetted client-info all say 26.6
 again. This tells whether the 3001 is about the model at all.
+
+kaud183: the identity goes back to the kaud179 one - MacBookPro13,3, board
+Mac-A5C67F76ED83108C, the 26.6 client-info / User-Agent on both the anisetted
+side (FUXI_ANI_PROV_CLIENT_INFO) and sapd (absinthe_nac.c board_id /
+product_name, the sapd ciStr fallback) - because kaud180/181/182 showed the
+model is not the lever: MacBookPro16,1 breaks the GSA AIASSession step
+(851 B + "setError: 2:selected protocol key missing") with 26.6 and 26.5.2
+alike, and 26.5.2 breaks it with MacBookPro13,3. Only (MacBookPro13,3, 26.6)
+reaches the sign-in token exchange, and that answer is HTTP 409 reason=3001.
+
+What the 3001 IS: the 409 raises the ICLOUD_UNSUPPORTED_DEVICE alert
+(kaud177), i.e. the same refusal iAuth users report (tiann/iauth#1 and #16,
+MerBudd/iauth#14, VMPal#183 on a macOS 27 VM). The iauth reports say it is an
+account-state verdict (accept the iCloud terms at icloud.com, or sign in once
+on a real Apple device), not an SMBIOS/NAC-shape mismatch. Ours cannot be
+named at all: the 409 body's description is masked by
+rw_aa_sanitize_diag_text (any >=20-char token -> '*'), so kaud177/178 only
+saw msg=*. iauth's own diagnostic (MerBudd/iauth#14) fixes this by logging
+only CAPS_WITH_UNDERSCORES names from the refusal text.
+
+So kaud183 adds rw_aa_refusal_codes() (the iauth rule: [A-Z][A-Z0-9]*
+(_[A-Z0-9]+)+, 8..64 chars, at most 4) and a codes= field to the
+AATokenExchResp diag line for any HTTP >= 400 on the setup.icloud.com sign-in
+endpoints: the response dictionary's string values joined and scanned, else
+the first 2048 body bytes with non-printable bytes blanked. Nothing else from
+the text is logged (it may name the account), so the line reads
+"codes=ICLOUD_UNSUPPORTED_DEVICE" when that is the refusal, or "codes=none"
+when it is some other 409. Diagnostics only: no change to the sign-in flow,
+nac_macos_version_for_build() is untouched (25F84 -> 26.6).
 diff --git a/anisetted/unixnu_anisetted.mm b/anisetted/unixnu_anisetted.mm
-index 4934637..bed9403 100644
+index 4934637..fe60be3 100644
 --- a/anisetted/unixnu_anisetted.mm
 +++ b/anisetted/unixnu_anisetted.mm
 @@ -7,7 +7,7 @@
@@ -158,21 +187,12 @@ index 4934637..bed9403 100644
  //     profiles atomically (0600 tmp+fsync+rename) under /private/var/db/unixnu-auth/adi,
  //     and serves all subsequent OTPs offline (<0.2 ms).
 -//   - Provisions with Mac OS X 26.6 identity (required by Apple GSA policy) and exposes it under
-+//   - Provisions with a macOS 26.6 / MacBookPro16,1 identity (required by Apple GSA policy) and exposes it under
++//   - Provisions with a macOS 26.6 / MacBookPro13,3 identity (required by Apple GSA policy) and exposes it under
  //     X-Redwood-GSA-Client-Info / X-Redwood-GSA-Device-Id while omitting raw X-MMe-Client-Info /
  //     X-Mme-Device-Id from generic responses so non-GSA callers (AppStore/appstored) preserve
  //     authentic native iOS headers.
-@@ -63,7 +63,7 @@
- #define FUXI_ANI_DEFAULT_STATE_DIR "/private/var/db/unixnu-auth/adi"
- #define FUXI_ANI_PROFILE_NAME      "adi.pb"
- #define FUXI_ANI_STORE_PROF_NAME   "adi.pb"
--#define FUXI_ANI_PROV_CLIENT_INFO  "<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-+#define FUXI_ANI_PROV_CLIENT_INFO  "<MacBookPro16,1> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
- #define FUXI_ANI_PROV_USER_AGENT   "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
- #define FUXI_ANI_PROV_APP_NAME     "Setup"
- #define FUXI_ANI_STORE_USER_AGENT  "Configurator/2.17 (Macintosh; OS X 15.2; 24C101) AppleWebKit/0620.1.16.11.6"
 diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm
-index 51860c7..04996c4 100644
+index 51860c7..ec16414 100644
 --- a/compat/AppleAuthStoreCompat.mm
 +++ b/compat/AppleAuthStoreCompat.mm
 @@ -2217,6 +2217,14 @@ rw_aa_should_skip_absinthe_ex(bool anisette_enabled, bool has_completion, bool n
@@ -199,7 +219,97 @@ index 51860c7..04996c4 100644
  		return false;
  	}
  	return rw_aa_should_skip_absinthe_ex(anisette_enabled, has_completion, nac_bridge_active);
-@@ -4232,10 +4240,15 @@ rw_loopback_port_probe(uint16_t port, int timeout_ms, int *err_out)
+@@ -3458,6 +3466,89 @@ rw_aa_sanitize_diag_text(const char *in, size_t in_len, char *out, size_t cap)
+ 	out[w] = '\0';
+ }
+ 
++/*
++ * amethyst (kaud183): the 409 body's description is masked by
++ * rw_aa_sanitize_diag_text (any >=20-char token -> '*'), so the server's own
++ * refusal code (ICLOUD_UNSUPPORTED_DEVICE) never reached the log. This picks
++ * only names of the form CAPS_WITH_UNDERSCORES out of a refusal text - the
++ * same rule iauth uses (MerBudd/iauth#14) - and logs nothing else: the rest of
++ * the text may name the account. Bounded: at most 4 names, 64 chars each.
++ */
++static inline __attribute__((unused)) void
++rw_aa_refusal_codes(const char *in, size_t in_len, char *out, size_t cap)
++{
++	if (out == NULL || cap == 0u) {
++		return;
++	}
++	out[0] = '\0';
++	if (in == NULL || in_len == 0u || cap < 2u) {
++		if (cap >= 5u) {
++			strlcpy(out, "none", cap);
++		}
++		return;
++	}
++	size_t o = 0u;
++	unsigned n = 0u;
++	size_t i = 0u;
++	while (i < in_len && n < 4u) {
++		unsigned char c = (unsigned char)in[i];
++		/* a name starts at a boundary and is [A-Z][A-Z0-9]*(_[A-Z0-9]+)+ */
++		bool start_ok = (i == 0u) ||
++		    !((in[i - 1u] >= '0' && in[i - 1u] <= '9') ||
++		      (in[i - 1u] >= 'a' && in[i - 1u] <= 'z') ||
++		      (in[i - 1u] >= 'A' && in[i - 1u] <= 'Z') ||
++		      in[i - 1u] == '_' || in[i - 1u] == '.' || in[i - 1u] == '@' ||
++		      in[i - 1u] == '+' || in[i - 1u] == '-');
++		if (c >= 'A' && c <= 'Z' && start_ok) {
++			size_t s = i;
++			size_t j = i;
++			int pieces = 0;
++			size_t last_end = i;
++			while (j < in_len) {
++				unsigned char d = (unsigned char)in[j];
++				if (d >= 'A' && d <= 'Z') {
++					j++;
++				} else if (d >= '0' && d <= '9') {
++					j++;
++				} else if (d == '_' && j + 1u < in_len &&
++				    ((in[j + 1u] >= 'A' && in[j + 1u] <= 'Z') ||
++				     (in[j + 1u] >= '0' && in[j + 1u] <= '9'))) {
++					pieces++;
++					j++;
++				} else {
++					break;
++				}
++			}
++			last_end = j;
++			/* reject if it runs into a word character (e.g. "AB_CDef") or a dotted
++			 * suffix like ".com" - those are not server codes */
++			bool tail_ok = (last_end >= in_len) ||
++			    !((in[last_end] >= '0' && in[last_end] <= '9') ||
++			      (in[last_end] >= 'a' && in[last_end] <= 'z') ||
++			      (in[last_end] >= 'A' && in[last_end] <= 'Z') ||
++			      in[last_end] == '@' || in[last_end] == '+' || in[last_end] == '-');
++			size_t len = last_end - s;
++			if (pieces >= 1 && tail_ok && len >= 8u && len <= 64u) {
++				if (o + (n > 0u ? 1u : 0u) + len + 1u < cap) {
++					if (n > 0u) {
++						out[o++] = ',';
++					}
++					memcpy(out + o, in + s, len);
++					o += len;
++					out[o] = '\0';
++					n++;
++				}
++			}
++			i = last_end > i ? last_end : i + 1u;
++		} else {
++			i++;
++		}
++	}
++	if (o == 0u) {
++		strlcpy(out, "none", cap);
++	}
++}
++
+ /*
+  * Irreversible 24-bit FNV-1a token fingerprint (6 hex chars) strictly for zero-PII
+  * change/equality tracking across loginDelegates / signin/v2/login / cloudd / Quota.
+@@ -4232,10 +4323,15 @@ rw_loopback_port_probe(uint16_t port, int timeout_ms, int *err_out)
  	return true;
  }
  
@@ -215,7 +325,7 @@ index 51860c7..04996c4 100644
  		return false;
  	}
  	int64_t now_ms = rw_monotonic_ms();
-@@ -4248,6 +4261,9 @@ rw_sapd_probe_ready(void)
+@@ -4248,6 +4344,9 @@ rw_sapd_probe_ready(void)
  		__atomic_store_n(&g_sapd_alive_until_ms, rw_monotonic_ms() + 5000LL, __ATOMIC_RELEASE);
  		return true;
  	}
@@ -225,7 +335,7 @@ index 51860c7..04996c4 100644
  	int64_t base_ms = 30000LL, max_ms = 120000LL;
  	rw_sapd_backoff_bounds_ms(perr, &base_ms, &max_ms);
  	rw_cb_fail(&g_sapd_port_mu, &g_sapd_port_cb, base_ms, max_ms);
-@@ -4256,6 +4272,7 @@ rw_sapd_probe_ready(void)
+@@ -4256,6 +4355,7 @@ rw_sapd_probe_ready(void)
  }
  
  static uint32_t g_loopback_err_log_cnt = 0u;
@@ -233,7 +343,7 @@ index 51860c7..04996c4 100644
  
  /*
   * Direct POSIX TCP HTTP/1.1 client for loopback (127.0.0.1) endpoints.
-@@ -7075,6 +7092,8 @@ rw_anisette_configured_url(void)
+@@ -7075,6 +7175,8 @@ rw_anisette_configured_url(void)
  	return [NSString stringWithUTF8String:clean];
  }
  
@@ -242,7 +352,7 @@ index 51860c7..04996c4 100644
  static NSDictionary *
  rw_fetch_anisette_headers_ex(bool include_gsa_meta)
  {
-@@ -7095,6 +7114,12 @@ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
+@@ -7095,6 +7197,12 @@ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
  	if (is_main && !is_loopback) {
  		return nil;
  	}
@@ -255,7 +365,7 @@ index 51860c7..04996c4 100644
  
  	t_in_anisette_fetch++;
  	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
-@@ -7132,8 +7157,16 @@ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
+@@ -7132,8 +7240,16 @@ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
  	}
  	rw_cb_ok(&g_ani_cb_mu, &g_ani_cb);
  	if (status != 200 || respData == nil) {
@@ -272,7 +382,7 @@ index 51860c7..04996c4 100644
  	id parsed = [NSJSONSerialization JSONObjectWithData:respData options:0 error:nil];
  	if (![parsed isKindOfClass:[NSDictionary class]]) {
  		return nil;
-@@ -9117,6 +9150,7 @@ static NSString *g_gsa_cached_did = nil;
+@@ -9117,6 +9233,7 @@ static NSString *g_gsa_cached_did = nil;
  static NSString *g_gsa_cached_lu = nil;
  static pthread_mutex_t g_gsa_diag_mu = PTHREAD_MUTEX_INITIALIZER;
  static uint32_t g_gsa_diag_lines = 0;
@@ -280,7 +390,7 @@ index 51860c7..04996c4 100644
  
  static void
  rw_gsa_diag_write_line(const char *line, size_t wlen)
-@@ -9211,7 +9245,7 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
+@@ -9211,7 +9328,7 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
  	if (__atomic_fetch_add(&g_gsa_diag_lines, 1, __ATOMIC_RELAXED) >= RW_AKD_GSA_DIAG_MAX_LINES) {
  		return;
  	}
@@ -289,7 +399,7 @@ index 51860c7..04996c4 100644
  	int n = snprintf(line, sizeof(line), "[%s] %s %s\n",
  	    g_proc, tag != NULL ? tag : "AADiag", body);
  	if (n <= 0) {
-@@ -9219,6 +9253,118 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
+@@ -9219,6 +9336,118 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
  	}
  	size_t wlen = (size_t)n >= sizeof(line) ? (sizeof(line) - 1u) : (size_t)n;
  	rw_gsa_diag_write_line(line, wlen);
@@ -408,7 +518,7 @@ index 51860c7..04996c4 100644
  }
  
  static bool
-@@ -9277,6 +9423,7 @@ rw_url_wants_aligned_identity(const char *url)
+@@ -9277,6 +9506,7 @@ rw_url_wants_aligned_identity(const char *url)
  }
  
  static uint32_t g_icloud_align_log_cnt = 0u;
@@ -416,7 +526,7 @@ index 51860c7..04996c4 100644
  
  static void
  rw_apply_gsa_identity_to_mreq(NSMutableURLRequest *mreq, NSDictionary *hdrs, const char *hook_name)
-@@ -10009,27 +10156,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
+@@ -10009,27 +10239,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
  
  static pthread_mutex_t g_sapd_nac_cb_mu = PTHREAD_MUTEX_INITIALIZER;
  static rw_backoff_state_t g_sapd_nac_cb = { 0u, 0LL };
@@ -471,7 +581,7 @@ index 51860c7..04996c4 100644
  	int64_t base_ms = 3000LL, max_ms = 30000LL;
  	rw_sapd_backoff_bounds_ms(conn_err, &base_ms, &max_ms);
  	rw_cb_fail(&g_sapd_nac_cb_mu, &g_sapd_nac_cb, base_ms, max_ms);
-@@ -10272,8 +10444,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
+@@ -10272,8 +10527,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
   * When loopback nac_signer.conf bridge is explicitly active in Preferences/appleaccountd,
   * allow execution to proceed into hooked -[AAAbsintheSigner signatureForData:completion:].
   */
@@ -513,7 +623,7 @@ index 51860c7..04996c4 100644
  
  static void
  hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(NSDictionary *, NSError *))
-@@ -10285,6 +10490,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10285,6 +10573,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		nac_bridge_active = nac_conf.bridge_enabled;
  	}
  	if (rw_aa_should_skip_absinthe_ex(rw_anisette_configured_url() != nil, completion != nil, nac_bridge_active)) {
@@ -553,7 +663,7 @@ index 51860c7..04996c4 100644
  		if (__atomic_fetch_add(&g_aa_absinthe_log_cnt, 1, __ATOMIC_RELAXED) < 4) {
  			rw_log("unixnu_auth[%s]: AAURLSessionContext skip local Absinthe (omit X-MMe-Nas-E)\n",
  			    g_proc);
-@@ -10296,6 +10534,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10296,6 +10617,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		return;
  	}
  	if (orig_aa_absinthe_hdrs != NULL) {
@@ -565,7 +675,7 @@ index 51860c7..04996c4 100644
  		orig_aa_absinthe_hdrs(self, _cmd, data, flowID, completion);
  	}
  }
-@@ -10585,6 +10828,38 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
+@@ -10585,6 +10911,38 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
  					    reqHasAuth, reqHasMd, hasImd, hasRinfo,
  					    hasNas, hasNasE, hadDevId, srlLen, reqBodyLen);
  					rw_aa_raw_diag_append("AATokenExchWire", wbuf);
@@ -604,7 +714,7 @@ index 51860c7..04996c4 100644
  				}
  				cb(shouldRetry, [m copy]);
  				return;
-@@ -10826,16 +11101,43 @@ hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd,
+@@ -10826,16 +11184,87 @@ hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd,
  					strlcpy(msgBuf, "binary", sizeof(msgBuf));
  				}
  			}
@@ -641,49 +751,83 @@ index 51860c7..04996c4 100644
  			rw_aa_extract_mm_token_diag([rdObj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)rdObj : nil,
  			    &mmSt2, &mmLen, &mmH6, &ckLen, &ckH6);
 -			char rbuf[352];
-+			char rbuf[512];
++			/* amethyst (kaud183): the masked 409 text ("msg=*") hides the
++			 * server's own refusal code. Log only CAPS_WITH_UNDERSCORES
++			 * names from the body strings (ICLOUD_UNSUPPORTED_DEVICE etc.);
++			 * the rest of a refusal text can name the account. */
++			char codesBuf[200] = "none";
++			if (httpSt >= 400L) {
++				char codeText[2048];
++				codeText[0] = '\0';
++				if ([rdObj isKindOfClass:[NSDictionary class]]) {
++					NSDictionary *rdc = (NSDictionary *)rdObj;
++					size_t cp = 0u;
++					for (id k in rdc) {
++						id v = rdc[k];
++						if (![v isKindOfClass:[NSString class]] ||
++						    [(NSString *)v UTF8String] == NULL) {
++							continue;
++						}
++						const char *vs = [(NSString *)v UTF8String];
++						size_t vl = strlen(vs);
++						if (cp + vl + 2u >= sizeof(codeText)) {
++							break;
++						}
++						memcpy(codeText + cp, vs, vl);
++						cp += vl;
++						codeText[cp++] = ' ';
++						codeText[cp] = '\0';
++					}
++				}
++				if (codeText[0] == '\0' && [data isKindOfClass:[NSData class]] &&
++				    dlen > 0UL) {
++					NSData *ndc = (NSData *)data;
++					size_t scanLen = (size_t)(dlen > 2048UL ? 2048UL : dlen);
++					memcpy(codeText, ndc.bytes, scanLen);
++					codeText[scanLen] = '\0';
++					/* keep only printable ASCII so the scanner sees words */
++					for (size_t ci = 0u; ci < scanLen; ci++) {
++						unsigned char cc = (unsigned char)codeText[ci];
++						if (cc < 0x20u || cc >= 0x7fu) {
++							codeText[ci] = ' ';
++						}
++					}
++				}
++				rw_aa_refusal_codes(codeText, strlen(codeText), codesBuf, sizeof(codesBuf));
++			}
++			char rbuf[640];
  			snprintf(rbuf, sizeof(rbuf),
 -			    "ep=%s http=%ld bytes=%lu ct=%s keys=%s mm_st=%ld mm_len=%lu mm_h6=%06x ck_len=%lu ck_h6=%06x msg=%s",
-+			    "ep=%s http=%ld reason=%s bst=%ld bytes=%lu ct=%s keys=%s mm_st=%ld mm_len=%lu mm_h6=%06x ck_len=%lu ck_h6=%06x msg=%s",
++			    "ep=%s http=%ld reason=%s bst=%ld bytes=%lu ct=%s keys=%s codes=%s mm_st=%ld mm_len=%lu mm_h6=%06x ck_len=%lu ck_h6=%06x msg=%s",
  			    rw_aa_login_safe_endpoint(u.UTF8String),
 -			    httpSt, dlen, ctBuf, keysBuf, mmSt2, mmLen, mmH6, ckLen, ckH6, msgBuf);
-+			    httpSt, rcodeBuf, bodySt, dlen, ctBuf, keysBuf, mmSt2, mmLen, mmH6, ckLen, ckH6, msgBuf);
++			    httpSt, rcodeBuf, bodySt, dlen, ctBuf, keysBuf, codesBuf, mmSt2, mmLen, mmH6, ckLen, ckH6, msgBuf);
  			rw_aa_raw_diag_append("AATokenExchResp", rbuf);
  		} else if (u != nil && (long)hr.statusCode == 401L &&
  		    strstr(u.UTF8String, "icloud.com") != NULL &&
 diff --git a/sapd/absinthe_nac.c b/sapd/absinthe_nac.c
-index 852ac4b..ba7e36b 100644
+index 852ac4b..28ebf67 100644
 --- a/sapd/absinthe_nac.c
 +++ b/sapd/absinthe_nac.c
-@@ -230,8 +230,13 @@ static void nac_fill_random(fuxi_nac_engine_t *eng, uint8_t *buf, size_t len) {
- }
+@@ -231,7 +231,15 @@ static void nac_fill_random(fuxi_nac_engine_t *eng, uint8_t *buf, size_t len) {
  
  void fuxi_nac_identity_default(fuxi_nac_identity_t *id) {
--    /* Genuine Apple OUI (3C:22:FB) + MacBookPro13,3 aligned with fuxi-anisetted (Mac OS X 26.6 / 25F84).
+     /* Genuine Apple OUI (3C:22:FB) + MacBookPro13,3 aligned with fuxi-anisetted (Mac OS X 26.6 / 25F84).
 -     * OS X 10.9 AOSKit NACInit requires all 5 IOPower SMC keys to be present (omitting them returns -44006). */
-+    /* Genuine Apple OUI (3C:22:FB) + a Mac model macOS 26 (Tahoe) still supports, because the NAC
-+     * identity is what the sign-in server sees (kaud179 HTTP 409 reason=3001 with MacBookPro13,3;
-+     * kaud180/kaud181's 851 B GSA "setError: 2" was the 26.5.2 client-info, not the model, so the
-+     * version strings are back to 26.6 here - kaud182 tests the model alone).
-+     * MacBookPro16,1 (16-inch 2019, board Mac-E1008331FDC96864, in the 25F84 device map).
++     * kaud179 reached the sign-in token exchange with this identity (HTTP 409 reason=3001,
++     * the same ICLOUD_UNSUPPORTED_DEVICE an iAuth issue #1 user gets with a synthetic Mac, and
++     * a macOS 27 VM gets in VMPal#183); kaud180/181/182 showed the model is not the lever:
++     * MacBookPro16,1 breaks the GSA AIASSession step (851 B "setError: 2:selected protocol key
++     * missing") with 26.6 and 26.5.2 alike, and 26.5.2 breaks it with MacBookPro13,3. So the
++     * identity is the kaud179 one again and kaud183 looks at the 3001 itself (the masked 409
++     * body's server code).
 +     * OS X 10.9 AOSKit NACInit requires all 5 IOPower SMC keys to be present (omitting them
 +     * returns -44006). */
      static const uint8_t kMac[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
      static const uint8_t kRom[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
      static const uint8_t kVol[16] = {
-@@ -263,8 +268,8 @@ void fuxi_nac_identity_default(fuxi_nac_identity_t *id) {
-     snprintf(id->serial_number, sizeof(id->serial_number), "%s", "C02SM0A0GTFM");
-     snprintf(id->mlb, sizeof(id->mlb), "%s", "C02646302QXGTFM1H");
-     snprintf(id->platform_uuid, sizeof(id->platform_uuid), "%s", "D4A8C31E-6F2B-4E91-9A7C-5B8E2D1F4C63");
--    snprintf(id->board_id, sizeof(id->board_id), "%s", "Mac-A5C67F76ED83108C");
--    snprintf(id->product_name, sizeof(id->product_name), "%s", "MacBookPro13,3");
-+    snprintf(id->board_id, sizeof(id->board_id), "%s", "Mac-E1008331FDC96864");
-+    snprintf(id->product_name, sizeof(id->product_name), "%s", "MacBookPro16,1");
-     snprintf(id->os_version, sizeof(id->os_version), "%s", "25F84");
-     snprintf(id->os_release, sizeof(id->os_release), "%s", "25.6.0");
-     id->os_revision = 199506U;
 diff --git a/sapd/unixnu_sapd.mm b/sapd/unixnu_sapd.mm
-index 7080dda..ae4cc94 100644
+index 7080dda..ef1f00c 100644
 --- a/sapd/unixnu_sapd.mm
 +++ b/sapd/unixnu_sapd.mm
 @@ -1215,7 +1215,28 @@ static void nac_plat_log_msg(void * /*ctx*/, const char *msg) {
@@ -716,7 +860,7 @@ index 7080dda..ae4cc94 100644
  
  struct NacService {
      pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-@@ -1521,7 +1540,7 @@ struct NacService {
+@@ -1521,7 +1542,7 @@ struct NacService {
          std::string id_src;
          load_identity(id, id_src);
  
@@ -725,7 +869,7 @@ index 7080dda..ae4cc94 100644
          char ci[256];
          snprintf(ci, sizeof(ci), "<%s> <Mac OS X;%s;%s> <com.apple.AOSKit/282>",
                   id.product_name, os_ver_num, id.os_version);
-@@ -1549,7 +1568,7 @@ struct NacService {
+@@ -1549,7 +1570,7 @@ struct NacService {
                                                             cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                         timeoutInterval:15.0];
          req.HTTPMethod = method;
@@ -734,12 +878,3 @@ index 7080dda..ae4cc94 100644
          for (NSString *k in headers) {
              [req setValue:headers[k] forHTTPHeaderField:k];
          }
-@@ -1617,7 +1636,7 @@ struct NacService {
-         teardown_session_locked();
- 
-         int64_t t0 = monotonic_ms();
--        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AOSKit/282>";
-+        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro16,1> <Mac OS X;26.6;25F84> <com.apple.AOSKit/282>";
- 
-         if (cached_cert.empty()) {
-             NSInteger code = 0;

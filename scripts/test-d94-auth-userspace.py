@@ -156,7 +156,10 @@ if SUBMODULE.is_dir():
                                 capture_output=True, text=True)
     if compat_pin.returncode == 0:
         clines = compat_pin.stdout.splitlines()
-        removed = [line[1:] for line in compat_text.splitlines()
+        # The patch now also carries anisetted/sapd hunks; anchor only the compat file's section.
+        compat_section = compat_text.split('diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm', 1)[1]
+        compat_section = compat_section.split('\ndiff --git ', 1)[0]
+        removed = [line[1:] for line in compat_section.splitlines()
                    if line.startswith('-') and not line.startswith('---')]
         assert removed, 'compat patch has no removed lines'
         assert all(r in clines for r in removed), 'compat-absinthe-sapd.patch does not match the pinned AppleAuthStoreCompat.mm'

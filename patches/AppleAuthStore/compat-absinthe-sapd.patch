@@ -87,8 +87,26 @@ added (all under the existing auth switch, no new /chosen):
 
 The line buffer of rw_aa_raw_diag_append grows 384 -> 512 (and the response
 buffer likewise) to fit the extra fields.
+
+kaud178 (boot 859EDFBA): the instrumentation worked and the answer is HTTP 409
+reason=3001 (x-apple-reason-code) - the same code fuxi's pre-relay NAC got. The
+request is fuxi's 692 B signin_v2_login body with nas=1 nas_e=1 md=1 imd=1
+rinfo=1 had_devid=1. Three open questions the same boot could not answer, all
+answered here (same switch, no new /chosen):
+  - "setup-login aligned identity did=* md_lu=* state_uuid=none same=0": the
+    sanitizer masks >=20-char tokens to '*' and Preferences cannot read
+    /private/var/db/unixnu-auth/adi/state.json (sapd did read it: "uuid FF55A9B0
+    src=state.json"). The line now prints 24-bit FNV fingerprints instead
+    (did_h6=/lu_h6=/state_h6=) and the state.json read errno (state_errno=) so a
+    same=0 is either string-mismatch or sandbox-denied.
+  - the unified log has no unixnu-anisetted process and no 127.0.0.1:6969 line
+    at all, yet rw_fetch_anisette_headers_ex() returned MD/MD-M/LU/GSA identity
+    (akd "attestation relay OK" x8). A one-shot GET /health on 127.0.0.1:6969
+    before the first fetch logs the answer (http status, bytes, connect errno,
+    state.json device_id fingerprint), and the first six fetches log their own
+    http status and body size: "anisetted probe ..." / "anisette fetch ...".
 diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm
-index 51860c7..12fd223 100644
+index 51860c7..04996c4 100644
 --- a/compat/AppleAuthStoreCompat.mm
 +++ b/compat/AppleAuthStoreCompat.mm
 @@ -2217,6 +2217,14 @@ rw_aa_should_skip_absinthe_ex(bool anisette_enabled, bool has_completion, bool n
@@ -141,7 +159,54 @@ index 51860c7..12fd223 100644
  	int64_t base_ms = 30000LL, max_ms = 120000LL;
  	rw_sapd_backoff_bounds_ms(perr, &base_ms, &max_ms);
  	rw_cb_fail(&g_sapd_port_mu, &g_sapd_port_cb, base_ms, max_ms);
-@@ -9117,6 +9133,7 @@ static NSString *g_gsa_cached_did = nil;
+@@ -4256,6 +4272,7 @@ rw_sapd_probe_ready(void)
+ }
+ 
+ static uint32_t g_loopback_err_log_cnt = 0u;
++static uint32_t g_ani_fetch_log_cnt = 0u; /* amethyst (kaud179): cap for the anisette fetch http/bytes diag */
+ 
+ /*
+  * Direct POSIX TCP HTTP/1.1 client for loopback (127.0.0.1) endpoints.
+@@ -7075,6 +7092,8 @@ rw_anisette_configured_url(void)
+ 	return [NSString stringWithUTF8String:clean];
+ }
+ 
++static void rw_ani_probe_once(void); /* amethyst (kaud179): defined with rw_read_sapd_state_json below */
++
+ static NSDictionary *
+ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
+ {
+@@ -7095,6 +7114,12 @@ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
+ 	if (is_main && !is_loopback) {
+ 		return nil;
+ 	}
++	/* amethyst (kaud179): one-shot anisetted /health probe (skipped while the fetch guard is held). */
++	if (is_loopback) {
++		t_in_anisette_fetch++;
++		rw_ani_probe_once();
++		t_in_anisette_fetch--;
++	}
+ 
+ 	t_in_anisette_fetch++;
+ 	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+@@ -7132,8 +7157,16 @@ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
+ 	}
+ 	rw_cb_ok(&g_ani_cb_mu, &g_ani_cb);
+ 	if (status != 200 || respData == nil) {
++		if (__atomic_fetch_add(&g_ani_fetch_log_cnt, 1u, __ATOMIC_RELAXED) < 6u) {
++			rw_log("unixnu_auth[%s]: anisette fetch 127.0.0.1:6969 http=%ld bytes=%lu -> nil\n",
++			    g_proc, status, (unsigned long)respData.length);
++		}
+ 		return nil;
+ 	}
++	if (__atomic_fetch_add(&g_ani_fetch_log_cnt, 1u, __ATOMIC_RELAXED) < 6u) {
++		rw_log("unixnu_auth[%s]: anisette fetch 127.0.0.1:6969 http=%ld bytes=%lu gsa_meta=%d\n",
++		    g_proc, status, (unsigned long)respData.length, include_gsa_meta ? 1 : 0);
++	}
+ 	id parsed = [NSJSONSerialization JSONObjectWithData:respData options:0 error:nil];
+ 	if (![parsed isKindOfClass:[NSDictionary class]]) {
+ 		return nil;
+@@ -9117,6 +9150,7 @@ static NSString *g_gsa_cached_did = nil;
  static NSString *g_gsa_cached_lu = nil;
  static pthread_mutex_t g_gsa_diag_mu = PTHREAD_MUTEX_INITIALIZER;
  static uint32_t g_gsa_diag_lines = 0;
@@ -149,7 +214,7 @@ index 51860c7..12fd223 100644
  
  static void
  rw_gsa_diag_write_line(const char *line, size_t wlen)
-@@ -9211,7 +9228,7 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
+@@ -9211,7 +9245,7 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
  	if (__atomic_fetch_add(&g_gsa_diag_lines, 1, __ATOMIC_RELAXED) >= RW_AKD_GSA_DIAG_MAX_LINES) {
  		return;
  	}
@@ -158,7 +223,7 @@ index 51860c7..12fd223 100644
  	int n = snprintf(line, sizeof(line), "[%s] %s %s\n",
  	    g_proc, tag != NULL ? tag : "AADiag", body);
  	if (n <= 0) {
-@@ -9219,6 +9236,51 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
+@@ -9219,6 +9253,118 @@ rw_aa_raw_diag_append(const char *tag, const char *body)
  	}
  	size_t wlen = (size_t)n >= sizeof(line) ? (sizeof(line) - 1u) : (size_t)n;
  	rw_gsa_diag_write_line(line, wlen);
@@ -183,8 +248,9 @@ index 51860c7..12fd223 100644
 + * unreadable (sandbox / absent), the caller logs "none".
 + */
 +static NSDictionary *
-+rw_read_sapd_state_json(void)
++rw_read_sapd_state_json_ex(int *err_out)
 +{
++	if (err_out != NULL) *err_out = 0;
 +	static const char *const kPaths[] = {
 +		"/private/var/db/unixnu-auth/adi/state.json",
 +		"/private/var/db/fuxi-redwood-adi/state.json",
@@ -192,12 +258,19 @@ index 51860c7..12fd223 100644
 +	for (size_t i = 0; i < sizeof(kPaths) / sizeof(kPaths[0]); i++) {
 +		int fd = open(kPaths[i], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 +		if (fd < 0) {
++			if (err_out != NULL && *err_out == 0) {
++				*err_out = errno;
++			}
 +			continue;
 +		}
 +		char buf[8192];
 +		ssize_t n = read(fd, buf, sizeof(buf));
++		int rerr = errno;
 +		close(fd);
 +		if (n <= 0) {
++			if (err_out != NULL && *err_out == 0) {
++				*err_out = (n < 0) ? rerr : EIO;
++			}
 +			continue;
 +		}
 +		NSData *d = [NSData dataWithBytes:buf length:(NSUInteger)n];
@@ -205,12 +278,71 @@ index 51860c7..12fd223 100644
 +		if ([obj isKindOfClass:[NSDictionary class]]) {
 +			return (NSDictionary *)obj;
 +		}
++		if (err_out != NULL && *err_out == 0) {
++			*err_out = EIO;
++		}
 +	}
 +	return nil;
++}
++
++static NSDictionary *
++rw_read_sapd_state_json(void)
++{
++	return rw_read_sapd_state_json_ex(NULL);
++}
++
++/*
++ * amethyst (kaud179): a short, non-reversible 24-bit fingerprint (rw_diag_fnv24) of an identity
++ * string for the diag lines. rw_aa_sanitize_diag_text masks any >=20-char token (X-Mme-Device-Id,
++ * X-Apple-I-MD-LU, the sapd state.json uuid) to "*", so kaud178 could not tell whether the
++ * injected identity and the anisetted/sapd state agreed: compare 6-hex fingerprints instead.
++ */
++static void
++rw_diag_h6_or_none(NSString *s, char out[8])
++{
++	strlcpy(out, "none", 8);
++	if ([s isKindOfClass:[NSString class]] && [(NSString *)s UTF8String] != NULL) {
++		const char *c = [(NSString *)s UTF8String];
++		size_t n = strlen(c);
++		if (n > 0u) {
++			snprintf(out, 8, "%06x", rw_diag_fnv24(c, n));
++		}
++	}
++}
++
++/*
++ * amethyst (kaud179): one-shot probe of the anisette relay. kaud178's unified log has no
++ * unixnu-anisetted process, no "listening on 127.0.0.1:6969" line and no loopback traffic, yet
++ * rw_fetch_anisette_headers_ex() returned MD/MD-M/LU/GSA identity (akd "attestation relay OK" x8,
++ * Preferences "AADeviceProvisioningSession relay OK"). GET /health on 127.0.0.1:6969 once per
++ * process before the first fetch records whether the relay answers (http status, body bytes,
++ * connect errno) and the anisetted state.json device_id fingerprint.
++ */
++static void
++rw_ani_probe_once(void)
++{
++	static uint32_t probed = 0u;
++	if (__atomic_exchange_n(&probed, 1u, __ATOMIC_ACQ_REL) != 0u) {
++		return;
++	}
++	long st = 0;
++	int conn_err = 0;
++	/* Same caps as rw_sync_http_loopback_timeout_ms: 250 ms total on the main thread, 1.5 s elsewhere. */
++	bool is_main = rw_is_main_thread();
++	NSData *body = rw_loopback_http_request(6969u, "/health", @"GET", nil, nil,
++	    is_main ? 80 : 250, is_main ? 250 : 1500, 1024u, &st, &conn_err);
++	char vh6[8] = "none";
++	NSDictionary *sjson = rw_read_sapd_state_json();
++	if (sjson != nil) {
++		id sdv = sjson[@"device_id"];
++		rw_diag_h6_or_none([sdv isKindOfClass:[NSString class]] ? (NSString *)sdv : nil, vh6);
++	}
++	rw_log("unixnu_auth[%s]: anisetted probe 127.0.0.1:6969/health http=%ld bytes=%lu conn_err=%d state_dev_h6=%s\n",
++	    g_proc, st, (unsigned long)body.length, conn_err, vh6);
  }
  
  static bool
-@@ -9277,6 +9339,7 @@ rw_url_wants_aligned_identity(const char *url)
+@@ -9277,6 +9423,7 @@ rw_url_wants_aligned_identity(const char *url)
  }
  
  static uint32_t g_icloud_align_log_cnt = 0u;
@@ -218,7 +350,7 @@ index 51860c7..12fd223 100644
  
  static void
  rw_apply_gsa_identity_to_mreq(NSMutableURLRequest *mreq, NSDictionary *hdrs, const char *hook_name)
-@@ -10009,27 +10072,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
+@@ -10009,27 +10156,52 @@ rw_nac_bridge_sign(const rw_nac_signer_conf_t *conf, NSData *body)
  
  static pthread_mutex_t g_sapd_nac_cb_mu = PTHREAD_MUTEX_INITIALIZER;
  static rw_backoff_state_t g_sapd_nac_cb = { 0u, 0LL };
@@ -273,7 +405,7 @@ index 51860c7..12fd223 100644
  	int64_t base_ms = 3000LL, max_ms = 30000LL;
  	rw_sapd_backoff_bounds_ms(conn_err, &base_ms, &max_ms);
  	rw_cb_fail(&g_sapd_nac_cb_mu, &g_sapd_nac_cb, base_ms, max_ms);
-@@ -10272,8 +10360,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
+@@ -10272,8 +10444,41 @@ hook_aa_absinthe_signer_sig(id self, SEL _cmd, NSData *data, void (^completion)(
   * When loopback nac_signer.conf bridge is explicitly active in Preferences/appleaccountd,
   * allow execution to proceed into hooked -[AAAbsintheSigner signatureForData:completion:].
   */
@@ -315,7 +447,7 @@ index 51860c7..12fd223 100644
  
  static void
  hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(NSDictionary *, NSError *))
-@@ -10285,6 +10406,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10285,6 +10490,39 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		nac_bridge_active = nac_conf.bridge_enabled;
  	}
  	if (rw_aa_should_skip_absinthe_ex(rw_anisette_configured_url() != nil, completion != nil, nac_bridge_active)) {
@@ -355,7 +487,7 @@ index 51860c7..12fd223 100644
  		if (__atomic_fetch_add(&g_aa_absinthe_log_cnt, 1, __ATOMIC_RELAXED) < 4) {
  			rw_log("unixnu_auth[%s]: AAURLSessionContext skip local Absinthe (omit X-MMe-Nas-E)\n",
  			    g_proc);
-@@ -10296,6 +10450,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
+@@ -10296,6 +10534,11 @@ hook_aa_absinthe_hdrs(id self, SEL _cmd, id data, id flowID, void (^completion)(
  		return;
  	}
  	if (orig_aa_absinthe_hdrs != NULL) {
@@ -367,7 +499,7 @@ index 51860c7..12fd223 100644
  		orig_aa_absinthe_hdrs(self, _cmd, data, flowID, completion);
  	}
  }
-@@ -10585,6 +10744,42 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
+@@ -10585,6 +10828,38 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
  					    reqHasAuth, reqHasMd, hasImd, hasRinfo,
  					    hasNas, hasNasE, hadDevId, srlLen, reqBodyLen);
  					rw_aa_raw_diag_append("AATokenExchWire", wbuf);
@@ -380,37 +512,33 @@ index 51860c7..12fd223 100644
 +					 * (fuxi's HTTP 200 needed both to be the same state.json).
 +					 */
 +					if (__atomic_fetch_add(&g_aa_id_align_log_cnt, 1u, __ATOMIC_RELAXED) < 8u) {
-+						char stateUuid[40] = "none";
-+						NSDictionary *st = rw_read_sapd_state_json();
++						/*
++						 * amethyst (kaud179): the sanitizer masks every >=20-char
++						 * token to "*", so kaud178 printed did=* md_lu=*. Use
++						 * 24-bit fingerprints (rw_diag_fnv24) instead and log the
++						 * state.json read errno (kaud178: state_uuid=none).
++						 */
++						int stateErr = 0;
++						NSDictionary *st = rw_read_sapd_state_json_ex(&stateErr);
 +						id suObj = st != nil ? st[@"device_id"] : nil;
-+						if ([suObj isKindOfClass:[NSString class]] &&
-+						    [(NSString *)suObj UTF8String] != NULL) {
-+							rw_aa_sanitize_diag_text([(NSString *)suObj UTF8String],
-+							    strlen([(NSString *)suObj UTF8String]),
-+							    stateUuid, sizeof(stateUuid));
-+						}
-+						char didBuf[80] = "none";
-+						char luBuf[80] = "none";
-+						if (gsaDevId.UTF8String != NULL) {
-+							rw_aa_sanitize_diag_text(gsaDevId.UTF8String,
-+							    strlen(gsaDevId.UTF8String), didBuf, sizeof(didBuf));
-+						}
-+						if (gsaLu.UTF8String != NULL) {
-+							rw_aa_sanitize_diag_text(gsaLu.UTF8String,
-+							    strlen(gsaLu.UTF8String), luBuf, sizeof(luBuf));
-+						}
-+						rw_log("unixnu_auth[%s]: setup-login aligned identity did=%s md_lu=%s "
-+						    "state_uuid=%s same=%d ci_len=%lu\n",
-+						    g_proc, didBuf, luBuf, stateUuid,
++						char didH6[8], luH6[8], stateH6[8];
++						rw_diag_h6_or_none(gsaDevId, didH6);
++						rw_diag_h6_or_none(gsaLu, luH6);
++						rw_diag_h6_or_none([suObj isKindOfClass:[NSString class]] ? (NSString *)suObj : nil,
++						    stateH6);
++						rw_log("unixnu_auth[%s]: setup-login aligned identity "
++						    "did_h6=%s lu_h6=%s state_h6=%s same=%d "
++						    "state_errno=%d ci_len=%lu\n",
++						    g_proc, didH6, luH6, stateH6,
 +						    (st != nil &&
 +						     [suObj isKindOfClass:[NSString class]] &&
 +						     [(NSString *)suObj isEqualToString:gsaDevId]) ? 1 : 0,
-+						    (unsigned long)gsaCi.length);
++						    stateErr, (unsigned long)gsaCi.length);
 +					}
  				}
  				cb(shouldRetry, [m copy]);
  				return;
-@@ -10826,16 +11021,43 @@ hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd,
+@@ -10826,16 +11101,43 @@ hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd,
  					strlcpy(msgBuf, "binary", sizeof(msgBuf));
  				}
  			}

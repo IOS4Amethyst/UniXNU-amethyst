@@ -248,6 +248,7 @@ extern volatile int32_t vt_host_error_value __attribute__((weak_import));
 extern volatile uint64_t vt_host_step_sum[4] __attribute__((weak_import)), vt_host_step_max[4] __attribute__((weak_import));
 extern volatile uint32_t vt_host_step_frames __attribute__((weak_import)), vt_host_step_sync __attribute__((weak_import));
 extern volatile uint32_t amethyst_timer_slop[5] __attribute__((weak_import));
+extern volatile uint32_t amethyst_cpu_mix[3] __attribute__((weak_import));   // CpuFreqProbe.cpp
 extern volatile int64_t vt_host_late_pts[16] __attribute__((weak_import));
 extern volatile uint64_t vt_host_late_in[16] __attribute__((weak_import)), vt_host_late_out[16] __attribute__((weak_import));
 extern volatile uint32_t vt_host_late_flags[16] __attribute__((weak_import)), vt_host_late_count __attribute__((weak_import));
@@ -1333,6 +1334,10 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       if (&amethyst_timer_slop && (amethyst_timer_slop[0] || amethyst_timer_slop[1])) {
         snprintf(row, sizeof row, "[timer slop] limit=%u ms err=%u found=%u/%u/%u us", amethyst_timer_slop[0], amethyst_timer_slop[1],
                  amethyst_timer_slop[2], amethyst_timer_slop[3], amethyst_timer_slop[4]);
+        at = put(out, at, cap, row, sizeof row);
+      }
+      if (&amethyst_cpu_mix && (amethyst_cpu_mix[0] || amethyst_cpu_mix[1] || amethyst_cpu_mix[2])) {
+        snprintf(row, sizeof row, "[mix] spill=%u err=%u raised=%u", amethyst_cpu_mix[0], amethyst_cpu_mix[1], amethyst_cpu_mix[2]);
         at = put(out, at, cap, row, sizeof row);
       }
       if (&amethyst_l3_stats && amethyst_l3_stats[0]) {

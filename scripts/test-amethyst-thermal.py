@@ -46,6 +46,8 @@ struct IODeviceMemory {uint64_t b, n;
 struct IOLock {}; inline IOLock *IOLockAlloc() {static IOLock l; return &l;} inline void IOLockLock(IOLock *) {} inline void IOLockUnlock(IOLock *) {}
 void IOSleep(unsigned ms); uint64_t mach_absolute_time();
 inline void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) {*n = a;} inline void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) {*a = n;}
+typedef unsigned boolean_t; enum {kMillisecondScale = 1000000};
+inline void clock_interval_to_absolutetime_interval(uint32_t n, uint32_t scale, uint64_t *a) {*a = (uint64_t)n * scale;}
 int PE_parse_boot_argn(const char *, void *, int);
 kern_return_t kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *);
 typedef const void *event_t; enum {THREAD_UNINT, THREAD_AWAKENED};
@@ -70,7 +72,15 @@ extern volatile uint32_t native_gpu_off_rest[4] __attribute__((weak)); extern vo
 void gpuTest(void *, wait_result_t); extern unsigned gpuPerf, gpuBw; extern uint64_t gpuBusy;
 static uint64_t now = 5000000000ull; static int faults; static std::map<std::string, unsigned> argsMap; static unsigned failMap;
 static std::map<std::string, unsigned> chosen; static bool gpuIdle;
-extern "C" {volatile int32_t native_battery_stats[16];}
+extern "C" {volatile int32_t native_battery_stats[16]; volatile uint32_t native_adreno_method_stats[16][4];
+// XNU's timer limits (embedded table) and its Edge matrix, pset 0 small and 1 fast cores, as native-d94-edge-matrix.patch leaves it
+struct {uint32_t a[4]; int32_t shift[5]; uint64_t max[5]; int32_t qosShift[6]; uint64_t qosMax[6]; boolean_t limited[6];} tcoal_prio_params =
+    {{}, {}, {}, {3, 2, 1, -2, -15, -15}, {1000000, 5000000, 20000000, 75000000, 10000000000ull, 10000000000ull}, {}};
+struct Edge {uint32_t flags, weight;}; Edge edges[2][2][6]; unsigned edgeSets; extern volatile uint32_t amethyst_cpu_mix[3], amethyst_timer_slop[5];
+volatile uint32_t armcpu_cpu_init_completed; uint8_t sched_num_psets = 2;
+void sched_edge_matrix_get(Edge *m, bool *w, uint64_t, uint64_t) {for (unsigned i = 0; i < 24; ++i) if (w[i]) m[i] = edges[i / 12][i / 6 % 2][i % 6];}
+void sched_edge_matrix_set(Edge *m, bool *w, uint64_t, uint64_t) {++edgeSets; for (unsigned i = 0; i < 24; ++i) if (w[i]) edges[i / 12][i / 6 % 2][i % 6] = m[i];}}
+static void edgeDefaults() {for (unsigned b = 0; b < 6; ++b) {edges[0][0][b] = edges[1][1][b] = {3, 0}; edges[1][0][b] = {0, 0}; edges[0][1][b] = {b ? 2u : 3u, 64};}}
 extern "C" bool amethyst_chosen_u32(const char *n, uint32_t *v) {auto i = chosen.find(n); if (i == chosen.end()) return false; *v = i->second; return true;}
 static uint8_t *pages[4], *writable[4]; static uint32_t epss[3][0x400];
 static const uint64_t bases[4] = {0x0c228000, 0x0c229000, 0x0c222000, 0x0c223000};
@@ -100,16 +110,16 @@ wait_result_t assert_wait_deadline(event_t e, int, uint64_t at) {running->event 
 wait_result_t thread_block(void *) {swapcontext(&running->c, &scheduler); running->event = nullptr; return 0;}
 kern_return_t clear_wait(thread_t, int) {running->wake = now; running->event = nullptr; return 0;}
 void thread_wakeup(event_t e) {for (Thread *t : threads) if (t->event == e) {t->wake = now; t->event = nullptr;}}
-static bool cpuIdle;
+static bool cpuIdle, framesOn; static int cpuLoad = -1; static uint64_t idleSum;   // percent of every CPU, when a test sets it
 static void each(uint64_t ms, const std::function<void()> &check = [] {}) {
     for (const uint64_t end = now + ms * 1000000; now < end;) {
-        now += 1000000; gpuBusy += gpuIdle ? 0 : 19200;                       // the GPU and every CPU stay fully busy: maximum demand
+        now += 1000000; if (cpuLoad >= 0) idleSum += (100 - cpuLoad) * 10000; if (framesOn) native_adreno_method_stats[5][0] = native_adreno_method_stats[5][0] + 1; gpuBusy += gpuIdle ? 0 : 19200;                       // the GPU and every CPU stay fully busy: maximum demand
         for (Thread *t : threads) if (!t->stopped && t->wake <= now) {++t->runs; running = t; swapcontext(&scheduler, &t->c); running = nullptr;}
         for (unsigned d = 0; d < 3; ++d) epss[d][0x20 / 4] = epss[d][0x100 / 4 + epss[d][0x320 / 4]] & 0xff;
         check();
     }
 }
-uint64_t sheng_cpu_idle_mach(int) {return cpuIdle ? now : 0;}
+uint64_t sheng_cpu_idle_mach(int) {return cpuLoad >= 0 ? idleSum : cpuIdle ? now : 0;}
 static void reg(unsigned page, unsigned off, uint32_t v) {*(uint32_t *)(writable[page] + off) = v;}
 static void temp(unsigned c, unsigned s, int mc, bool valid = true) {reg(c, 0xa0 + 4 * s, ((uint32_t)(mc / 100) & 0xfff) | (valid ? 1u << 21 : 0));}
 static void all(int mc) {for (unsigned s = 0; s < 15; ++s) temp(0, s, mc); for (unsigned s = 0; s < 14; ++s) temp(1, s, mc);}
@@ -138,6 +148,8 @@ int main(int argc, char **argv) {
     if (test == "version") {reg(2, 0, 0x10000000); reg(3, 0, 0x10000000);}
     if (test == "disabled") {reg(2, 4, 0); reg(3, 4, 0);}
     if (test == "nothread") refuseThreads = true;
+    edgeDefaults();
+    if (test == "mix" || test == "mix-odd") {chosen["amethyst-edge-spill"] = 1; chosen["amethyst-work-top"] = 45; chosen["amethyst-timer-slop"] = 2; if (test == "mix-odd") {edges[1][0][0] = {3, 64}; tcoal_prio_params.qosMax[3] = 50000000;}}
     sheng_cpufreq_probe();
     refuseThreads = false; if (test == "nothread") {}        // the CPU governor's thread was refused too; only the GPU's runs
     thread_t dummy; kernel_thread_start(gpuTest, nullptr, &dummy);
@@ -233,6 +245,23 @@ int main(int argc, char **argv) {
             count(1000); expect("and the loops at their usual rate", from[0] >= 9 && from[1] >= 50 && from[2] >= 50);
             submit(); gpuIdle = false; cpuIdle = false; each(300); expect("full speed", full());
         }
+    } else if (test == "mix" || test == "no-mix" || test == "mix-odd") {
+        const bool on = test == "mix"; const Edge *way = edges[1][0], *back = edges[0][1];
+        if (on) expect("the scheduler has no cores yet: nothing written", !edgeSets && amethyst_cpu_mix[1] == 1);
+        armcpu_cpu_init_completed = 1; each(100);
+        bool same = true; for (unsigned b = 0; b < 6; ++b) same = same && back[b].weight == 64 && back[b].flags == (b ? 2u : 3u) && edges[0][0][b].flags == 3 && !edges[0][0][b].weight && edges[1][1][b].flags == 3;
+        expect("the other ways stay as they were", same);
+        if (on) {bool open = true; for (unsigned b = 0; b < 6; ++b) open = open && way[b].flags == 3 && way[b].weight == 64;
+            expect("fast to small is open for every kind of thread, weight 64", open && amethyst_cpu_mix[0] == 1 && !amethyst_cpu_mix[1]);
+            expect("timers: 5, 20 and 75 ms became 2, the rest stays", tcoal_prio_params.qosMax[0] == 1000000 && tcoal_prio_params.qosMax[1] == 2000000 && tcoal_prio_params.qosMax[2] == 2000000 && tcoal_prio_params.qosMax[3] == 2000000 && tcoal_prio_params.qosMax[4] == 10000000000ull);
+        } else {expect("the matrix is left alone", !edgeSets && !amethyst_cpu_mix[0]); if (test == "mix-odd") expect("unknown tables are reported", amethyst_cpu_mix[1] == 2 && amethyst_timer_slop[1] == 1 && tcoal_prio_params.qosMax[1] == 5000000);}
+        if (test != "mix-odd") {
+            idleSum = 0; cpuLoad = 50; each(3000); expect("half busy, no frames: not at the top", khz(1) < 125 * 19200 * 3 / 4);
+            framesOn = true; each(100); expect(on ? "frames and half busy: every domain at the top within 0.1 s" : "frames and half busy: not at the top, as before", on ? khz(0) == 94 * 19200 && khz(1) == 125 * 19200 && khz(2) == 130 * 19200 : khz(1) < 125 * 19200 * 3 / 4);
+            cpuLoad = 20; each(500); expect("frames with little work: below the top", khz(1) < 125 * 19200 * 3 / 4);
+            cpuLoad = 50; all(110000); each(1000); expect("hot: the limit wins", khz(1) <= 960000); all(45000); each(8000);
+            framesOn = false; each(1000); expect("no more frames: below the top", khz(1) < 125 * 19200 * 3 / 4);
+        }
     } else if (test == "nothread") expect("no sampler thread: GPU safe", gpuPerf == 6);
     else {all(120000); each(3000); expect(what, full()); if (test == "off" || test == "off-chosen") {char r[400]; expect("off: no row", !amethyst_thermal_row(0, r, sizeof r));}}
     for (unsigned i = 0; i < 2; ++i) for (unsigned size : {400u, 40u}) {
@@ -283,6 +312,6 @@ with tempfile.TemporaryDirectory() as work:
     assert old.returncode == 1 and 'FAULT GPU sensor 5' in old.stdout, 'the unpatched GPU governor must fail the hot test: ' + old.stdout + old.stderr
     print('unpatched GPU governor: stays at 1050 MHz when hot, as expected')
     failed = 0
-    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off', 'off-chosen', 'warm', 'warm-off', 'rest', 'no-rest', 'off-rest', 'no-off-rest'):
+    for test in ('limit', 'lost', 'nomap', 'version', 'disabled', 'nothread', 'log-only', 'off', 'off-chosen', 'warm', 'warm-off', 'rest', 'no-rest', 'off-rest', 'no-off-rest', 'mix', 'no-mix', 'mix-odd'):
         print(test, flush=True); failed += subprocess.run([w / 'after', test]).returncode != 0
     raise SystemExit(f'{failed} test(s) failed' if failed else print('PASS'))

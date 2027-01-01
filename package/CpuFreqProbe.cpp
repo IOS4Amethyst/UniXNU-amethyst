@@ -41,6 +41,9 @@
 // domain included: on sheng the render server also runs on the A510 cores (i566 profile: 23 % of backboardd's samples on cpus 0-2)
 // and they sat at 307 MHz. i565 held the P domains at the top during frames and counted a domain's busy share as the sum of its CPUs: d1 then
 // never left 2803 MHz (99 % busy), so both are gone; a touch still holds the P domains at the top.
+// Work floor: /chosen amethyst-work-top=<n> (20 to 90, off without it). While frames are drawn a domain whose busiest CPU is at least n %
+// busy runs at its highest level. A frame is work on the CPU, then on the GPU, then on the CPU again: no CPU ever looks full, and without
+// this the A720 cores averaged 1.9 of 2.4 GHz in a WebGL test that was short of time in every frame.
 // Throttle count: in a window where a domain's busiest CPU was at least half busy, its domain state (the frequency the hardware
 // runs, which also drops while the whole cluster idles) under 80 % of the vote counts as a throttled window, with the lowest seen.
 #include <IOKit/IOService.h>
@@ -244,6 +247,8 @@ void l3Start() {
 uint32_t gRestOn;        // /chosen amethyst-loop-rest
 uint64_t gRestBeat;      // AMETHYST_BEAT_MS in mach time
 void timerSlop();
+unsigned gWorkPct;       // /chosen amethyst-work-top
+bool edgeSpill();
 }
 
 extern "C" {
@@ -263,6 +268,16 @@ typedef struct {   // timer_coalescing_priority_params_t, osfmk/kern/timer_call.
     boolean_t qosLimited[6];
 } TimerParams;
 extern TimerParams tcoal_prio_params;
+// /chosen amethyst-edge-spill=1: normal work may overflow from the fast cores to idle small ones, as in Apple's own XNU. Our scheduler
+// patch closes that way for every kind of thread, so in the log of 2027-01-01 the A520 cores were 85 % idle beside fast cores at 96 %.
+// The load is counted per priority: a thread of the user interface leaves only when such threads alone fill the fast cores.
+// [0] 1 once it is on, [1] error: 1 no Edge scheduler yet, 2 unknown matrix, [2] windows of 16 ms in which amethyst-work-top raised a domain.
+volatile uint32_t amethyst_cpu_mix[3];
+typedef union {struct {uint32_t migrate : 1, steal : 1, rest : 30; uint32_t weight;}; uint64_t packed;} EdgeConfig;   // sched_clutch_edge, kern_types.h
+extern uint8_t sched_num_psets;
+extern volatile uint32_t armcpu_cpu_init_completed;
+void sched_edge_matrix_get(EdgeConfig *matrix, bool *wanted, uint64_t flags, uint64_t psets);
+void sched_edge_matrix_set(EdgeConfig *matrix, bool *changed, uint64_t flags, uint64_t psets);
 bool amethyst_chosen_u32(const char *name, uint32_t *value);
 void amethyst_rest_sleep(unsigned awakeMs, unsigned beats) {
     if (!gRestOn || !panelOff()) {IOSleep(awakeMs); return;}
@@ -295,7 +310,10 @@ void governorThread(void *, wait_result_t) {
     uint64_t winNs = 0, khzNs[3] = {}, busyNs[3] = {};
     uint32_t changes[3] = {}, l3Changes = 0;
     uint64_t l3VotedNs = 0, l3RunNs = 0;
+    uint32_t spill = 0;
+    if (amethyst_chosen_u32("amethyst-edge-spill", &spill) && spill != 1) spill = 0;
     for (;;) {
+        if (spill && edgeSpill()) spill = 0;
         if (calm) amethyst_rest_sleep(16, AMETHYST_REST_CPU); else IOSleep(16);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
@@ -329,6 +347,7 @@ void governorThread(void *, wait_result_t) {
         // Playing music or a download is more than this: then every window counts, as with the screen on.
         calm = screenOff && busy[0] < 300 && busy[1] < 300 && busy[2] < 300;
         uint64_t ns = 0;
+        bool raised = false;
         absolutetime_to_nanoseconds(dt, &ns);
         winNs += ns;
         IOLockLock(gLock);
@@ -359,6 +378,7 @@ void governorThread(void *, wait_result_t) {
                     if (!th[2] || stateKHz / 1000 < th[2]) th[2] = stateKHz / 1000;
                 }
             }
+            if (framing && gWorkPct && busy[d] >= gWorkPct * 10 && want + 1 < l.count) {want = l.count - 1; raised = true;}
             if (framing)
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[l.count - 1] * gFramePct) ++want;
             if (d > 0) {
@@ -381,6 +401,7 @@ void governorThread(void *, wait_result_t) {
             khzNs[d] += (uint64_t)l.khz[cur[d]] / 1000 * ns;
             busyNs[d] += busy[d] * ns / 10;
         }
+        if (raised) amethyst_cpu_mix[2] = amethyst_cpu_mix[2] + 1;
         if (gL3Levels.count) {
             if (gL3Mode == 2) {
                 uint32_t need = 0;
@@ -472,6 +493,8 @@ extern "C" void sheng_cpufreq_probe(void) {
     if (amethyst_chosen_u32("amethyst-l3", &gL3Mode) && gL3Mode <= 2) {amethyst_l3_stats[0] = gL3Mode; l3Start();}
     else gL3Mode = 0;
     timerSlop();
+    uint32_t work = 0;
+    if (amethyst_chosen_u32("amethyst-work-top", &work) && work >= 20 && work <= 90) gWorkPct = work;
     gMode = mode;
     sheng_cpufreq_poll();
     if (mode >= 4) {
@@ -497,5 +520,36 @@ void timerSlop() {
     if (!same) {amethyst_timer_slop[1] = 1; return;}
     for (unsigned i = 0; i < 3; ++i) if (kKnownMs[i] > limit) __atomic_store_n(&tcoal_prio_params.qosMax[i + 1], wanted, __ATOMIC_RELAXED);
     amethyst_timer_slop[0] = limit;
+}
+}
+
+namespace {
+// Called from the governor until it answers true. Changes one pair only: the one that is closed for every kind of thread in the matrix of
+// native-d94-edge-matrix.patch, which is fast cores to small cores. Any other matrix is left alone.
+bool edgeSpill() {
+    constexpr unsigned kBuckets = 6, kPsets = 2;   // TH_BUCKET_SCHED_MAX
+    if (!armcpu_cpu_init_completed) {amethyst_cpu_mix[1] = 1; return false;}
+    amethyst_cpu_mix[1] = 2;
+    if (sched_num_psets != kPsets) return true;
+    EdgeConfig m[kPsets * kPsets * kBuckets] = {};
+    bool all[kPsets * kPsets * kBuckets], change[kPsets * kPsets * kBuckets] = {};
+    for (bool &a : all) a = true;
+    sched_edge_matrix_get(m, all, 0, kPsets);
+    unsigned closed = 0, from = 0;
+    for (unsigned way = 1; way <= 2; ++way) {   // 0 to 1, 1 to 0
+        bool none = true;
+        for (unsigned b = 0; b < kBuckets; ++b) none = none && !m[way * kBuckets + b].migrate && !m[way * kBuckets + b].steal;
+        if (none) {++closed; from = way;}
+    }
+    if (closed != 1 || !m[(3 - from) * kBuckets].steal) return true;
+    for (unsigned b = 0; b < kBuckets; ++b) {
+        EdgeConfig &e = m[from * kBuckets + b];
+        e.packed = 0; e.migrate = 1; e.steal = 1; e.weight = 64;   // XNU's weighted_spill
+        change[from * kBuckets + b] = true;
+    }
+    sched_edge_matrix_set(m, change, 0, kPsets);
+    amethyst_cpu_mix[1] = 0;
+    amethyst_cpu_mix[0] = 1;
+    return true;
 }
 }

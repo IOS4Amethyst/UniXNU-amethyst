@@ -191,6 +191,7 @@ findings = [
   "PMIC/RTC SPMI-local registers cannot be flattened into MMIO, so the board omits their ADT export markers.",
   "The GMU pool round trip (32 MiB, write-combined) passed with 0 pattern errors once firmware reserved it.",
   "The board gives iOS 6 GiB (4.75 before). More than that is untested.",
+  "package/modem/bridge/tests/stub/IOKit/IOMemoryDescriptor.h is a host stand-in for the kernel's memory descriptor (withAddressRange, prepare, complete, readBytes, writeBytes): the bridge's user-client reads and writes are tested on the PC against it, the address range is the test's own buffer.",
 ]
 completion = [
   "All handoff regions are accounted for and each enabled DMA engine accesses its allocated range with the documented cache policy.",
@@ -309,6 +310,7 @@ findings = [
   "AmethystBacklight conforms to AppleARMBacklight with backlight-control; level 0 turns the panel off (28, 10) and the next level on (11, 120 ms, 29).",
   "dpu=8 scans finished frames out directly: 17398 flips, none copied, none late (kaud62).",
   "The panel loop follows the screen-off 25 ms beat and ends the waits at once when the panel wakes (AmethystRest.h, /chosen amethyst-loop-rest=1).",
+  "scripts/build-gop-legacy-display-27.py compiles package/modem/bridge/AmethystBaseband.cpp into the touch object list as AmethystBaseband.late.o: __DATA,__mod_init_func removed and __GLOBAL__sub_I_AmethystBaseband.cpp globalized so the class registration is called from the bridge's own thread once the modem driver gave it a client, not at startup.",
 ]
 completion = [
   "A known frame appears with correct geometry and colors, then userland presentation and backlight controls work.",
@@ -380,6 +382,7 @@ findings = [
   "On-screen keyboard: iOS types a key on lift, and with one contact a second thumb landing before the first lifted either pulled the press onto it (one letter for two keys) or was ignored until the lift (a short tap lost). Taps now end after 2 weak frames, and a second finger at least 4 nodes from a tap, as a separate blob, ends the tap and starts its own press (host check; not yet on hardware).",
   "amethyst-touch-rollover=2 (default) reports a second finger as a contact of its own; pinch zoom works in Maps.",
   "Touch: /chosen amethyst-touch-sleep=1 holds the touch controller in reset two seconds after the screen went off and starts it again, as at boot, when the panel wakes; scripts/test-touch-sleep.py checks the reset, wake and loop start against a fake controller. The button loop also follows the screen-off 25 ms beat (AmethystRest.h). Host-tested only.",
+  "package/touch/AmethystTouchSnapshot.cpp calls amethyst_baseband_start() (weak_import, package/modem/bridge/AmethystBaseband.cpp) beside the modem, cell, IPA, data and sensors starts: nothing runs without /chosen amethyst-baseband=1, and the bridge waits for the modem on its own thread.",
 ]
 completion = [
   "Touches map to the display, simultaneous contacts keep stable IDs, release events arrive, and buttons produce expected HID reports.",
@@ -556,7 +559,7 @@ evidence = []
 
 [[area]]
 id = "cellular"
-status = "planned"
+status = "host-verified"
 components = []
 paths = [
   "package/*Modem*",
@@ -573,10 +576,14 @@ configuration = [
   "The modem driver (package/modem) is built but does nothing without /chosen amethyst-modem=N; the firmware is read from the phone's own modem partition, read-only. Not started on the phone yet.",
 ]
 procedure = [
-  "Inventory the modem firmware and the remoteproc/QRTR path on Android.",
+  "Set the switches in the device tree's /chosen (scripts/adt-chosen-u32.py), then read the [modem], [cell], [ipa], [net] and [bb] rows of the boot log.",
+  "Run python3 scripts/check-amethyst-modem-host.py, check-amethyst-cell-host.py, check-amethyst-ipa-host.py, check-amethyst-bridge-host.py and check-amethyst-bridge-flow-host.py after changing package/modem.",
 ]
 findings = [
   "package/modem holds only the shared rail owner; the modem itself is not started. modemst1, modemst2, fsg and fsc must stay read only, with a copy in RAM for the modem.",
+  "The modem driver (ModemCore, ModemEfs, ModemRmtfs, AmethystModem) starts with /chosen amethyst-modem=N and amethyst-wifi-window=1; its client API is AmethystModem.h (amethyst_modem_register/send/state/close_port, 4 client places of 64 local QRTR ports each, one free for a bridge). package/modem/cell asks SIM, registration and signal (amethyst-cell), runs one data test (amethyst-data, mux 1) and holds a data session for iOS as en8 (amethyst-cellnet, DHCP/ARP answered here); package/modem/ipa is the IPA side (amethyst-ipa=N). All host-tested, none through the device's firmware path yet.",
+  "package/modem/bridge is the CommCenter bridge, /chosen amethyst-baseband=1 (u32, default off; off means no thread and no service registered): it takes the free client place and publishes AppleBaseband, AppleBasebandPCIControl, the 18 AppleBasebandPCIInterface channels of libPCITransport's table, the PDP manager and AppleIPAppender as IOKit services. The QMUX channels qmux1/qmux2 carry QMI to the modem (6-byte QMUX header then the QMI SDU, as libqmi's QRTR backend does; the CTL header is 8-bit transaction, 16-bit id), the CTL service is answered here (GetClientId, ReleaseClientId, Sync, GetVersionInfo; anything else accepted with a success result and counted), pbl and sahara run the two loader stages (SBL1 image id 0x15), and the first WDS GetClientId triggers the data port setup (DPM Open Port, then WDA Set Data Format; cbd_daps order, WDS/QOS endpoint type 0x10/0x11 inserted or fixed). Every local port in a result is port_base + slot (the base amethyst_modem_register returned), never a fixed 0x4100.",
+  "The bridge is honest only and says so in its headers: no baseband activation indication (BSP 0xe2 / ActivationRegister 0xb00c, kActivated and the 0x4f/0x50/0x56/0x57/0x42/0x43 TLVs), no SAHARA registers that read as unfused (CBS_CHIP_ID 0x009540e1, serial, cbs_default_pk_hash), no VINYL (the eSIM service), no CommCenter patch. Apple's private QMI services (AUDIO 0xe1 to SFT 0xea) answer QMI_ERR_NOT_SUPPORTED as this modem would. Expect a loaded CommCenter to stop at its firmware or activation check; [bb] and the AMETHYST bb: lines show how far it got. QEMUX/QMI framing, SAHARA, control and data setup are ported from UniXNU/QcomBaseband's coachz files (BSD-2-Clause, credit in each header); breezeczz/unixnu-xigua was not used (its licence excludes Claude).",
 ]
 completion = [
   "The modem boots, the SIM is identified, the network registers and a data session carries traffic.",
@@ -587,7 +594,19 @@ limits = [
 next_action = [
   "Record the modem firmware files and remoteproc layout from the Android vendor partitions.",
 ]
-evidence = []
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-amethyst-bridge-host.py"
+result = "PASS bridge_host; 51 bridge mutants caught (one constant or condition changed at a time in bb_qmux.h, bb_sahara.h, bb_control.h, bb_data.h, bb_pdp.h)."
+command = "python3 scripts/check-amethyst-bridge-host.py"
+revision = "ceed3524adffb36ee549598f062278928eed27c4"
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-amethyst-bridge-flow-host.py"
+result = "PASS bridge_flow 0..5: switch absent, normal (22 services published; a CTL GetClientId, a UIM request to the modem and its answer, pbl sendImage, the SAHARA hello, the DPM/WDA data port setup), modem never up (-4), registration refused (-2), class registration refused (-2), no resource service (-3)."
+command = "python3 scripts/check-amethyst-bridge-flow-host.py"
+revision = "ceed3524adffb36ee549598f062278928eed27c4"
 
 [[area]]
 id = "audio"
@@ -785,6 +804,7 @@ findings = [
   "The GPU archive pinned in scripts/prepare-d94-gpu-link.py is older than patches/native-adreno: a810-map-here and a810-accelerator-class-family need it built and qualified again.",
   "patches/gpu-board/a810-real-clock.patch applies after the thermal and rest-level patches; it is a diagnostic and not in scripts/d94-gpu-compile.py.",
   "patches/gpu-board/a810-bank-bit-lpddr4.patch and a810-packed-scanout.patch are in the tested local GPU archive but not in scripts/d94-gpu-compile.py; a810-submit-retry.patch is in both.",
+  "The kernel build adds package/modem/bridge/AmethystBaseband.late.o (AmethystBaseband.cpp with no __mod_init_func entry, its static init globalized and called by the bridge's thread after amethyst_modem_register); one more object in the touch kit's list, nothing else changes.",
 ]
 completion = [
   "Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit.",
@@ -888,6 +908,7 @@ findings = [
   "kaud183b (Apple ID, boot B34969AD7BE5400FBE337CB2BBC6E885, log recovery-kaud183c-1231-211636: PRIVATE, ios.jsonl deleted): after the iCloud terms were accepted the same kaud183 image gets http=400 reason=3005 (bytes=0, empty body) instead of the 409/3001 ICLOUD_UNSUPPORTED_DEVICE. The wire line reads nas=0 nas_e=0 - the request carried no X-MMe-Nas-E - because the sapd absinthe sign call answered nil at 08:14:00.501 (http=0 resp=0 conn_err=0); the sapd fuxi-sapd[nac] lines show the engine only came up at .570 (engine ready), .639 (handshake #1 OK in 3587 ms), .712 (signed #1, 692 -> 1221 B), 140 ms after the sign-in gave up and with no retry. Present in the same export: earlier boots F57FB4D3 (kaud183) and 8D4C7B06 (kaud182) - split by boot_uuid.",
   "kaud184 (Apple ID): the first sign-in after a boot raced sapd's lazy NAC engine start (kaud183b nas=0 nas_e=0 -> HTTP 400 reason=3005, signed #1 140 ms later). sapd now prewarms the engine at start (fuxi-sapd[nac]: prewarm OK|failed) and the compat signer retries the POST up to 4 times; diagnostics unchanged: the new lines are the prewarm result and the retry log. scripts/test-d94-auth-userspace.py asserts the new patch markers (prewarm, prewarm call, the prewarm log format, the retry log and the 4-try loop).",
   "kaud184 verdict (Apple ID, boot C885553AD690464C8B8C73371E1AE390, log recovery-kaud184b-1231-213754: PRIVATE, ios.jsonl deleted): Absinthe via sapd hdrs=2 and AATokenExchWire nas=1 nas_e=1 on the first attempt (no retry/nil line), then AATokenExchResp http=409 reason=3001 bytes=1020 codes=ICLOUD_UNSUPPORTED_DEVICE,ICLOUD_UNSUPPORTED_DEVICE (Preferences and appleaccountd at 08:32:57.978) - the same 409 as kaud183. The sapd prewarm log shows the engine ready at 08:30:16.037 and prewarm failed (qualify/cert offline) at .554; the NAC handshake line for the sign-in is not in the exported slice (sapd getaddrinfo for setup.icloud.com at .862-.899), but the sign answered 200 with hdrs=2.",
+  "package/BootLog.c has the [bb] row for the CommCenter bridge (native_baseband_stats, weak_import: on= switch, st= 1 published or negative why not, svcs QMI services, cid clients, drop frames, ctl CTL accepted without action, priv answer-not-supported over kinds seen, sa SAHARA state/images, bc board calls supported/unsupported, port data port step, ep endpoints named, pub published services). scripts/check-amethyst-bridge-host.py and check-amethyst-bridge-flow-host.py build and run the bridge's host tests (package/modem/bridge/tests, a kernel stand-in in tests/stub with the modem driver's callbacks driven by the test).",
 ]
 completion = [
   "Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result.",

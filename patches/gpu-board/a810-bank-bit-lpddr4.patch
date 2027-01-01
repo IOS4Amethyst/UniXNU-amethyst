@@ -5,7 +5,7 @@
  #define GPB_UBWC_SP 0x2024u                     // level3 off << 13 | uavflagprd_inv 2 << 4 | hbb_lo 2 << 1
  #define GPB_UBWC_TPL1 0x84u                     // level3 off << 7 | hbb_lo 2 << 1
 +// amethyst: with LPDDR4X (ddr type 7) Android's adreno_gen8.c takes highest bank bit 14 instead of 15 (gen8_probe) and leaves every
-+// swizzle bit 0 (gen8_start); ubwc_config.c has the same as a TODO. /chosen amethyst-gpu-bank=14 selects those values. Only the GPU
++// swizzle DISABLE bit 0, so levels 2 and 3 are on = ubwc_swizzle 6 (gen8_start); ubwc_config.c has the same as a TODO. /chosen amethyst-gpu-bank=14 selects those values. Only the GPU
 +// tiles and untiles pictures, so nothing else depends on them. The compressor's own register is the same in both.
 +static unsigned gpb_bank_bit = 15;
 +#define GPB_BANK(old, android14) (gpb_bank_bit == 14 ? (android14) : (old))

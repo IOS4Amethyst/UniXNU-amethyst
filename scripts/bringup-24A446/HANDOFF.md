@@ -1,9 +1,21 @@
-# iOS 27 on amethyst: current state (2026-12-31)
+# iOS 27 on amethyst: current state (2027-01-01)
 
 iOS 27.0.1 (`24A446`), iPhone17,2 / D94AP identity, 16 KB pages, started from RAM with `fastboot boot`. Older entries, from the
 iPhone15,4 images to b43, are in [HISTORY.md](HISTORY.md). User-visible status is in the [README](../../README.md).
 
-## Last image tested on the phone: `perf-sensors-s13-packed-land-saved` (2026-12-31)
+## Last image tested on the phone: `perf-sensors-s23-packed-clock24-saved` (2027-01-01)
+
+- Kernel: `sensors-s23`, this tree without the `[bo later]` log row (compiled, not run). Metal driver: NativeMetal `4e7e326`.
+- Added switches in `/chosen`: `amethyst-timebase-hz=24000000`, `amethyst-sensors=243`, `amethyst-video-mhz=444`, `amethyst-edge-spill=1`,
+  `amethyst-work-top`. Without them everything is as before.
+- **Video drops fixed:** 0 frames once a 1080p60 video plays, about 150 of 6000 in total (was 19 %). iOS has a 24 MHz clock written into its code
+  in 158 places and the counter here runs at 19.2 MHz, so its video clock ran 20 % slow and jumped with every audio block.
+  `patches/xnu/native-timebase-24mhz.patch` gives user space a 24 MHz clock through the time trap (at most about 69000 traps a second).
+- Aquarium 60 / 60 / 28 fps at 1 / 500 / 5000 fish, with tiled mipmapped textures in the driver.
+- Open: the first ten seconds of a video (the CPU is full), no wallpaper on the lock screen in landscape, the camera LED stays dark.
+- Never run on the phone: `amethyst-camera` (ISP power-up and test picture).
+
+## Before: `perf-sensors-s13-packed-land-saved` (2026-12-31)
 
 - Kernel: this tree, kernel `sensors-s13`, with the GPU archive rebuilt from the patches here. Metal driver: NativeMetal `710fe11`.
 - Switches in `/chosen`: `amethyst-sensors=115`, `amethyst-l3=2`, `amethyst-gpu-bank=14`, `amethyst-scan-packed=1`. All are off by default.
@@ -11,7 +23,7 @@ iPhone15,4 images to b43, are in [HISTORY.md](HISTORY.md). User-visible status i
   (a full-screen tiled pass takes 2.1 ms instead of 4.4), the lock screen wallpaper in portrait.
 - Fixed: drawings were lost when the kernel answered "busy" (missing wallpaper). `a810-submit-retry.patch` waits and submits again.
 - Open: no lock screen wallpaper in landscape or after using it (cause not known); landscape is not faster with the compressed turned
-  picture; 1080p60 video drops about 19 % of its frames although GPU, display and decoder keep up.
+  picture; 1080p60 video dropped about 19 % of its frames (fixed since, see above).
 - Every boot, `lsd` registers all apps again and Shortcuts then indexes about 400. `ls-store-reuse=1` should end that; not run on the phone.
 
 ## Earlier: `gpu42-16kaud67-clockfix`

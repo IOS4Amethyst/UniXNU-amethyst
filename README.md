@@ -39,7 +39,8 @@ native page size of the D94 kernel and userspace.
   settings files, which are not in this repository.
 - **Saved data and passcode:** optional. Data can stay between boots, and a passcode can be set, changed and turned off.
 - **Battery:** about 1 W with the screen off. The memory never reaches its deepest sleep yet.
-- **Safari:** pages, WebGL 2 and video work. The hardware decoder plays H.264; 1080p60 drops about 20 % of its frames.
+- **Safari:** pages, WebGL 2 and video work. The hardware decoder plays H.264; 1080p60 loses
+  frames only in the first seconds, while the page still loads. It needs the 24 MHz clock: `amethyst-timebase-hz=24000000` in `/chosen`.
 - **Heat:** the CPU and GPU slow down as the battery passes 41, 43 and 45 degrees.
 - **Keyboard:** the lag was a dictation query loop in UIKit; two seed preferences end it.
 - **Boot:** UEFI → DarwinBoot → XNU (RELEASE, arm64e, D94 prelink) → launchd → SpringBoard.
@@ -85,7 +86,7 @@ native page size of the D94 kernel and userspace.
 | Display | ✅ Working | GPU-composited frames, scanned out directly |
 | Brightness | 🟡 Working | Calibration values are estimates |
 | GPU (Adreno 810, Metal) | 🟡 Working | WebGL 2 works; some stutter |
-| Video decoding | 🟡 Working | H.264 in hardware; 1080p60 drops frames |
+| Video decoding | 🟡 Working | H.264 in hardware; 1080p60 is smooth after the first seconds |
 | Touch | ✅ Working | Two fingers |
 | Buttons | ✅ Working | |
 | Lock screen / Setup | ✅ Working | Setup skipped in-kernel; swipe up to the home screen |
@@ -101,7 +102,7 @@ native page size of the D94 kernel and userspace.
 | Microphone, screen recording | ✅ Working | The start of a voice memo can stutter |
 | Motion sensors | ✅ Working | Off by default (`amethyst-sensors`); needs the phone's own settings files |
 | Cellular | 🟡 Experimental | Off by default. The modem registers on LTE and carried test data; iOS does not use it. See [`package/modem/README.md`](package/modem/README.md) |
-| Cameras, light and proximity sensor | ⏳ Not started | |
+| Cameras, light and proximity sensor | ⏳ Not working | Camera power-up code is there, off by default and never run on the phone |
 
 Current work and open faults are in [`scripts/bringup-24A446/HANDOFF.md`](scripts/bringup-24A446/HANDOFF.md). Older
 records: [`HISTORY.md`](scripts/bringup-24A446/HISTORY.md) and [IOS27-BRINGUP.md](IOS27-BRINGUP.md).

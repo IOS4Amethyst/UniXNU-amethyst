@@ -9,6 +9,7 @@ State: 2026-12-31. iOS 27.0.1 (24A446), D94 kernel.
 | SIM card, LTE registration, signal strength | works on the phone |
 | Data path (IPA) and a data session from the kernel | works on the phone: DNS and ping over LTE, about 30 ms |
 | Data for iOS and its apps (`en8`) | written and tested on the PC, **not yet run on the phone** |
+| CommCenter bridge (`bridge/`) | written and tested on the PC, **not yet run on the phone**; honest only: no activation, no eSIM |
 | Signal bars, SMS, calls, VoLTE, 5G, IPv6 | not there |
 
 Everything is off unless its switch is set.
@@ -47,6 +48,7 @@ All are u32 values in the device tree's `/chosen`. Set them with `scripts/adt-ch
 | `amethyst-ipa=N` | data path steps 1 to N. 9 = everything |
 | `amethyst-data=1` | one short test session (8 DNS questions, 8 pings), row `[data]` |
 | `amethyst-cellnet=N` | instead of `amethyst-data`: data for iOS, at most N MB per boot, row `[net]` |
+| `amethyst-baseband=1` | the CommCenter bridge: publishes Apple's baseband classes (`bridge/`), row `[bb]` |
 
 Data for iOS needs `amethyst-modem=14 amethyst-wifi-window=1 amethyst-modem-loadstate=1 amethyst-modem-radio=1 amethyst-ipa=9
 amethyst-cellnet=N`.
@@ -139,6 +141,33 @@ Rules:
 
 This driver offers transport only. It has nothing that answers Apple's activation or baseband checks, and none is planned here.
 
+## 5b. The CommCenter bridge (`bridge/`)
+
+`/chosen amethyst-baseband = 1` (u32). It needs `amethyst-modem=14` and `amethyst-wifi-window=1` and nothing else; without the switch
+nothing is registered and no thread starts. It takes the free client place (the 4th) and its 64 ports.
+
+What it does, as `AmethystBaseband.cpp`'s header says: it publishes Apple's PCIe baseband classes (`AppleBaseband`,
+`AppleBasebandPCIControl`, `AppleBasebandPCIInterface` for the 18 channels of `libPCITransport`'s table, the PDP manager and
+`AppleIPAppender`) as IOKit services, and answers the user-client methods on them: the QMUX channels 4 and 5 carry QMI to the modem
+through the same client, the CTL service is answered here (GetClientId, ReleaseClientId, Sync, GetVersionInfo), pbl and sahara run
+the two loader stages, and once a WDS client is handed out the bridge sets the data port up itself (DPM Open Port, then WDA Set
+Data Format).
+
+What it deliberately does not have, and says so in the headers: the baseband activation indication, the SAHARA registers that read as
+"unfused", VINYL (the eSIM service), and any change to CommCenter. A loaded CommCenter will stop at its firmware or activation
+check; `[bb]` and the `AMETHYST bb:` lines show how far it got. Apple's private QMI services (AUDIO to SFT) answer
+QMI_ERR_NOT_SUPPORTED, which is what this modem would answer anyway.
+
+Ports in every result from `bb_qmux.h` are `port_base + slot`: the bridge's base is what `amethyst_modem_register()` returned.
+The QMUX framing is Apple's (libqmi's QRTR backend does the same): a 6-byte header, then the QMI SDU; the CTL header differs (8-bit
+transaction, 16-bit id). `bb_data.h` holds the data port sequence and the endpoint fix; `bb_pdp.h` only watches WDS (mux, family,
+active, settings) and never answers; `bb_control.h` is the PCIControl user client's calls; `bb_sahara.h` the loader state machine;
+`bb_channels.h` the channel table and the method vectors.
+
+The host checks are `scripts/check-amethyst-bridge-host.py` (the portable headers, `tests/bridge_host.c`) and
+`scripts/check-amethyst-bridge-flow-host.py` (the kernel side against a stand-in for the modem driver and the kernel,
+`tests/bridge_flow.cpp`).
+
 ## 6. Reading the log
 
 | Row | Good |
@@ -149,6 +178,7 @@ This driver offers transport only. It has nothing that answers Apple's activatio
 | `[ipa bad]` | headers of the first six damaged frames |
 | `[data]` | `st=2 dns=8/8 ping=8/8` for the test. Negative states: -2 PIN, -3 link, -4 silent, -5 refused, -6 no network, -7 card, -8 dropped, -9 settings |
 | `[net]` | `link=1 if=2`, `dhcp=asked/granted/refused` with granted above 0, `out` and `in` rising, `kb` = used so far; `up` sessions, `fail` failures |
+| `[bb]` | `on=1 st=1`, `pub=22` (all services published), `svcs` 5 or more, `sa=` sahara state, `port=` 1 to 3 the data port setup's stage; negative `st`: -1 no memory, -2 class registration refused, -3 no resource service, -4 no modem in time |
 
 The `[cell]` rows ask ten times and then stop. No row holds an address or an identity; other parts of a boot log do (network names),
 so don't publish whole logs.
@@ -159,6 +189,8 @@ so don't publish whole logs.
 python3 -P scripts/check-amethyst-modem-host.py PATH/TO/patched/drivers/ShengUfs
 python3 -P scripts/check-amethyst-cell-host.py
 python3 -P scripts/check-amethyst-ipa-host.py
+python3 -P scripts/check-amethyst-bridge-host.py
+python3 -P scripts/check-amethyst-bridge-flow-host.py
 ```
 
 The decisions are in plain C files without kernel calls (`ModemCore`, `CellData`, `CellNet`, `IpaCore`), so they run on the PC. Each suite

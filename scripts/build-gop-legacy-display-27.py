@@ -623,6 +623,15 @@ if (MODEM_DIR / 'AmethystModem.cpp').is_file():
     compile_cpp(MODEM_DIR / 'cell/AmethystCellNet.cpp', OUT / 'AmethystCellNet.o', ('-I', str(IPA_KIT)) + cell_flags + touch_cpp_kept)
     compile_c(MODEM_DIR / 'cell/CellNet.c', OUT / 'CellNet.o', cell_flags + touch_c_kept)
     touch_objects += [OUT / 'AmethystData.o', OUT / 'CellData.o', OUT / 'AmethystCellNet.o', OUT / 'CellNet.o']
+# The CommCenter bridge (package/modem/bridge; nothing runs without /chosen amethyst-baseband=1). Its classes register late, like the
+# keystore's: the thread that registers them is the one that has the modem driver's client.
+BRIDGE_KIT = MODEM_DIR / 'bridge'
+if (BRIDGE_KIT / 'AmethystBaseband.cpp').is_file():
+    bridge_flags = ('-I', str(BRIDGE_KIT)) + cell_flags
+    compile_cpp(BRIDGE_KIT / 'AmethystBaseband.cpp', OUT / 'AmethystBaseband.o', bridge_flags + touch_cpp_kept)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AmethystBaseband.cpp',
+         OUT / 'AmethystBaseband.o', OUT / 'AmethystBaseband.late.o'])
+    touch_objects.append(OUT / 'AmethystBaseband.late.o')
 compile_c(WIFI_KIT / 'AsteroidsWifiFiles.c', OUT / 'AsteroidsWifiFiles.bsd.o', wifi_flags + touch_c_kept, recipe=('bsd', 'kern_exec.o.json'))
 touch_objects.append(OUT / 'AsteroidsWifiFiles.bsd.o')
 wifi_env = dict(os.environ, NW_KERNEL_TRIPLE=TRIPLE, NW_LLVM_BIN=str(llvm_wifi),

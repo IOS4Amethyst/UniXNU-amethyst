@@ -180,6 +180,7 @@ extern volatile int32_t native_net_stats[19] __attribute__((weak_import));
 extern char native_modem_text[100] __attribute__((weak_import));
 extern uint32_t native_ufs_protected_state(void) __attribute__((weak_import));
 extern volatile int32_t native_ipa_stats[45] __attribute__((weak_import));
+extern volatile int32_t native_baseband_stats[16] __attribute__((weak_import));   // modem/bridge/AmethystBaseband.cpp
 extern volatile uint32_t native_dpu_stats[20] __attribute__((weak_import));
 extern volatile uint32_t native_touch_jitter[3] __attribute__((weak_import));
 extern volatile uint32_t native_touch_hold[14] __attribute__((weak_import));
@@ -1769,6 +1770,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     char row[256];
     snprintf(row, sizeof row, "[net] cap=%d want=%d wifi=%d link=%d if=%d dhcp=%d/%d/%d arp=%d out=%d in=%d kb=%d bad=%d/%d drop=%d/%d/%d up=%d fail=%d", n[0], n[1],
              n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16], n[17], n[18]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  // The CommCenter bridge (modem/bridge/AmethystBaseband.cpp, /chosen amethyst-baseband): see native_baseband_stats there. st=1 the
+  // services are published, negative why not; the rest are counts and the two state machines' stages, no addresses, no identities.
+  if (&native_baseband_stats && (native_baseband_stats[0] || native_baseband_stats[1])) {
+    volatile int32_t *b = native_baseband_stats;
+    char row[256];
+    snprintf(row, sizeof row, "[bb] on=%d st=%d svcs=%d cid=%d drop=%d ctl=%d priv=%d/%d sa=%d/%d bc=%d/%d port=%d ep=%d pub=%d",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[14], b[7], b[8], b[9], b[10], b[11], b[12], b[13]);
     at = put(out, at, cap, row, sizeof row);
   }
   // The sensors (sensors/AmethystSensors.cpp, /chosen amethyst-sensors): see native_sensor_stats there, then the driver's own lines, each once.

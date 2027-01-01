@@ -123,6 +123,14 @@ assert 'g_nac.prewarm();' in compat_text, 'compat patch: sapd prewarm call missi
 assert 'fuxi-sapd[nac]: prewarm %s (engine=%d nac_ctx=%d)' in compat_text, 'compat patch: prewarm log missing'
 assert 'sapd absinthe sign retry %d' in compat_text, 'compat patch: sign retry log missing'
 assert 'const int kTries = 4;' in compat_text, 'compat patch: sign retry loop missing'
+# state.json per device: anisetted writes it as soon as it drew a new identity (it used to be
+# written only on a successful GSA / Store provisioning, so a phone that never got one kept
+# nothing), and sapd no longer falls back to the shared fuxi_nac_identity_default() identity
+# when state.json is missing - it seeds one (arc4random, anisetted's file shape) and keeps it.
+assert 'ensure_state_seed()' in compat_text, 'compat patch: sapd state.json seed missing'
+assert 'state.json missing and could not be seeded' in compat_text, 'compat patch: sapd seed fallback log missing'
+assert 'unixnu-anisetted: state.json write failed' in compat_text, 'compat patch: anisetted state.json write log missing'
+assert 'g_state.ensure_identity_locked();' in compat_text, 'compat patch: anisetted start identity missing'
 assert '-	if (proc == NULL || strcmp(proc, "ind") != 0) {' in compat_text, 'compat patch: ind gate change missing'
 assert '+	if (proc == NULL || !rw_proc_wants_nac_signer_hooks(proc)) {' in compat_text, \
     'compat patch: signer gate change missing'
@@ -172,6 +180,20 @@ if SUBMODULE.is_dir():
         assert all(r in clines for r in removed), 'compat-absinthe-sapd.patch does not match the pinned AppleAuthStoreCompat.mm'
         for marker in ('rw_aa_absinthe_sapd_headers(', 'AAURLSessionContext Absinthe via sapd'):
             assert not any(marker in line for line in clines), f'{marker} already in the pin'
+        # the anisetted and sapd sections are anchored to their pin files the same way
+        for rel, markers in (('anisetted/unixnu_anisetted.mm', ('state.json write failed', 'g_state.ensure_identity_locked();')),
+                             ('sapd/unixnu_sapd.mm', ('ensure_state_seed()', 'state.json missing and could not be seeded'))):
+            section = compat_text.split(f'diff --git a/{rel} b/{rel}', 1)[1].split('\ndiff --git ', 1)[0]
+            pin_file = subprocess.run(['git', '-C', str(SUBMODULE), 'show', f'HEAD:{rel}'],
+                                      capture_output=True, text=True)
+            assert pin_file.returncode == 0, rel
+            plines = pin_file.stdout.splitlines()
+            removed = [line[1:] for line in section.splitlines()
+                       if line.startswith('-') and not line.startswith('---')]
+            assert removed, f'{rel}: no removed lines'
+            assert all(r in plines for r in removed), f'compat-absinthe-sapd.patch does not match the pinned {rel}'
+            for marker in markers:
+                assert not any(marker in line for line in plines), f'{marker} already in the pin'
     else:
         print('SKIP: drivers/AppleAuthStore submodule not checked out; compat patch apply check skipped')
 else:

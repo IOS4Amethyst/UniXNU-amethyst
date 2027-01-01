@@ -210,8 +210,28 @@ kaud184: two changes, no new /chosen:
     answer was not 200, logging "sapd absinthe sign retry %d (http= resp=
     conn_err= in_len=)". A connection error still arms the backoff at once.
     The retry also re-checks after a session refresh / a slow first prewarm.
+
+state.json: one identity per device, on disk from the moment it exists. There
+is no new /chosen; both daemons already share /private/var/db/unixnu-auth/adi.
+  - anisetted: ensure_identity_locked() now saves state.json itself when it
+    drew a new hw_hex / device_id / local_user_hash / store_guid (it used to
+    be written only when a GSA or Store provisioning committed, so a phone
+    that never got a GSA answer kept nothing and drew a new identity on the
+    next start). main() also calls it once after load_from_disk_locked(), so
+    the first start writes state.json before any request arrives, and before
+    drawing a new identity it re-reads state.json (a file sapd seeded while
+    anisetted was up is adopted, not overwritten).
+  - sapd: load_identity() no longer leaves fuxi_nac_identity_default()'s
+    shared MacBookPro13,3 / C02SM0A0GTFM / D4A8C31E-... identity in place
+    when state.json is missing. ensure_state_seed() writes one in anisetted's
+    shape (hw_hex = HardwareId 20 B, device_id = UUID, local_user_hash and
+    store_guid as anisetted writes them, rinfo 17106176) and never replaces a
+    file that is there (it is 0600, tmp+rename). With state.json present the
+    SHA-256 over hw_hex:device_id derivation of serial/MLB/MAC/volume UUID/SMC
+    is the same as before, so a phone keeps its identity across sapd and
+    anisetted restarts and between phones they differ.
 diff --git a/anisetted/unixnu_anisetted.mm b/anisetted/unixnu_anisetted.mm
-index 4934637..fe60be3 100644
+index 4934637..51fcb06 100644
 --- a/anisetted/unixnu_anisetted.mm
 +++ b/anisetted/unixnu_anisetted.mm
 @@ -7,7 +7,7 @@
@@ -223,6 +243,59 @@ index 4934637..fe60be3 100644
  //     X-Redwood-GSA-Client-Info / X-Redwood-GSA-Device-Id while omitting raw X-MMe-Client-Info /
  //     X-Mme-Device-Id from generic responses so non-GSA callers (AppStore/appstored) preserve
  //     authentic native iOS headers.
+@@ -874,6 +874,13 @@ struct AnisetteState {
+     }
+ 
+     void ensure_identity_locked(void) {
++        bool fresh = false;
++        if (device_id.empty() || local_user_hash.empty()) {
++            // amethyst: sapd may have seeded state.json while we were up (its load_identity()
++            // writes one when it finds none); adopt that identity instead of drawing a second
++            // one over it.
++            load_from_disk_locked();
++        }
+         if (device_id.empty() || local_user_hash.empty()) {
+             arc4random_buf(hw.data(), hw.size());
+             uint8_t lu_raw[32];
+@@ -881,11 +888,26 @@ struct AnisetteState {
+             local_user_hash = bytes_to_hex(lu_raw, sizeof(lu_raw), true);
+             device_id = [[[NSUUID UUID] UUIDString] UTF8String];
+             routing_info = FUXI_ANI_DEFAULT_RINFO;
++            fresh = true;
+         }
+         if (store_guid.empty()) {
+             uint8_t g_raw[6];
+             arc4random_buf(g_raw, sizeof(g_raw));
+             store_guid = bytes_to_hex(g_raw, sizeof(g_raw), true);
++            fresh = true;
++        }
++        // amethyst: the identity is random per device, so it has to be on disk from the moment it
++        // exists. Until now state.json was only written when a GSA / Store provisioning succeeded,
++        // so a phone that could not reach GSA (or saw the first request fail) kept nothing: the
++        // next start drew a new hw/device_id and sapd's load_identity() saw no state.json and used
++        // the shared default identity (C02SM0A0GTFM ...). Write it here, before the first
++        // network call, so the phone has one identity for good and sapd agrees from the start.
++        if (fresh) {
++            ensure_dir_tree(state_dir);
++            if (!save_meta_locked()) {
++                os_log_error(g_log, "unixnu-anisetted: state.json write failed (state_dir=%{public}s)",
++                             state_dir.c_str());
++            }
+         }
+     }
+ 
+@@ -3515,6 +3537,11 @@ main(int argc, char **argv)
+     @autoreleasepool {
+         pthread_mutex_lock(&g_state.mu);
+         g_state.load_from_disk_locked();
++        /* amethyst: draw the per-device identity and write state.json at start, not on the first
++         * provision attempt: sapd reads state.json for its NAC identity, and a phone that never
++         * got a GSA answer before must still have its own identity on disk (and not sapd's
++         * shared default). */
++        g_state.ensure_identity_locked();
+         pthread_mutex_unlock(&g_state.mu);
+         g_fpdec_watcher.start();
+         if (g_fpdec_watcher.sync_armed_marker() > 0u) {
 diff --git a/compat/AppleAuthStoreCompat.mm b/compat/AppleAuthStoreCompat.mm
 index 51860c7..8a0d84c 100644
 --- a/compat/AppleAuthStoreCompat.mm
@@ -887,7 +960,7 @@ index 852ac4b..28ebf67 100644
      static const uint8_t kRom[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
      static const uint8_t kVol[16] = {
 diff --git a/sapd/unixnu_sapd.mm b/sapd/unixnu_sapd.mm
-index 7080dda..189de50 100644
+index 7080dda..48c8069 100644
 --- a/sapd/unixnu_sapd.mm
 +++ b/sapd/unixnu_sapd.mm
 @@ -1215,7 +1215,28 @@ static void nac_plat_log_msg(void * /*ctx*/, const char *msg) {
@@ -920,7 +993,110 @@ index 7080dda..189de50 100644
  
  struct NacService {
      pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-@@ -1521,7 +1542,7 @@ struct NacService {
+@@ -1353,6 +1374,75 @@ struct NacService {
+         snprintf(dst, dst_sz, "%s", s);
+     }
+ 
++    // amethyst: sapd used to fall back to fuxi_nac_identity_default() (one MacBookPro13,3 identity
++    // shared by every phone) whenever state.json was not there. The identity is random per device
++    // and persisted, so when state.json is missing sapd draws its own seed with arc4random and
++    // writes state.json in the shape anisetted reads and writes (hw_hex = apple_auth::HardwareId,
++    // 20 bytes as 40 lowercase hex chars; device_id = its UUID; local_user_hash and store_guid
++    // uppercase hex). anisetted's next start loads the same file; if it is already up without an
++    // identity its ensure_identity_locked() re-reads state.json before drawing one, so both
++    // daemons end up on the same identity.
++    bool ensure_state_seed() const {
++        std::string path = state_dir + "/state.json";
++        if (read_json_dict(path)) return true; // already there: never overwrite a device's identity
++        static const char kLower[] = "0123456789abcdef";
++        static const char kUpper[] = "0123456789ABCDEF";
++        auto hex = [](uint8_t *dst, const uint8_t *src, size_t n, const char *tbl) {
++            for (size_t i = 0; i < n; ++i) {
++                dst[i * 2]     = (uint8_t)tbl[src[i] >> 4];
++                dst[i * 2 + 1] = (uint8_t)tbl[src[i] & 0x0f];
++            }
++        };
++        uint8_t hw[20];
++        char hw_hex[41];
++        arc4random_buf(hw, sizeof(hw));
++        hex((uint8_t *)hw_hex, hw, sizeof(hw), kLower);
++        hw_hex[sizeof(hw) * 2] = '\0';
++        uint8_t r[16];
++        arc4random_buf(r, sizeof(r));
++        r[6] = (uint8_t)((r[6] & 0x0Fu) | 0x40u);
++        r[8] = (uint8_t)((r[8] & 0x3Fu) | 0x80u);
++        char dev_id[37];
++        snprintf(dev_id, sizeof(dev_id),
++                 "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
++                 r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11],
++                 r[12], r[13], r[14], r[15]);
++        uint8_t lu_raw[32];
++        char lu[65];
++        arc4random_buf(lu_raw, sizeof(lu_raw));
++        hex((uint8_t *)lu, lu_raw, sizeof(lu_raw), kUpper);
++        lu[64] = '\0';
++        uint8_t g_raw[6];
++        char guid[13];
++        arc4random_buf(g_raw, sizeof(g_raw));
++        hex((uint8_t *)guid, g_raw, sizeof(g_raw), kUpper);
++        guid[12] = '\0';
++        NSDictionary *d = @{
++            @"hw_hex": [NSString stringWithUTF8String:hw_hex] ?: @"",
++            @"device_id": [NSString stringWithUTF8String:dev_id] ?: @"",
++            @"local_user_hash": [NSString stringWithUTF8String:lu] ?: @"",
++            @"store_guid": [NSString stringWithUTF8String:guid] ?: @"",
++            @"rinfo": @"17106176", // FUXI_ANI_DEFAULT_RINFO
++        };
++        NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
++        if (!json.length) return false;
++        (void)mkdir(state_dir.c_str(), 0700);
++        std::string tmp = path + ".sapd.tmp";
++        int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
++        if (fd < 0) return false;
++        const uint8_t *bytes = (const uint8_t *)json.bytes;
++        size_t left = (size_t)json.length;
++        while (left > 0) {
++            ssize_t n = write(fd, bytes, left);
++            if (n <= 0) { close(fd); unlink(tmp.c_str()); return false; }
++            bytes += n; left -= (size_t)n;
++        }
++        (void)fsync(fd);
++        close(fd);
++        if (rename(tmp.c_str(), path.c_str()) != 0) { unlink(tmp.c_str()); return false; }
++        return true;
++    }
++
+     void load_identity(fuxi_nac_identity_t &id, std::string &src_out) const {
+         fuxi_nac_identity_default(&id);
+         src_out = "default";
+@@ -1360,6 +1450,11 @@ struct NacService {
+         // 1. Align NAC identity with fuxi-anisetted's provisioned state.json
+         //    so IOPlatformUUID == X-Mme-Device-Id and serial/MLB/MAC are per-device.
+         NSDictionary *st = read_json_dict(state_dir + "/state.json");
++        bool seeded = false;
++        if (!st && ensure_state_seed()) {
++            st = read_json_dict(state_dir + "/state.json");
++            seeded = st != nil;
++        }
+         if (st) {
+             NSString *devId = [st[@"device_id"] isKindOfClass:NSString.class] ? st[@"device_id"] : nil;
+             NSString *hwHex = [st[@"hw_hex"] isKindOfClass:NSString.class] ? st[@"hw_hex"] : nil;
+@@ -1409,6 +1504,14 @@ struct NacService {
+                 src_out = "state.json";
+             }
+         }
++        if (src_out == "state.json") {
++            if (seeded) src_out += " (seeded by sapd)";
++        } else if (seeded) {
++            src_out = "state.json (unusable)";
++        } else if (src_out == "default") {
++            os_log_error(g_log, "fuxi-sapd[nac]: state.json missing and could not be seeded, "
++                                "using the shared default NAC identity");
++        }
+ 
+         // 2. Optional user-supplied SMBIOS override JSON (no rebuild needed).
+         const std::string ov_paths[2] = {
+@@ -1521,7 +1624,7 @@ struct NacService {
          std::string id_src;
          load_identity(id, id_src);
  
@@ -929,7 +1105,7 @@ index 7080dda..189de50 100644
          char ci[256];
          snprintf(ci, sizeof(ci), "<%s> <Mac OS X;%s;%s> <com.apple.AOSKit/282>",
                   id.product_name, os_ver_num, id.os_version);
-@@ -1549,7 +1570,7 @@ struct NacService {
+@@ -1549,7 +1652,7 @@ struct NacService {
                                                             cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                         timeoutInterval:15.0];
          req.HTTPMethod = method;
@@ -938,7 +1114,7 @@ index 7080dda..189de50 100644
          for (NSString *k in headers) {
              [req setValue:headers[k] forHTTPHeaderField:k];
          }
-@@ -1738,6 +1759,24 @@ struct NacService {
+@@ -1738,6 +1841,24 @@ struct NacService {
          pthread_mutex_unlock(&mu);
      }
  
@@ -963,7 +1139,7 @@ index 7080dda..189de50 100644
      void shutdown() {
          pthread_mutex_lock(&mu);
          teardown_session_locked();
-@@ -2018,6 +2057,12 @@ int main(int argc, char **argv) {
+@@ -2018,6 +2139,12 @@ int main(int argc, char **argv) {
                   (unsigned)port, g_sap.eng.lib_dir.c_str(), g_sap.eng.fallback_lib_dir.c_str(),
                   g_nac.aoskit_available() ? 1 : 0, g_sap.libs_available() ? 1 : 0);
  

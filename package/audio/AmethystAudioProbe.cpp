@@ -36,7 +36,7 @@
 // mask; [15:8] TDM slots per frame; [23:16] slot or sample width; [25:24] TDM sync mode; [27:26] TDM data delay + 1 (0: one bit clock); [28] inverted frame sync.
 // Other arguments: amethyst-audio-pa (the period buffer), amethyst-audio-prm (bits, default 3: 1 LPASS core vote, 2 the port's bit clock),
 // amethyst-audio-atten (dB taken off the speaker, default and least 6: the amplifiers run without the vendor's DSP speaker protection),
-// amethyst-audio-fs-vol (FS19xx volume, default and most 249: stock's FSM_Volume for the speaker, mixer_paths_overlay_static.xml), amethyst-audio-lag (frames the ring is read behind the reported position, default 32: with the quick start iOS writes 2048 ahead of that position, 43 ms stay),
+// amethyst-audio-fs-vol (FS19xx volume, default and most 249: stock's FSM_Volume for the speaker, mixer_paths_overlay_static.xml), amethyst-audio-lag (frames the ring is read behind the reported position, default 1749),
 // amethyst-audio-rate (the port and device rate: 48000, or 96000 = each of iOS's 48 kHz frames sent twice; default 96000 with FS19xx
 // parts, as the stock FourSemi back end TDM-LPAIF_WSA-RX-PRIMARY runs (odm backend_conf_fs.xml: 96 kHz, 4 x 16-bit slots), else 48000).
 // amethyst-audio-lanes (the TDM data line mask, default 2 as in the stock calibration; 0 leaves it unset).
@@ -126,6 +126,9 @@ constexpr unsigned kMicRuns = 8;
 extern "C" {volatile int32_t amethyst_mic_runs[kMicRuns][4]; volatile uint32_t native_mic_regs[16]; volatile uint8_t amethyst_mic_codec[16];
     volatile int32_t amethyst_mic_tests[6][5]; volatile int32_t amethyst_mic_sweep[14]; volatile uint32_t amethyst_mic_done[5];}
 
+// The last start: iOS's first frame, where it jumped, where it went on, and the reader's place when its last part before that was played.
+extern "C" {volatile int32_t amethyst_audio_jump[4];}
+
 // restAudio: [0] results of the last release (0 good), [1] rests, [2] wakes, [3] the last microphone wake's result, [4] and [5] the last speaker
 // and microphone wake (ms), [6] failed wakes, [7] resting now (1 speaker, 2 microphone). The [rest] row, AmethystPanel.cpp.
 extern "C" {volatile int32_t amethyst_audio_rest[8];}
@@ -141,14 +144,10 @@ constexpr uint64_t kGcc = 0x00100000ULL, kTlmm = 0x0f100000ULL, kSmmu = 0x150000
 constexpr uint64_t kLpi = 0x03440000ULL;
 constexpr uint32_t kFsVolumeStock = 249, kAttenLeast = 6;
 constexpr int16_t kReadLeft = -32768, kReadRight = 32767;   // a ring frame already played; no sound has this pair
-constexpr int64_t kJumpTo = NATIVE_IOA2_QUICK_PAST + 2 * NATIVE_IOA2_QUICK_STEP + NATIVE_IOA2_QUICK_SHORT;   // iOS's first position after its jump
-constexpr int64_t kEarlyBase = NATIVE_IOA2_QUICK_PAST * 4 / 5;   // iOS's first position: its clock starts 20 per cent slow
-constexpr int64_t kEarlyUntil = NATIVE_IOA2_QUICK_PAST + 1920 + 7200;   // read 150 ms after the start: later sound a ring ahead could be taken for old
-int16_t gEarly[(kJumpTo - kEarlyBase) * kChannels];
+constexpr int64_t kEarlyUntil = 7200;   // read 190 ms after the start: the first part of a start is over
 constexpr uint32_t kMicSilent = 1920, kMicFade = 2880;          // frames after the microphone is unmuted
 constexpr uint32_t kLateFrames = 2720;                           // iOS's clock for a stream that joins runs up to 0.2 * 2 rings behind; less its lead
 constexpr uint32_t kFadeFrames = 96;                            // 2 ms
-constexpr uint32_t kEarlyFrames = 5060;                          // how much further back iOS's first 0.12 s lie (scripts/test-audio-start.py)
 constexpr uint32_t kCapOffset = 32 * 1024, kCapSlots = 8, kCapBytes = kPeriodFrames * 2;   // the capture half of the DSP buffer
 static_assert(kSlots * kPeriodMax <= kCapOffset && kCapOffset + kCapSlots * kCapBytes <= kBufferBytes, "DSP buffer layout");
 // GCC (gcc-volcano.c): GPLL0 (mode 0x0, vote 0x52020 bit 0); QUPv3 wrapper 1 votes in 0x52010: core 0, s_ahb 1, m_ahb 2, core_2x 3, s5 9;
@@ -252,7 +251,6 @@ struct Audio {
     bool wrote;                        // iOS has written frames in this start
     uint32_t unwritten;                // frames missing since the last written one
     bool begun, early;                 // beginRun() has set base; the reader is still in the first part of a start
-    int64_t earlyFrom, earlyTo;        // iOS's frames in gEarly
     uint64_t doneAt;                   // when the last period came back, ms; 0 none in this run
     uint64_t threadStart;
     // Protection.
@@ -868,7 +866,7 @@ void fill(int16_t *dst, uint64_t n) {
         return;
     }
     NativeIOA2SharedState *s = gAudio.ioa2;
-    if (!s || !gAudio.begun || !__atomic_load_n(&s->speaker_running, __ATOMIC_ACQUIRE) || !s->speaker_ring) {
+    if (!s || !gAudio.begun || gAudio.epoch != __atomic_load_n(&s->output_epoch, __ATOMIC_ACQUIRE) || !__atomic_load_n(&s->speaker_running, __ATOMIC_ACQUIRE) || !s->speaker_ring) {
         memset(dst, 0, frames * kChannels * 2);
         soften(dst, silent, frames, false);   // iOS stopped in the middle of a sound
         amethyst_audio_ioa2[4] = amethyst_audio_ioa2[4] + 1;
@@ -896,34 +894,24 @@ void fill(int16_t *dst, uint64_t n) {
         if (empty) gAudio.late = 0;
     }
     start -= gAudio.late;
-    // Until its clock is right, 0.12 s after a start, iOS writes further back; then it jumps ahead, a ring's length over what it wrote before. So
-    // that first part is taken out of the ring as it comes and played from the side, until the usual place holds sound (every start marks the
-    // whole ring as read): no sound loses its beginning.
-    if (gAudio.early) {
-        const uint32_t last = (uint32_t)((uint64_t)(start + frames - 1) % NATIVE_IOA2_RING_FRAMES) * kChannels;
-        if (n == gAudio.first) gAudio.earlyFrom = gAudio.earlyTo = kEarlyBase;
-        for (int64_t &t = gAudio.earlyTo; start < kEarlyUntil && t < kJumpTo; ++t) {
-            const uint32_t idx = (uint32_t)((uint64_t)t % NATIVE_IOA2_RING_FRAMES) * kChannels, to = (uint32_t)(t - kEarlyBase) * kChannels;
-            if (ring[idx] == kReadLeft && ring[idx + 1] == kReadRight) {
-                if (gAudio.earlyFrom < t) break;
-                gAudio.earlyFrom = t + 1;                              // iOS's first frame lies further on
-                continue;
-            }
-            gEarly[to] = ring[idx]; gEarly[to + 1] = ring[idx + 1];
-            ring[idx] = kReadLeft; ring[idx + 1] = kReadRight;
-        }
-        if (gAudio.earlyFrom >= gAudio.earlyTo) gAudio.earlyFrom = gAudio.earlyTo = kEarlyBase;      // nothing yet: look again next time
-        if (start + frames > kJumpTo && !(ring[last] == kReadLeft && ring[last + 1] == kReadRight)) gAudio.early = false;
-        else start -= kEarlyFrames;
-    }
+    // Until its clock is right iOS writes further back; then its positions jump ahead, once. The endpoint takes that first part out of the ring
+    // (NativeIOA2Intake), and it is played from there, directly before the place where the sound goes on: no sound loses its beginning.
+    const NativeIOA2Intake *in = s->speaker_intake;
+    if (gAudio.early && in && in->done && start >= (int64_t)in->join) gAudio.early = false;
+    const bool known = gAudio.early && in && in->done;
+    if (known) {amethyst_audio_jump[0] = (int32_t)in->from; amethyst_audio_jump[1] = (int32_t)in->to; amethyst_audio_jump[2] = (int32_t)in->join; amethyst_audio_jump[3] = (int32_t)start;}
     int32_t peak = 0;
+    int16_t side[kChannels];
     if (n == gAudio.first) {gAudio.wrote = false; gAudio.unwritten = 0;}
     for (uint32_t i = 0; i < frames; ++i) {
         const int64_t t = start + i;
         if (t < 0) {dst[2 * i] = dst[2 * i + 1] = 0; continue;}
-        const bool side = gAudio.early && t >= gAudio.earlyFrom && t < gAudio.earlyTo;
-        if (gAudio.early && !side) {dst[2 * i] = dst[2 * i + 1] = 0; gAudio.unwritten++; continue;}
-        int16_t *from = side ? gEarly + (t - kEarlyBase) * kChannels : ring + (uint32_t)((uint64_t)t % NATIVE_IOA2_RING_FRAMES) * kChannels;
+        if (gAudio.early && (!known || t < (int64_t)in->join)) {
+            const int64_t at = known ? t - in->join + in->to : -1;
+            if (at < (int64_t)(known ? in->from : 0)) {dst[2 * i] = dst[2 * i + 1] = 0; gAudio.unwritten++; continue;}
+            memcpy(side, &in->frames[at], sizeof side);
+        }
+        int16_t *from = gAudio.early && t < (int64_t)in->join ? side : ring + (uint32_t)((uint64_t)t % NATIVE_IOA2_RING_FRAMES) * kChannels;
         // A frame read is marked. If the mark is still there a ring later, iOS was late: silence, instead of the sound of 85 ms before.
         if (from[0] == kReadLeft && from[1] == kReadRight) {dst[2 * i] = dst[2 * i + 1] = 0; gAudio.unwritten++; continue;}
         if (gAudio.wrote && gAudio.unwritten) {
@@ -1001,7 +989,7 @@ void beginRun() {
     if (anchor && now > anchor) absolutetime_to_nanoseconds(now - anchor, &ns);
     gAudio.base = ns / 1000 * 48 / 1000 + gAudio.inFlight * kPeriodFrames;
     gAudio.begun = gAudio.early = true;
-    amethyst_audio_gaps[9] = (int32_t)(gAudio.base / 48) - (int32_t)(NATIVE_IOA2_QUICK_PAST / 48u);
+    amethyst_audio_gaps[9] = (int32_t)(gAudio.base / 48);
     amethyst_audio_gaps[10] = 0;
 }
 
@@ -1511,7 +1499,7 @@ extern "C" void amethyst_audio_probe(void) {
     gAudio.atten = kAttenLeast;
     gAudio.prm = 3;
     gAudio.lanes = 2;   // stock: the TDM sink plays on data line 1 (ShengAudioReach.c PARAM_TDM_LANE)
-    gAudio.lag = 32;
+    gAudio.lag = 2080 - NATIVE_IOA2_QUICK_REST;   // 2080 frames behind iOS's time
     gAudio.fsVolume = kFsVolumeStock;
     PE_parse_boot_argn("amethyst-audio-tone-ms", &gAudio.toneMs, sizeof gAudio.toneMs);
     PE_parse_boot_argn("amethyst-audio-tone-atten", &gAudio.toneAtten, sizeof gAudio.toneAtten);

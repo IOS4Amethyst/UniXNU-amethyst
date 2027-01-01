@@ -214,9 +214,15 @@ uint64_t native_ioa2_frames_to_ticks(uint64_t frames, const struct NativeIOA2Tim
     return muldiv64_floor(frames, tb->ticks_num, tb->ticks_den);
 }
 
+// How early the quick start's stamps are, in frames. Found by a search over the HAL's rule (scripts/test-audio-start.py has it): iOS's clock
+// stays near the real one, its steps after the first stay under 250 frames, and no interval is refused.
+static const uint16_t kQuickEarly[NATIVE_IOA2_QUICK_STAMPS] = {
+    1537, 1509, 1456, 1347, 1270, 1201, 1142, 1091, 1049, 1013, 984, 807, 790, 772, 572, 412, 410, 334, 333, NATIVE_IOA2_QUICK_REST
+};
+
 uint64_t native_ioa2_slew_target_hw_frames(uint64_t wrap, const struct NativeIOA2Slew *slew) {
     const uint64_t base = wrap * (uint64_t)NATIVE_IOA2_RING_FRAMES;
-    if (slew && slew->quick && wrap != 0u) return base - NATIVE_IOA2_QUICK_SHORT;
+    if (slew && slew->quick && wrap != 0u) return base - (wrap < NATIVE_IOA2_QUICK_STAMPS ? kQuickEarly[wrap - 1u] : NATIVE_IOA2_QUICK_REST);
     if (!slew || !slew->enabled || wrap == 0u) return base;
     const uint64_t extra = (wrap <= 3u) ? slew->cum_extra[wrap - 1u] : slew->cum_extra[2];
     return base + extra;
@@ -251,23 +257,75 @@ void native_ioa2_clock_reset(struct NativeIOA2ClockState *st, uint64_t now_host)
     st->prev_dma_host = now_host;
     st->last_dma_host = 0u;
     st->dma_active = false;
+    st->shown_written = 0u;
+    st->block = 0u;
+    st->min_step = 0u;
+}
+
+void native_ioa2_intake_reset(struct NativeIOA2Intake *in) {
+    if (!in) return;
+    __atomic_store_n(&in->done, 0u, __ATOMIC_RELEASE);
+    in->from = in->to = in->join = in->calm = in->written = 0u;
+}
+
+void native_ioa2_intake_run(struct NativeIOA2Intake *in, uint32_t *ring, uint32_t fill, uint64_t stamps) {
+    const uint32_t mask = NATIVE_IOA2_RING_FRAMES - 1u;
+    if (!in || !ring) return;
+    if (!in->done) {
+        if (in->to == 0u) {
+            uint32_t at = 0u;
+            while (at < NATIVE_IOA2_RING_FRAMES && __atomic_load_n(&ring[at], __ATOMIC_RELAXED) == fill) ++at;
+            if (at == NATIVE_IOA2_RING_FRAMES) return;   // nothing yet
+            in->from = in->to = at;
+        }
+        uint32_t to = in->to;
+        for (; to < NATIVE_IOA2_INTAKE_FRAMES; ++to) {
+            const uint32_t v = __atomic_load_n(&ring[to & mask], __ATOMIC_RELAXED);
+            if (v == fill) break;
+            in->frames[to] = v;
+            ring[to & mask] = fill;
+        }
+        in->to = to;
+        in->written = to;
+        uint32_t skip = 0u;
+        if (to < NATIVE_IOA2_INTAKE_FRAMES && stamps >= 2u) {   // no jump before stamp 2
+            for (skip = 1u; skip < NATIVE_IOA2_RING_FRAMES && __atomic_load_n(&ring[(to + skip) & mask], __ATOMIC_RELAXED) == fill;) ++skip;
+            if (skip == NATIVE_IOA2_RING_FRAMES) skip = 0u;
+        }
+        // No jump: after stamp 3, so with its clock right, iOS went on where it was.
+        if (stamps >= 3u && in->calm == 0u) in->calm = to;
+        if (!skip && (in->calm == 0u || to == in->calm) && to < NATIVE_IOA2_INTAKE_FRAMES) return;
+        in->join = in->written = to + skip;
+        __atomic_store_n(&in->done, 1u, __ATOMIC_RELEASE);
+    }
+    if (stamps >= 3u) return;   // the count is only for the first three stamps
+    for (uint32_t n = 0u; n < NATIVE_IOA2_RING_FRAMES && __atomic_load_n(&ring[in->written & mask], __ATOMIC_RELAXED) != fill; ++n) ++in->written;
 }
 
 bool native_ioa2_clock_quick(struct NativeIOA2ClockState *st, const struct NativeIOA2Timebase *tb,
-                             const struct NativeIOA2Slew *slew, uint64_t now_host,
+                             const struct NativeIOA2Slew *slew, uint64_t now_host, uint32_t written,
                              uint64_t *out_sample_time, uint64_t *out_host_time) {
     if (!st || !tb || !slew || !slew->quick || !out_sample_time || !out_host_time) return false;
-    if (st->wrap_count >= 2u || now_host <= st->anchor_host) return false;
+    if (st->wrap_count >= NATIVE_IOA2_QUICK_STAMPS || now_host <= st->anchor_host) return false;
     const uint64_t wrap = st->wrap_count + 1u;
-    const uint64_t shown = NATIVE_IOA2_QUICK_PAST + wrap * NATIVE_IOA2_QUICK_STEP;
-    if (now_host - st->anchor_host < native_ioa2_frames_to_ticks(shown, tb)) return false;
-    // Late (the caller was busy): stamp 2 still waits a step after stamp 1.
-    if (wrap == 2u && now_host - st->prev_dma_host < native_ioa2_frames_to_ticks(NATIVE_IOA2_QUICK_STEP, tb)) return false;
+    const uint64_t host = st->anchor_host + native_ioa2_frames_to_ticks(native_ioa2_slew_target_hw_frames(wrap, slew), tb);
+    if (wrap <= 3u) {
+        // Ahead of their own time, which iOS takes up to the fourth stamp. Its first block shows that it has seen stamp 0. A small block can be
+        // from a cycle that had looked before the last stamp came: then it takes two.
+        const uint32_t more = written - st->shown_written;
+        const bool seen = wrap == 1u ? written != 0u : more != 0u && (st->block >= 768u || more > st->block);
+        if (!seen && now_host - st->prev_dma_host < native_ioa2_frames_to_ticks(NATIVE_IOA2_QUICK_WAIT, tb)) return false;
+        if (wrap == 1u) st->block = written;
+    } else if (now_host < host) {
+        return false;
+    }
+    st->shown_written = written;
     st->wrap_count = wrap;
     st->prev_dma_host = now_host;
-    st->last_status_host = st->anchor_host + native_ioa2_frames_to_ticks(native_ioa2_slew_target_hw_frames(wrap, slew), tb);
+    st->last_status_host = host;
+    st->min_step = native_ioa2_frames_to_ticks(NATIVE_IOA2_RING_FRAMES - 48u, tb);   // 1 ms short
     *out_sample_time = wrap * (uint64_t)NATIVE_IOA2_RING_FRAMES;
-    *out_host_time = st->last_status_host;
+    *out_host_time = host;
     return true;
 }
 
@@ -277,7 +335,7 @@ bool native_ioa2_clock_on_dma(struct NativeIOA2ClockState *st,
                               uint64_t *out_sample_time, uint64_t *out_host_time) {
     if (!st || !now_host || !out_sample_time || !out_host_time) return false;
     if (now_host < st->anchor_host) return false;
-    if (slew && slew->quick && st->wrap_count < 2u) return false;
+    if (slew && slew->quick && st->wrap_count < NATIVE_IOA2_QUICK_STAMPS) return false;
     if (!st->dma_active || dma_frames < st->prev_dma_frames || now_host < st->prev_dma_host) {
         st->prev_dma_frames = dma_frames;
         st->prev_dma_host = now_host;
@@ -311,6 +369,7 @@ bool native_ioa2_clock_on_dma(struct NativeIOA2ClockState *st,
         if (wrap_host <= st->last_status_host) {
             wrap_host = st->last_status_host + 1u;
         }
+        if (st->min_step && wraps == next_wrap && wrap_host - st->last_status_host < st->min_step) wrap_host = st->last_status_host + st->min_step;
         st->wrap_count = wraps;
         st->last_status_host = wrap_host;
         *out_sample_time = target_sample;
@@ -336,7 +395,7 @@ bool native_ioa2_clock_tick(struct NativeIOA2ClockState *st,
         return false;
     }
     if (now_host <= st->anchor_host) return false;
-    if (slew && slew->quick && st->wrap_count < 2u) return false;
+    if (slew && slew->quick && st->wrap_count < NATIVE_IOA2_QUICK_STAMPS) return false;
 
     const uint64_t elapsed_frames = native_ioa2_ticks_to_frames(now_host - st->anchor_host, tb);
     const uint64_t max_wraps = (UINT64_MAX / NATIVE_IOA2_RING_FRAMES) - 4u;

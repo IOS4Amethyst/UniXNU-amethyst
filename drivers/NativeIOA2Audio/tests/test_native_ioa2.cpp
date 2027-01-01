@@ -94,26 +94,70 @@ void test_timebase_and_muldiv() {
     }
 }
 
-// Stamps 1 and 2 come one at a time, with their own times, and the DMA clock goes on from there.
+// Stamps 1 to 3 wait for iOS's blocks, the others for their time, and the DMA clock goes on from there.
 void test_quick_start() {
-    const uint64_t R = NATIVE_IOA2_RING_FRAMES;
+    const uint64_t R = NATIVE_IOA2_RING_FRAMES, start = 1000000000u;
     const NativeIOA2Slew quick = { 0u, { 0u, 0u, 0u }, 1u };
     const NativeIOA2Timebase tb = { 400u, 1u };
-    const uint64_t start = 1000000000u, anchor = start - uint64_t(NATIVE_IOA2_QUICK_PAST) * 400u, step = uint64_t(NATIVE_IOA2_QUICK_STEP) * 400u;
     NativeIOA2ClockState ck = {};
-    uint64_t st = 0, ht = 0;
-    native_ioa2_clock_reset(&ck, anchor);
-    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + step - 1u, &st, &ht));
-    assert(!native_ioa2_clock_tick(&ck, &tb, &quick, start + step, &st, &ht));
-    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + step + 500u, &st, &ht) && st == R && ht == anchor + (R - R / 4u) * 400u);
-    assert(!native_ioa2_clock_on_dma(&ck, &quick, 3u * R, start + step + 600u, &st, &ht));
-    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 2u * step, &st, &ht));
-    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + 2u * step + 500u, &st, &ht) && st == 2u * R && ht == anchor + (2u * R - R / 4u) * 400u);
-    assert(ht < start + 2u * step);
-    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 9u * step, &st, &ht));
-    const uint64_t third = 3u * R - R / 4u;
-    assert(!native_ioa2_clock_on_dma(&ck, &quick, third - 240u, anchor + (third - 240u) * 400u, &st, &ht));
-    assert(native_ioa2_clock_on_dma(&ck, &quick, third + 240u, anchor + (third + 240u) * 400u, &st, &ht) && st == 3u * R && ht == anchor + third * 400u);
+    uint64_t st = 0, ht = 0, last = start;
+    native_ioa2_clock_reset(&ck, start);
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 400u, 0u, &st, &ht));
+    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + 800u, 1600u, &st, &ht) && st == R && ht == start + (R - 1537u) * 400u);
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 1200u, 1600u, &st, &ht));
+    assert(!native_ioa2_clock_on_dma(&ck, &quick, 3u * R, start + 1300u, &st, &ht));
+    assert(!native_ioa2_clock_tick(&ck, &tb, &quick, start + 1300u, &st, &ht));
+    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + 1600u, 2624u, &st, &ht) && st == 2u * R && ht == start + (2u * R - 1509u) * 400u);
+    // iOS writes no more: stamp 3 comes after the wait.
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 1600u + NATIVE_IOA2_QUICK_WAIT * 400u - 1u, 2624u, &st, &ht));
+    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + 1600u + NATIVE_IOA2_QUICK_WAIT * 400u, 2624u, &st, &ht) && st == 3u * R);
+    last = ht;
+    for (uint64_t k = 4; k <= NATIVE_IOA2_QUICK_STAMPS; ++k) {
+        const uint64_t due = start + native_ioa2_slew_target_hw_frames(k, &quick) * 400u;
+        assert(!native_ioa2_clock_quick(&ck, &tb, &quick, due - 1u, 2624u, &st, &ht));
+        assert(native_ioa2_clock_quick(&ck, &tb, &quick, due + 7u, 2624u, &st, &ht) && st == k * R && ht == due && ht > last);
+        last = ht;
+    }
+    const uint64_t next = (NATIVE_IOA2_QUICK_STAMPS + 1u) * R - NATIVE_IOA2_QUICK_REST;
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 99u * R * 400u, 9999u, &st, &ht));
+    assert(!native_ioa2_clock_on_dma(&ck, &quick, next - 240u, start + (next - 640u) * 400u, &st, &ht));
+    assert(native_ioa2_clock_on_dma(&ck, &quick, next + 240u, start + (next - 160u) * 400u, &st, &ht) && st == (NATIVE_IOA2_QUICK_STAMPS + 1u) * R);
+    assert(ht == last + (R - 48u) * 400u);   // 400 frames early: no interval over 1 ms short
+
+    // Small blocks: one alone may come from a cycle that had looked before the stamp.
+    native_ioa2_clock_reset(&ck, start);
+    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + 800u, 256u, &st, &ht));
+    assert(!native_ioa2_clock_quick(&ck, &tb, &quick, start + 900u, 512u, &st, &ht));
+    assert(native_ioa2_clock_quick(&ck, &tb, &quick, start + 1000u, 768u, &st, &ht) && st == 2u * R);
+}
+
+void test_intake() {
+    const uint32_t R = NATIVE_IOA2_RING_FRAMES, fill = 0x7fff8000u;
+    static uint32_t ring[NATIVE_IOA2_RING_FRAMES];
+    static NativeIOA2Intake in;
+    auto clear = [&] { for (uint32_t &v : ring) v = fill; native_ioa2_intake_reset(&in); };
+    auto put = [&](uint32_t at, uint32_t n) { for (uint32_t i = 0; i < n; ++i) ring[(at + i) % R] = at + i; };
+    clear();
+    native_ioa2_intake_run(&in, ring, fill, 0);
+    assert(!in.done && !in.written);
+    put(600, 1024);
+    native_ioa2_intake_run(&in, ring, fill, 0);
+    assert(in.from == 600 && in.to == 1624 && in.written == 1624 && ring[600] == fill && in.frames[600] == 600 && !in.done);
+    put(1624, 1024);
+    native_ioa2_intake_run(&in, ring, fill, 1);
+    assert(in.to == 2648 && !in.done);
+    native_ioa2_intake_run(&in, ring, fill, 2);
+    assert(!in.done);
+    put(7800, 1024);   // the jump; the block goes over the ring's end
+    native_ioa2_intake_run(&in, ring, fill, 2);
+    assert(in.done && in.join == 7800 && in.to == 2648 && in.written == 8824 && ring[7800] == 7800u && ring[0] == 8192u);
+    clear();
+    put(600, 1024);   // no jump
+    native_ioa2_intake_run(&in, ring, fill, 3);
+    assert(!in.done);
+    put(1624, 256);
+    native_ioa2_intake_run(&in, ring, fill, 3);
+    assert(in.done && in.join == in.to && in.to == 1880);
 }
 
 void test_slew_math() {
@@ -321,6 +365,7 @@ int main() {
     test_timebase_and_muldiv();
     test_slew_math();
     test_quick_start();
+    test_intake();
     test_clock_dma_and_fallback();
     test_actuator_consume();
     test_config_normalization();

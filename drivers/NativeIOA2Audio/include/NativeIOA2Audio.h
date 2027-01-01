@@ -36,10 +36,21 @@ enum {
 };
 // The Speaker's quick start (NativeIOA2Core.h, struct NativeIOA2Slew).
 enum {
-    NATIVE_IOA2_QUICK_SHORT = NATIVE_IOA2_RING_FRAMES / 4u,
-    NATIVE_IOA2_QUICK_STEP = 2880u,          // 60 ms
-    // How far before the start stamp 0 lies: stamp 2's own time is 10 ms before it is shown.
-    NATIVE_IOA2_QUICK_PAST = 2u * NATIVE_IOA2_RING_FRAMES - NATIVE_IOA2_QUICK_SHORT - 2u * NATIVE_IOA2_QUICK_STEP + 480u,
+    NATIVE_IOA2_QUICK_STAMPS = 20u,          // stamps with an early time; from the last one on all are NATIVE_IOA2_QUICK_REST frames early
+    NATIVE_IOA2_QUICK_REST = 331u,           // 7 ms
+    NATIVE_IOA2_QUICK_WAIT = 7200u,          // 150 ms: a stamp is shown at the latest this long after the one before, if iOS writes nothing
+    NATIVE_IOA2_INTAKE_FRAMES = 16384u,
+};
+
+// What iOS wrote before its clock was right, taken out of the Speaker's ring as it comes (native_ioa2_intake_run). iOS's positions then jump
+// ahead once: its sound goes on at join. The reader plays [from, to) directly before join, so nothing is lost or silent in between.
+struct NativeIOA2Intake {
+    volatile uint32_t done;    // join is known, the ring is left alone from now on
+    uint32_t from, to;         // iOS's first frame; the end of what was taken
+    uint32_t join;             // where the sound after the jump begins; to, if there was no jump
+    uint32_t calm;             // to, when stamp 3 was first seen
+    uint32_t written;          // the end of everything iOS has written: it grows with each of iOS's cycles
+    uint32_t frames[NATIVE_IOA2_INTAKE_FRAMES];   // by iOS's position
 };
 
 // Optional board-supplied haptic actuator sink callbacks.
@@ -136,6 +147,7 @@ struct NativeIOA2SharedState {
     volatile uint32_t actuator_peak;
     volatile uint32_t control_sets;
     volatile uint32_t control_last;      // last setControlValue: endpoint << 28 | control ID << 16 | value (clipped to 0xffff)
+    struct NativeIOA2Intake *speaker_intake;   // NULL without the quick start
     volatile uint32_t speaker_volumes;   // the last four Speaker volume writes, newest in the low byte
 };
 

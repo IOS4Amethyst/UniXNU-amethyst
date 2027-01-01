@@ -228,6 +228,7 @@ extern volatile int32_t amethyst_audio_ioa2[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_diag[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_safe[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_gaps[35] __attribute__((weak_import));
+extern volatile int32_t amethyst_audio_jump[4] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_diag[13] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
@@ -2077,9 +2078,11 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     }
     // Playback gaps (AmethystAudioProbe.cpp amethyst_audio_gaps): iOS wrote late, or the DSP's periods came back late.
     if (&amethyst_audio_gaps) {
-      snprintf(row, sizeof row, "[audio-gaps] gaps=%d frames=%d at=%dms lead=%d/%d late>12:%d >20:%d >30:%d max=%dms start=%dms", amethyst_audio_gaps[0],
+      snprintf(row, sizeof row, "[audio-gaps] gaps=%d frames=%d at=%dms lead=%d/%d late>12:%d >20:%d >30:%d max=%dms start=%dms jump=%d..%d>%d@%d", amethyst_audio_gaps[0],
                amethyst_audio_gaps[1], amethyst_audio_gaps[2], amethyst_audio_gaps[3], amethyst_audio_gaps[4], amethyst_audio_gaps[5],
-               amethyst_audio_gaps[6], amethyst_audio_gaps[7], amethyst_audio_gaps[8], amethyst_audio_gaps[9]);
+               amethyst_audio_gaps[6], amethyst_audio_gaps[7], amethyst_audio_gaps[8], amethyst_audio_gaps[9],
+               &amethyst_audio_jump ? amethyst_audio_jump[0] : 0, &amethyst_audio_jump ? amethyst_audio_jump[1] : 0,
+               &amethyst_audio_jump ? amethyst_audio_jump[2] : 0, &amethyst_audio_jump ? amethyst_audio_jump[3] : 0);
       at = put(out, at, cap, row, sizeof row);
       if (amethyst_audio_gaps[10]) {   // since the last start: frame of iOS's time : frames missing
         int n = snprintf(row, sizeof row, "[audio-starts] n=%d", amethyst_audio_gaps[10]);

@@ -188,6 +188,7 @@ extern "C" void amethyst_sensors_start(void) __attribute__((weak_import));   // 
 extern "C" void amethyst_camera_start(void) __attribute__((weak_import));   // camera/AmethystCamera.cpp: nothing without /chosen amethyst-camera
 extern "C" void amethyst_torch_start(void) __attribute__((weak_import));   // AmethystTorch.cpp: nothing without /chosen amethyst-torch
 extern "C" void amethyst_ipa_start(void) __attribute__((weak_import));   // modem/ipa/AmethystIpa.cpp: nothing without /chosen amethyst-ipa
+extern "C" void amethyst_baseband_start(void) __attribute__((weak_import));   // modem/bridge/AmethystBaseband.cpp: nothing without /chosen amethyst-baseband
 // iOS 27 D94: no ArmCpu SIGP mask export.
 static uint32_t (*const amethyst_sigp_disabled_mask)(void)=nullptr;
 extern "C" volatile uint32_t armcpu_core_sgi[8] __attribute__((weak_import));
@@ -281,6 +282,7 @@ extern "C" void amethyst_touch_snapshot(void) {
     if(amethyst_cell_start)amethyst_cell_start();   // once; waits for the modem on its own thread
     if(amethyst_ipa_start)amethyst_ipa_start();   // once; waits for the modem on its own thread
     if(amethyst_data_start)amethyst_data_start();   // once; waits for the modem, the radio and the IPA on its own thread
+    if(amethyst_baseband_start)amethyst_baseband_start();   // once; the CommCenter bridge: waits for the modem on its own thread
     if(amethyst_panel_probe)amethyst_panel_probe();   // once; returns at once without amethyst-panel or after its first run
     // AppleKeyStore stand-in (V47): only with sheng-aks=1 here (KeyStoreProbe defaults it on otherwise).
     {unsigned aks=0;if(native_keystore_probe && PE_parse_boot_argn("sheng-aks",&aks,sizeof aks) && aks==1)native_keystore_probe();}

@@ -368,6 +368,9 @@ extern int boot_reset_watchdog(uint32_t, char *, unsigned) __attribute__((weak_i
 extern volatile uint64_t native_adreno_import_diag[10] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_import_stage __attribute__((weak_import));
 extern volatile uint64_t native_adreno_import_live[3 + 8 * 4] __attribute__((weak_import));
+/* Frees put off until the GPU is done: [0] put off, [1] done since, [2] maps that met one at their address and waited for it under the
+ * GPU lock, [3] still waiting, [4] refused, [5] maps answered busy after 500 ms of that. */
+extern volatile uint32_t native_adreno_deferred_frees[6] __attribute__((weak_import));
 extern volatile uint32_t native_adreno_import_persistent[2] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_import_fail_pa __attribute__((weak_import)), native_adreno_import_fail_offset __attribute__((weak_import));
 // What the reset probe and the autoreset attempt saw, for the [reset] section of the log.
@@ -2398,6 +2401,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, "stage_now=%u refused_page pa=%llx offset=%llx", native_adreno_import_stage, native_adreno_import_fail_pa,
              native_adreno_import_fail_offset);
     at = put(out, at, cap, row, sizeof row);
+    if (&native_adreno_deferred_frees) {
+      snprintf(row, sizeof row, "[bo later] freed=%u done=%u waiting=%u refused=%u | maps waited=%u lost=%u", native_adreno_deferred_frees[0],
+               native_adreno_deferred_frees[1], native_adreno_deferred_frees[3], native_adreno_deferred_frees[4],
+               native_adreno_deferred_frees[2], native_adreno_deferred_frees[5]);
+      at = put(out, at, cap, row, sizeof row);
+    }
     if (&native_adreno_import_live) {
       snprintf(row, sizeof row, "alive=%llu free-refused=%llu last=%llx persistent=%u plain=%u", native_adreno_import_live[0],
                native_adreno_import_live[1], native_adreno_import_live[2], &native_adreno_import_persistent ? native_adreno_import_persistent[0] : 0,

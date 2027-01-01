@@ -4,17 +4,16 @@ import subprocess, tempfile
 from pathlib import Path
 text = (Path(__file__).resolve().parents[1] / 'package/audio/AmethystAudioProbe.cpp').read_text()
 start = text.index('void fill(int16_t *dst, uint64_t n) {'); end = text.index('\n}\n', start) + 3
-marks = '\n'.join(l for l in text.split('\n') if l.startswith(('constexpr int16_t kReadLeft', 'constexpr uint32_t kLateFrames', 'constexpr int64_t kEarlyUntil')))
+marks = '\n'.join(l for l in text.split('\n') if l.startswith(('constexpr int16_t kReadLeft', 'constexpr uint32_t kEarlyFrames', 'constexpr uint32_t kExactLag', 'constexpr uint32_t kLateFrames', 'constexpr int64_t kJumpTo', 'constexpr int64_t kEarly', 'int16_t gEarly')))
 MAIN = r'''
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-constexpr uint32_t kPeriodFrames = 480, kChannels = 2, NATIVE_IOA2_RING_FRAMES = 8192;
-struct NativeIOA2Intake {uint32_t done, from, to, join, frames[1];};
+constexpr uint32_t kPeriodFrames = 480, kChannels = 2, NATIVE_IOA2_RING_FRAMES = 8192, NATIVE_IOA2_QUICK_SHORT = 2048, NATIVE_IOA2_QUICK_STEP = 2880, NATIVE_IOA2_QUICK_PAST = 9056;
 @MARKS@
-struct NativeIOA2SharedState {uint32_t speaker_running, speaker_volume; int16_t *speaker_ring; uint32_t output_epoch; NativeIOA2Intake *speaker_intake;};
-struct {bool guardOff, tone, wrote, begun, early; uint32_t toneAtten, toneAt, atten, mode, lag, late, unwritten, epoch; uint64_t first, base; NativeIOA2SharedState *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
-int16_t kSine[64]; volatile int32_t amethyst_audio_jump[4], amethyst_audio_ioa2[16], amethyst_audio_gaps[35];
+struct NativeIOA2SharedState {uint32_t speaker_running, speaker_volume; int16_t *speaker_ring;};
+struct {bool guardOff, tone, wrote, begun, early, exact; int64_t earlyFrom, earlyTo; uint32_t toneAtten, toneAt, atten, mode, lag, late, unwritten; uint64_t first, base; NativeIOA2SharedState *ioa2; struct {uint32_t cut;} guard; int limiter;} gAudio;
+int16_t kSine[64]; volatile int32_t amethyst_audio_ioa2[16], amethyst_audio_gaps[35];
 uint32_t native_ioa2_volume_q15(uint32_t) {return 32768;} uint32_t guard_gain(uint32_t q, uint32_t) {return q;} void limiter_run(int *, int16_t *, uint32_t) {}
 uint64_t nowMs() {return 1234;}
 void soften(int16_t *, const uint8_t *, uint32_t, bool) {}

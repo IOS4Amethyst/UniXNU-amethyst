@@ -35,6 +35,8 @@ extern int native_ufs_log_sync(void) __attribute__((weak_import));
 // The display driver's last refused swap (LegacyDisplayProbe.cpp): counts, reason, layer state/options, request size, surface slots and the surface.
 extern unsigned native_legacy_frame_pacing(char *, unsigned) __attribute__((weak_import));
 extern volatile uint32_t armcpu_cpu_init_completed __attribute__((weak_import));
+extern uint32_t ml_timebase_scale_num __attribute__((weak_import)), ml_timebase_scale_den __attribute__((weak_import));
+extern uint64_t native_timebase_trap_total(void) __attribute__((weak_import));
 extern volatile uint32_t amethyst_buttons_stats[12] __attribute__((weak_import));
 extern volatile uint32_t sheng_edge_cross_type_steals[2] __attribute__((weak_import)), sheng_edge_idle_beside_excess[2] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swap_accepted_count __attribute__((weak_import));
@@ -228,7 +230,6 @@ extern volatile int32_t amethyst_audio_ioa2[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_diag[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_safe[16] __attribute__((weak_import));
 extern volatile int32_t amethyst_audio_gaps[35] __attribute__((weak_import));
-extern volatile int32_t amethyst_audio_jump[4] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_stats[8] __attribute__((weak_import));
 extern volatile int32_t amethyst_haptics_diag[13] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
@@ -2076,13 +2077,23 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
                amethyst_audio_ioa2[15]);
       at = put(out, at, cap, row, sizeof row);
     }
+    // The timebase iOS sees (native-timebase-24mhz.patch) and what it costs: every read of the time in user space is a trap then.
+    if (&ml_timebase_scale_num && &ml_timebase_scale_den && native_timebase_trap_total) {
+      static uint64_t traps_before, traps_at;
+      const uint64_t traps = native_timebase_trap_total();
+      uint64_t ns = 0;
+      absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+      const uint64_t ms = traps_at ? ns / 1000000 - traps_at : 0;
+      snprintf(row, sizeof row, "[timebase] scale=%u/%u traps=%llu per_s=%llu", ml_timebase_scale_num, ml_timebase_scale_den, (unsigned long long)traps,
+               (unsigned long long)(ms ? (traps - traps_before) * 1000 / ms : 0));
+      at = put(out, at, cap, row, sizeof row);
+      traps_before = traps; traps_at = ns / 1000000;
+    }
     // Playback gaps (AmethystAudioProbe.cpp amethyst_audio_gaps): iOS wrote late, or the DSP's periods came back late.
     if (&amethyst_audio_gaps) {
-      snprintf(row, sizeof row, "[audio-gaps] gaps=%d frames=%d at=%dms lead=%d/%d late>12:%d >20:%d >30:%d max=%dms start=%dms jump=%d..%d>%d@%d", amethyst_audio_gaps[0],
+      snprintf(row, sizeof row, "[audio-gaps] gaps=%d frames=%d at=%dms lead=%d/%d late>12:%d >20:%d >30:%d max=%dms start=%dms", amethyst_audio_gaps[0],
                amethyst_audio_gaps[1], amethyst_audio_gaps[2], amethyst_audio_gaps[3], amethyst_audio_gaps[4], amethyst_audio_gaps[5],
-               amethyst_audio_gaps[6], amethyst_audio_gaps[7], amethyst_audio_gaps[8], amethyst_audio_gaps[9],
-               &amethyst_audio_jump ? amethyst_audio_jump[0] : 0, &amethyst_audio_jump ? amethyst_audio_jump[1] : 0,
-               &amethyst_audio_jump ? amethyst_audio_jump[2] : 0, &amethyst_audio_jump ? amethyst_audio_jump[3] : 0);
+               amethyst_audio_gaps[6], amethyst_audio_gaps[7], amethyst_audio_gaps[8], amethyst_audio_gaps[9]);
       at = put(out, at, cap, row, sizeof row);
       if (amethyst_audio_gaps[10]) {   // since the last start: frame of iOS's time : frames missing
         int n = snprintf(row, sizeof row, "[audio-starts] n=%d", amethyst_audio_gaps[10]);

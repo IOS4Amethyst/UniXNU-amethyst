@@ -33,3 +33,5 @@ native-boot-clock.patch
 native-bluetooth-runtime-mounts.patch
 # amethyst: allow the 1200000-tick real-time computation CoreAudio asks for, so audio goes on with the screen off (its limit assumes 24 MHz)
 native-rt-quantum-24mhz.patch
+# amethyst: a 24 MHz timebase for iOS over the 19.2 MHz counter, off without /chosen amethyst-timebase-hz (video, audio, haptics, Swift sleeps)
+native-timebase-24mhz.patch

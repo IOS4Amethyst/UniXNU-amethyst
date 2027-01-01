@@ -1,0 +1,237 @@
+A 24 MHz timebase over Qualcomm's 19.2 MHz counter, /chosen amethyst-timebase-hz=24000000 (u32; without it nothing changes).
+
+iOS 27 has Apple's 24 MHz written into its code. Found in 24A446: 158 places that turn ticks into nanoseconds with 125 / 3, among them
+AudioSession's presentation time, which the video clock is extrapolated with from one audio block to the next (20 per cent slow, then a jump
+at the next block: every 85 ms, 5.12 frames at 60 fps, so a fifth of all frames were dropped, at any resolution), CoreAudio's first clock guess,
+haptics, and Swift's sleeps. No Apple code is changed: libsystem takes the time through the mach_absolute_time trap when the commpage says so.
+
+From UniXNU's macOS profile (macos-droidvm-k27-parity.patch, macOS-DroidVM 0042, kperf-timebase-scale-no-division.patch and
+xnuconfig-timebase-trap-count.patch), without the part that edits libsystem's text (timebase-user), and with a device tree switch.
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -496,9 +496,15 @@
+  *
+  */
+ 
++extern uint32_t ml_timebase_scale_num, ml_timebase_scale_den;   /* the timebase's scale (below) */
++
+ uint8_t
+ user_timebase_type(void)
+ {
++	/* A scaled timebase is not the counter EL0 would read: userspace takes it through the mach_absolute_time trap. */
++	if (ml_timebase_scale_num != ml_timebase_scale_den) {
++		return USER_TIMEBASE_NONE;
++	}
+ #if HAS_ACNTVCT
+ 	return USER_TIMEBASE_NOSPEC_APPLE;
+ #elif HAS_APPLE_GENERIC_TIMER
+@@ -2466,20 +2472,69 @@
+ #endif
+ 
+ /*
++ * The timebase is the architected counter scaled by num/den (pe_identify_machine.c): 24 MHz over a 19.2 MHz counter is 5/4. Every kernel
++ * read of the counter goes through timebase_from_counter, a decrementer value is converted back to counter ticks, and userspace takes the
++ * timebase through the mach_absolute_time trap (user_timebase_type). Both conversions run on hot paths, so den is a power of two (its log2 is
++ * den_shift) and the division by num is a multiplication with ceil(2^64 / num); pe_identify_machine.c accepts no other scale.
++ */
++uint32_t ml_timebase_scale_num = 1, ml_timebase_scale_den = 1;
++uint32_t ml_timebase_scale_den_shift = 0;
++uint64_t ml_timebase_scale_num_inverse = 0;
++
++static inline bool
++timebase_scaled(void)
++{
++	return ml_timebase_scale_num != ml_timebase_scale_den;
++}
++
++/* floor(counter * num / den) without overflow of the product: num and den are below 2^16. */
++static inline uint64_t
++timebase_from_counter(uint64_t counter)
++{
++	const uint64_t num = ml_timebase_scale_num, den = ml_timebase_scale_den;
++	const uint32_t shift = ml_timebase_scale_den_shift;
++
++	if (num == den) {
++		return counter;
++	}
++	return (counter >> shift) * num + (((counter & (den - 1)) * num) >> shift);
++}
++
++/*
++ * A decrementer value in timebase ticks as counter ticks, rounded up: the timer fires at the deadline or just after it, never before. The
++ * dividend is below 2^48, so the high half of its product with ceil(2^64 / num) is the exact quotient.
++ */
++static inline uint64_t
++timebase_decrementer_to_counter(uint32_t dec_value)
++{
++	const uint64_t ticks = (uint64_t)dec_value * ml_timebase_scale_den + ml_timebase_scale_num - 1;
++
++	return (uint64_t)(((__uint128_t)ticks * ml_timebase_scale_num_inverse) >> 64);
++}
++
++/*
+  * Assumes fiq, irq disabled.
+  */
+ void
+ ml_set_decrementer(uint32_t dec_value)
+ {
+ 	cpu_data_t      *cdp = getCpuDatap();
++	uint64_t        counter_value = dec_value;
+ 
+ 	assert(ml_get_interrupts_enabled() == FALSE);
+ 	cdp->cpu_decrementer = dec_value;
+ 
++	if (timebase_scaled()) {
++		counter_value = timebase_decrementer_to_counter(dec_value);
++		if (counter_value > 0x7fffffff) {
++			counter_value = 0x7fffffff;
++		}
++	}
++
+ 	if (cdp->cpu_set_decrementer_func) {
+-		cdp->cpu_set_decrementer_func(dec_value);
++		cdp->cpu_set_decrementer_func((uint32_t)counter_value);
+ 	} else {
+-		__builtin_arm_wsr64(KERNEL_CNTV_TVAL_EL0, (uint64_t)dec_value);
++		__builtin_arm_wsr64(KERNEL_CNTV_TVAL_EL0, counter_value);
+ 	}
+ }
+ 
+@@ -2490,7 +2545,7 @@
+ static inline uint64_t
+ speculative_timebase(void)
+ {
+-	return __builtin_arm_rsr64(KERNEL_CNTVCT_EL0);
++	return timebase_from_counter(__builtin_arm_rsr64(KERNEL_CNTVCT_EL0));
+ }
+ 
+ /**
+@@ -2502,7 +2557,7 @@
+ nonspeculative_timebase(void)
+ {
+ #if   __ARM_ARCH_8_6__
+-	return __builtin_arm_rsr64(KERNEL_CNTVCTSS_EL0);
++	return timebase_from_counter(__builtin_arm_rsr64(KERNEL_CNTVCTSS_EL0));
+ #else
+ 	// ISB required by ARMV7C.b section B8.1.2 & ARMv8 section D6.1.2
+ 	// "Reads of CNT[PV]CT[_EL0] can occur speculatively and out of order relative
+@@ -2619,6 +2674,11 @@
+ 		assert(wide_val == (uint64_t)dec);
+ 	}
+ 
++	/* Back in timebase ticks; a timer already past (TVAL negative) stays as read. */
++	if (timebase_scaled() && (int32_t)dec > 0) {
++		const uint64_t ticks = timebase_from_counter(dec);
++		dec = ticks > 0x7fffffff ? 0x7fffffff : (uint32_t)ticks;
++	}
+ 	return dec;
+ }
+ 
+@@ -2685,7 +2745,8 @@
+ 	 * If the SOC supports it (and it isn't broken), enable
+ 	 * EL0 access to the timebase registers.
+ 	 */
+-	if (user_timebase_type() != USER_TIMEBASE_NONE) {
++	if (user_timebase_type() != USER_TIMEBASE_NONE || timebase_scaled()) {
++		/* Scaled: EL0 keeps the raw counter (JavaScriptCore reads CNTVCT_EL0 together with CNTFRQ_EL0). */
+ 		cntkctl |= (CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN);
+ 	}
+ 
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2789,10 +2789,27 @@
+ 	}
+ }
+ 
++/* The user timebase traps, by CPU: with a scaled timebase every user read of the time is one. The [timebase] row of the boot log. */
++static struct {
++	uint64_t count;
++} __attribute__((aligned(128))) native_timebase_traps[MAX_CPUS];
++uint64_t native_timebase_trap_total(void);
++uint64_t
++native_timebase_trap_total(void)
++{
++	uint64_t total = 0;
++
++	for (unsigned int cpu = 0; cpu < MAX_CPUS; cpu++) {
++		total += os_atomic_load(&native_timebase_traps[cpu].count, relaxed);
++	}
++	return total;
++}
++
+ static void
+ handle_mach_absolute_time_trap(arm_saved_state_t *state)
+ {
+ 	uint64_t now = mach_absolute_time();
++	os_atomic_inc(&native_timebase_traps[cpu_number()].count, relaxed);
+ 	saved_state64(state)->x[0] = now;
+ }
+ 
+@@ -2800,6 +2817,7 @@
+ handle_mach_continuous_time_trap(arm_saved_state_t *state)
+ {
+ 	uint64_t now = mach_continuous_time();
++	os_atomic_inc(&native_timebase_traps[cpu_number()].count, relaxed);
+ 	saved_state64(state)->x[0] = now;
+ }
+ 
+--- a/pexpert/arm/pe_identify_machine.c
++++ b/pexpert/arm/pe_identify_machine.c
+@@ -27,6 +27,49 @@
+ 
+ 
+ /*
++ * The timebase iOS is built for: 24 MHz, every Apple arm64 SoC's. Qualcomm's counter runs at 19.2 MHz, and iOS has 24 MHz written into its
++ * code (ns = ticks * 125 / 3): CoreAudio's first clock guess and its real-time limit, AudioSession's presentation time, which the video
++ * clock is extrapolated with (a jump at every audio block, a fifth of all video frames dropped), haptics, and Swift's sleeps, which ended
++ * a quarter of the uptime too late. /chosen amethyst-timebase-hz (u32) gives the target; without it the timebase is the counter.
++ */
++extern uint32_t ml_timebase_scale_num, ml_timebase_scale_den, ml_timebase_scale_den_shift;
++extern uint64_t ml_timebase_scale_num_inverse;
++static void
++native_virtual_timebase(void)
++{
++	DTEntry         chosen;
++	void const     *value;
++	unsigned int    size;
++	uint32_t        target = 0;
++	const uint64_t  hardware = gPEClockFrequencyInfo.timebase_frequency_hz;
++
++	if (ml_timebase_scale_num != ml_timebase_scale_den ||
++	    SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
++	    SecureDTGetProperty(chosen, "amethyst-timebase-hz", &value, &size) != kSuccess || size != sizeof(target)) {
++		return;
++	}
++	target = *(uint32_t const *)value;
++	if (target == 0 || hardware == 0 || target == hardware) {
++		return;
++	}
++	uint64_t a = target, b = hardware;
++	while (b != 0) {
++		const uint64_t r = a % b;
++		a = b;
++		b = r;
++	}
++	const uint64_t num = target / a, den = hardware / a;
++	if (num > 0xffff || num < 2 || den > 0xffff || (den & (den - 1)) != 0) {
++		return;   /* only what the conversions in machine_routines.c handle */
++	}
++	ml_timebase_scale_den_shift = (uint32_t)__builtin_ctzll(den);
++	ml_timebase_scale_num_inverse = UINT64_MAX / num + 1;
++	ml_timebase_scale_num = (uint32_t)num;
++	ml_timebase_scale_den = (uint32_t)den;
++	gPEClockFrequencyInfo.timebase_frequency_hz = target;
++}
++
++/*
+  * pe_identify_machine:
+  *
+  * Sets up platform parameters. Returns:    nothing
+@@ -79,6 +122,7 @@
+ 				gPEClockFrequencyInfo.timebase_frequency_hz = *(uint32_t const *)value;
+ 			}
+ 		}
++		native_virtual_timebase();
+ 		gPEClockFrequencyInfo.dec_clock_rate_hz = gPEClockFrequencyInfo.timebase_frequency_hz;
+ 
+ 		/* Find the bus frequency next. */
